@@ -387,7 +387,6 @@ impl Graphics {
     pub fn load_screen_buffer_from_fov(
         &mut self,
         field_of_view: &FieldOfViewResult,
-        board_extent: GridExtent,
     ) -> HashSet<ScreenBufferSquare> {
         let mut drawn: HashSet<ScreenBufferSquare> = HashSet::new();
         for screen_square in self.screen.all_screen_squares() {
@@ -405,32 +404,6 @@ impl Graphics {
                     unrotated.rotated(-self.screen.rotation().quarter_turns());
                 self.screen
                     .draw_glyphs_straight_to_screen_square(rotated.to_glyphs(), screen_square);
-            } else if self.tint_portals {
-                // A cell with no drawable that the FOV still resolves to a portal
-                // view is an *on-board gap* seen through the portal (a missing
-                // column between cubes). Tint its background by portal depth so
-                // the whole opening reads as one red window instead of a black
-                // hole punched in it (issue 0026, region 2). Off-board void is
-                // left to the starfield, which is meant to show space through a
-                // portal. `OUT_OF_SIGHT` is BLACK, so this is the same wash the
-                // portal tint applies to drawables, just with nothing underneath.
-                if let Some(visibility) =
-                    field_of_view.resolved_visibility(relative_world_square)
-                {
-                    let square = visibility.absolute_square();
-                    let on_board = square.x >= 0
-                        && square.y >= 0
-                        && (square.x as u32) < board_extent.width
-                        && (square.y as u32) < board_extent.height;
-                    if visibility.portal_depth() > 0 && on_board {
-                        let strength = (0.1 * visibility.portal_depth() as f32).min(1.0);
-                        let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
-                        let glyph = Glyph::new(' ', WHITE, color);
-                        self.screen
-                            .draw_glyphs_straight_to_screen_square([glyph, glyph], screen_square);
-                        drawn.insert(screen_square);
-                    }
-                }
             }
         }
         drawn
@@ -531,13 +504,22 @@ impl Graphics {
                 .portal_rotation_from_relative_to_absolute()
                 .rotate_vector(toward_camera);
             let material = terrain.material_at(square);
+            let ramp_z = terrain.ramp_at(square);
+            let ramp_from_below = ramp_z.is_some_and(|z| frame_altitude <= z);
+            // The player's own ramp is drawn at the altitude they are standing
+            // on (its lower level), not at the upper surface, so the ramp glyph
+            // stays under the centered player arrow. Other ramps viewed from
+            // below still show their triangle at the upper surface.
+            let ramp_under_player_lower = visibility.portal_depth() == 0
+                && square == field_of_view.root_square()
+                && ramp_z.is_some_and(|z| frame_altitude == z);
 
             for z in (FLOOR_LAYER_Z..=top_voxel).rev() {
                 if !terrain.is_solid_at(square.x, square.y, z) {
                     continue;
                 }
                 let neighbor = square + toward_camera_abs;
-                if !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                if !ramp_from_below && !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell
@@ -606,7 +588,12 @@ impl Graphics {
                 }
 
                 if !terrain.is_solid_at(square.x, square.y, z + 1) {
-                    let top_square = apparent_cell + vec2(0, -(z + 1 - frame_altitude));
+                    let top_altitude = if ramp_under_player_lower && ramp_z == Some(z) {
+                        z
+                    } else {
+                        z + 1
+                    };
+                    let top_square = apparent_cell + vec2(0, -(top_altitude - frame_altitude));
                     if !within_frame(top_square) {
                         continue;
                     }
@@ -663,7 +650,7 @@ impl Graphics {
                                     if far_is_lower {
                                         let rim = terrain_rim_color(color);
                                         for glyph in glyphs.iter_mut() {
-                                            glyph.character = UPPER_HALF_BLOCK;
+                                            glyph.character = UPPER_ONE_EIGHTH_BLOCK;
                                             glyph.fg_color = rim;
                                         }
                                     }
@@ -737,6 +724,30 @@ impl Graphics {
     pub fn draw_player(&mut self, world_pos: WorldSquare, faced_direction: KingWorldStep) {
         let drawable = ArrowDrawable::new(faced_direction.into(), THICK_ARROWS, PLAYER_COLOR);
         self.draw_drawable_to_draw_buffer(world_pos, &drawable);
+    }
+
+    /// Draw the player arrow directly at the visible screen center, over
+    /// whatever terrain/entity glyph is already there, so standing at a lower
+    /// ramp level cannot shift the player glyph onto the upper ramp face.
+    pub fn draw_player_at_screen_center(&mut self, faced_direction: KingWorldStep) {
+        let rotation = self.screen.rotation().quarter_turns();
+        let arrow = ArrowDrawable::new(faced_direction.into(), THICK_ARROWS, PLAYER_COLOR)
+            .rotated(-rotation)
+            .to_glyphs();
+        let center = self.screen.screen_center_as_screen_buffer_square();
+        let below = self.screen.get_glyphs_at_screen_square(center);
+        let composited = [0, 1].map(|i| {
+            if arrow[i].has_fg() {
+                let mut glyph = arrow[i];
+                glyph.bg_color = below[i].bg_color;
+                glyph.bg_transparent = false;
+                glyph
+            } else {
+                below[i]
+            }
+        });
+        self.screen
+            .draw_glyphs_straight_to_screen_square(composited, center);
     }
 
     pub fn draw_above_square<T: Drawable + Debug>(
@@ -1093,8 +1104,51 @@ impl Graphics {
         fov: Option<&FieldOfViewResult>,
         drawn: &HashSet<ScreenBufferSquare>,
     ) {
-        self.starfield
-            .draw(&mut self.screen, occupied, self.current_time, fov, drawn);
+        self.starfield.draw(
+            &mut self.screen,
+            occupied,
+            self.current_time,
+            fov,
+            drawn,
+            self.tint_portals,
+        );
+    }
+
+    /// Wash the background of portal-visible void cells with the portal-depth
+    /// tint. Runs after terrain/player/entity drawing and before the starfield,
+    /// so stars can be drawn over the same tinted void layer.
+    pub fn draw_portal_void_background(
+        &mut self,
+        field_of_view: &FieldOfViewResult,
+        terrain: &VoxelGrid,
+        drawn: &HashSet<ScreenBufferSquare>,
+    ) {
+        if !self.tint_portals {
+            return;
+        }
+        let occupied = terrain.occupied_squares();
+        for screen_square in self.screen.all_screen_squares() {
+            if drawn.contains(&screen_square) {
+                continue;
+            }
+            let world_square = self
+                .screen
+                .screen_buffer_square_to_world_square(screen_square);
+            let relative = world_square - field_of_view.root_square();
+            let Some(visibility) = field_of_view.resolved_visibility(relative) else {
+                continue;
+            };
+            if visibility.portal_depth() == 0
+                || occupied.contains(&visibility.absolute_square())
+            {
+                continue;
+            }
+            let strength = (0.1 * visibility.portal_depth() as f32).min(1.0);
+            let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
+            let glyph = Glyph::new(' ', WHITE, color);
+            self.screen
+                .draw_glyphs_straight_to_screen_square([glyph, glyph], screen_square);
+        }
     }
 
     /// Paint the static FOV border, one square outside the sight radius.
@@ -1475,7 +1529,7 @@ mod tests {
         );
         g.screen
             .set_screen_center_by_world_square(fov.root_square());
-        g.load_screen_buffer_from_fov(&fov, GridExtent::new(5, 5));
+        g.load_screen_buffer_from_fov(&fov);
         let screen_buffer_square = g.screen.world_square_to_screen_buffer_square(world_square);
         // g.print_draw_buffer(point2(0, 0), 3);
         // g.screen.print_screen_buffer();

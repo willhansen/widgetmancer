@@ -9,6 +9,76 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Review and tighten line-of-sight guide
+
+### docs: tighten and correct line-of-sight guide
+
+- Clarified relative square vs screen-buffer square, multiple FOV visibilities,
+  `resolved_visibility` draw-order semantics, and half-plane (not pixel-mask)
+  partial coverage.
+- Corrected the worked-example grid to mark mixed direct/portal edge cells and
+  separated current terrain-pass behavior from target compositing.
+- Fixed the code-map location of the screen projection helpers and tightened
+  the rules and renderer-change checklist.
+
+---
+
+## 2026-12-24 — Standalone line-of-sight guide
+
+### docs: make line-of-sight guide standalone for context-free readers
+
+- Rewrote `docs/LINE_OF_SIGHT.md` with an explicit core model (character FOV
+  vs oblique screen presentation), glossary terms, concrete staircase/portal
+  example with a cell grid, implementation code map with current status, and a
+  renderer-change checklist.
+- Kept terms and invariants explicit for LLM/context-free readers while linking
+  the file from `docs/RENDERING.md`.
+
+---
+
+## 2026-12-24 — Line-of-sight documentation
+
+### docs: add line-of-sight and portal compositing guidelines
+
+- Added `docs/LINE_OF_SIGHT.md`, separating world-space character FOV from
+  oblique screen presentation and documenting portal aperture priority,
+  projected-wall target-cell ownership, partial coverage, and nested portals.
+- Linked the new guide from the portal compositing section of
+  `docs/RENDERING.md`.
+
+---
+
+## 2026-12-24 — Portal void tint, frame blockers, ramps, and thin rims
+
+### game: tint portal void, fix portal blockers, ramp rendering, and thin rims
+
+- Portal-visible void now uses one visual rule for stars and background: the
+  starfield and empty sky both get the portal-depth red wash, including through
+  the flat renderer (issue 0033 region 1). Removed the separate on-board-gap
+  wash so raised and flat maps agree.
+- Portal sub-view FOV now asks for sight blockers at each view frame's own
+  altitude instead of reusing the player's root-altitude blockers, so the
+  bottom-step portal opens onto the upper staircase (issue 0034).
+- The player glyph is always drawn at the visible screen center, including on a
+  ramp's lower level, and the player's own ramp face is projected at that lower
+  level rather than one row above (issue 0035.1).
+- Ramps viewed from below no longer draw camera-facing block-like side walls;
+  from above the side remains (issue 0035.2).
+- Top-face drop-off rims use the thin one-eighth block `▔` instead of the thick
+  half block `▀` (issue 0033 region 3).
+- Re-blessed the 18 solved fixtures affected by thin rims and portal-tinted
+  stars/void; `verify-issues` still shows each differs from its pre-fix capture.
+- Added/updated regressions for portal void tint (star and background), bottom
+  portal sight through the upper staircase, centered player and own-ramp height,
+  no ramp side from below, and thin rims; each new regression was checked to
+  fail against the parent revision.
+- Issue 0033 region 2 (mixed direct-wall/portal-subview cell ownership) is left
+  for a follow-up after the monochrome mockups are reviewed.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Minimal voxel-face renderer and portal altitude frames
 
 ### game: start the minimal voxel-face renderer and fix portal frame altitude

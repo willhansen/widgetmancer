@@ -119,6 +119,10 @@ overlays, and it exists so terminal-space content does not turn with the view.
 
 ## FOV-aware compositing (the portal part)
 
+For the rules deciding whether a cell shows direct terrain, a projected wall,
+or a portal view when they overlap, see
+[LINE_OF_SIGHT.md](LINE_OF_SIGHT.md).
+
 `FieldOfViewResult::drawable_at_relative_square`
 (`crates/game/src/fov_stuff.rs`) answers "what does the player see at this
 offset?" — possibly *several* things, because portals let the same relative

@@ -1,0 +1,192 @@
+# Line of Sight and Portal Compositing
+
+Reference for deciding what a screen cell shows when direct terrain, projected
+walls, and portal views overlap. For the rendering pipeline see
+[RENDERING.md](RENDERING.md); for coordinate frames see
+[COORDINATE_FRAMES.md](COORDINATE_FRAMES.md).
+
+## Core model
+
+- The world is a 2D grid of **world squares** (`WorldSquare`) with voxel columns
+  giving height. A **terrain column** has a top face and camera-facing side
+  walls.
+- The **player** occupies one world square at an altitude. Character FOV is a
+  2D map-space visibility calculation from that square, traced through portal
+  faces. It is **not** first-person eye perspective.
+- A **portal** is an opening on a square face (entrance square + direction). A
+  sight line entering the opening continues from the destination face in the
+  **destination frame**, which can be rotated and at a different altitude.
+  `frame_altitude_offset` is the cumulative destination camera altitude relative
+  to the root frame; `portal_depth` counts how many openings the ray crossed.
+- A **relative (apparent) square** is an offset from the FOV root/player square.
+  Its **absolute square** is the world square actually seen there after portal
+  transforms. It maps to a **screen-buffer square** (two terminal characters),
+  not to a single character cell.
+- The **screen camera** is an oblique top-down map view centered on the player.
+  Taller tops shift upward one row per altitude; camera-facing walls project
+  downward into rows that correspond to other world squares. This projection is
+  presentation, not the character's line of sight.
+- **Screen-space overlays** (centered player arrow, HUD, FOV border) are painted
+  over the world pass and are not governed by world-square line of sight.
+
+## Two visibility domains
+
+### 1. Character FOV: which view owns a relative square?
+
+`Game::player_field_of_view` returns a `FieldOfViewResult`. For each relative
+square, `visibilities_of_relative_square` can return multiple
+`PositionedSquareVisibilityInFov` entries (different view frames, portal depths,
+and partial portions). Each entry records:
+
+- `absolute_square()` — world square actually seen;
+- `portal_depth()` — portal crossings on that ray (0 = direct);
+- `portal_rotation_from_relative_to_absolute()` — accumulated destination-frame
+  rotation (quarter turns counter-clockwise);
+- `frame_altitude_offset()` — cumulative destination camera altitude relative to
+  the root frame;
+- `square_visibility_in_absolute_frame()` — full or partial coverage, stored as
+  a `SquareVisibility` half-plane (split per character half when drawn).
+
+A portal is an aperture, not an opaque surface: a ray through the opening
+continues in the destination frame; a ray hitting the surrounding wall or frame
+sees that solid surface. Character FOV resolves direct versus portal ownership,
+the owning frame, and coverage.
+
+`resolved_visibility(relative_square)` returns the single topmost visibility in
+the renderer's draw order (`sorted_by_draw_order`: ascending portal depth, then a
+deterministic absolute-square/rotation tie-break; highest depth is last/topmost).
+This is a deterministic per-cell ownership choice, not a universal rule that
+portal depth beats line of sight (see below). The terrain pass uses
+`resolved_visibility` to pick the column at a relative square; the flat path
+(`drawable_at_relative_square`) instead layers all visibilities for the square
+bottom-to-top.
+
+### 2. Screen presentation: which face is drawn in a target cell?
+
+The oblique terrain pass projects tops and camera-facing walls of visible columns
+into screen-buffer squares. A column visible in character FOV does **not** own
+every target cell its projected top or wall overlaps: projection can land on a
+cell whose FOV visibility belongs to another view (direct void or a portal
+frame). For every projected face, compare the face's source frame with the
+**target cell's** owning view (`resolved_visibility` at the target relative
+square). Projection alone grants no ownership.
+
+## Priority rules
+
+1. **Line of sight decides priority, not portal depth.**
+   `portal_depth() > 0` means the ray crossed portals; it does not by itself
+   make a portal view beat a direct surface. The nearest visible thing along the
+   ray wins. Do not use `portal_depth` to compare faces across cells; keep
+   `sorted_by_draw_order` only as the deterministic per-square draw order.
+
+2. **Inside an aperture, the portal view replaces what is behind the opening.**
+   The destination frame is shown instead of the wall/backdrop the portal is
+   mounted on. The portal frame and surrounding solid wall keep their cells.
+
+3. **Near opaque geometry occludes the portal.**
+   Terrain faces, portal frames, entities, etc. between the viewer and the
+   opening win over the portal image. "Near" means nearer along the character's
+   line of sight, not nearer on screen: oblique projection can place a farther
+   wall lower on screen.
+
+4. **The target cell's owning view gates projected faces.**
+   - Portal-owned cells are not overwritten by projected faces from behind or
+     around the aperture. A wall projected from the step the character stands on
+     is a screen presentation of that step, not something seen through the
+     portal; if the target cell looks through the opening, it shows the
+     destination view.
+   - Direct cells outside the aperture still show exposed faces where the target
+     cell is direct-owned, the wall's source frame matches that cell's owning
+     frame, and the face is exposed toward the camera.
+
+5. **Partial edge cells split by coverage.**
+   Where the aperture covers only part of a cell, the direct face gets its
+   visible portion and the portal view gets its portion, using the owning
+   visibility half-plane. Do not let one whole cell arbitrarily erase the other.
+
+6. **With multiple portals, the nearest visible aperture wins.**
+   Deeper portal views appear only through nearer openings; nearer frames and
+   opaque geometry clip them. Portal tint reflects crossing count, not draw
+   priority.
+
+7. **Check wall targets using the target cell's view.**
+   A wall from a column visible in one view must check the FOV ownership of the
+   cell it projects into (`field_of_view.resolved_visibility` at the wall's
+   relative square). Direct visibility of the source column does not permit
+   painting a cell owned by another view frame.
+
+## Worked example: staircase beside a portal
+
+Map `giant-staircase`: player at `(7,10)`, altitude `7`, facing screen-down
+(south). The top step is solid at `x=4..10, y=7..13`, top altitude `7` (solid
+`z=0..6`). A portal opening spans `y=9..11` on the west side of `x=7`; its
+destination is six levels lower (`frame_altitude_offset = -6`).
+
+- The top step's south wall (`y=7`, `x=4..10`, `z=0..6`) projects onto screen
+  columns `sx=22..28`, rows `sy=32..38`. Without a portal this is a solid
+  `7×7` wall face.
+- Lower-left cells whose rays pass through the portal opening are
+  **portal-owned**: the character sees the destination staircase/void there.
+  The projected south wall of the player's own step must not overwrite them.
+- Cells outside the aperture are **direct-owned**: the exposed wall draws there.
+- Cells at the aperture boundary can be mixed direct and portal; they should
+  split by coverage.
+
+Rows `sy=34..38` of the projection, classified by FOV visibility (`P` =
+portal-owned, `W` = direct-owned wall, `M` = mixed direct/portal edge):
+
+```text
+        16 17 18 19 20 21 22 23 24 25 26 27 28
+34       P  P  P  P  P  P  P  M  W  W  W  W  W
+35       P  P  P  P  P  P  P  M  W  W  W  W  W
+36       P  P  P  P  P  P  M  W  W  W  W  W  W
+37       P  P  P  P  P  P  M  W  W  W  W  W  W
+38       P  P  P  P  P  P  M  W  W  W  W  W  W
+```
+
+Rule 4 keeps `P` from being overwritten by the staircase wall; rule 4's direct
+case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
+
+## Implementation status
+
+- `load_screen_buffer_from_fov` (flat boards) layers every visibility per
+  relative square via `drawable_at_relative_square`; partially visible squares
+  are wrapped in `PartialVisibilityDrawable`, which uses angled block characters
+  per character half.
+- `load_screen_buffer_from_terrain` (raised boards) uses `resolved_visibility`
+  for column tops and checks each projected wall's target cell against the
+  source column's frame (`absolute_fov_center_square`), dropping cross-frame
+  walls. Because `resolved_visibility` currently picks the deepest portal
+  visibility last, mixed direct/portal edge cells can lose their direct wall;
+  full partial compositing for those cells is still a follow-up (issue 0033
+  region 2), and the `M` cells above are the target behavior.
+
+## Code map
+
+- `crates/game/src/game/mod.rs` — `Game::player_field_of_view`,
+  `FrameFovBlockers` (per-frame altitude sight blockers),
+  `update_screen_from_draw_buffer` (pass order).
+- `crates/game/src/fov_stuff.rs` — `FieldOfViewResult`,
+  `PositionedSquareVisibilityInFov`, `SquareVisibility`,
+  `visibilities_of_relative_square`, `sorted_by_draw_order`,
+  `resolved_visibility`, `drawable_at_relative_square`.
+- `crates/game/src/graphics.rs` — `load_screen_buffer_from_fov` (flat path),
+  `load_screen_buffer_from_terrain` (oblique forward voxel pass),
+  `draw_portal_void_background`.
+- `crates/game/src/graphics/starfield.rs` — portal-frame-aware starfield/void.
+- `crates/game/src/graphics/drawable.rs` — `DrawableEnum`,
+  `PartialVisibilityDrawable`.
+- `crates/terminal_rendering/src/screen.rs` —
+  `world_square_to_screen_buffer_square`,
+  `world_square_and_altitude_to_screen_buffer_square`.
+
+## Checklist for renderer changes
+
+1. Which relative square / screen-buffer square is the target, and which FOV
+   visibility/frame owns it?
+2. Does the projected face come from the same frame as the target cell?
+3. Is coverage full or partial? Apply the owning half-plane split; do not let
+   one whole cell erase the other.
+4. Is a nearer opaque surface already blocking it along the line of sight?
+5. Add a regression for frame-mismatched target cells, mixed partial edges, and
+   multiple portals; do not use portal depth as a priority shortcut.

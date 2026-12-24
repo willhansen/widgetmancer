@@ -206,6 +206,30 @@ pub struct Game {
 /// changing it changes replay output.
 pub const GAME_RNG_SEED: u64 = 5;
 
+/// Per-frame sight blockers for portal sub-views: each frame blocks columns
+/// whose surface rises above that frame's camera altitude, not the player's
+/// root altitude.
+struct FrameFovBlockers<'a> {
+    terrain: &'a VoxelGrid,
+    player_altitude: i32,
+}
+
+impl crate::fov_stuff::FovBlockerSource for FrameFovBlockers<'_> {
+    fn blockers_for_offset(&self, frame_altitude_offset: i32) -> SquareSet {
+        let altitude = self.player_altitude + frame_altitude_offset;
+        self.terrain
+            .solid_squares_at_altitude(FLOOR_TOP)
+            .into_iter()
+            .filter(|&square| self.terrain.ramp_at(square).is_none())
+            .filter(|&square| {
+                self.terrain
+                    .surface_at(square)
+                    .is_some_and(|top| top > altitude)
+            })
+            .collect()
+    }
+}
+
 impl Game {
     pub fn new(terminal_width: u16, terminal_height: u16, start_time: LogicalTime) -> Game {
         let extent = GridExtent::new(terminal_width as u32 / 2, terminal_height as u32);
@@ -906,10 +930,12 @@ impl Game {
                 self.graphics
                     .load_screen_buffer_from_terrain(&fov, &self.terrain, self.player_sight_radius)
             } else {
-                self.graphics
-                    .load_screen_buffer_from_fov(&fov, self.terrain.extent())
+                self.graphics.load_screen_buffer_from_fov(&fov)
             };
             drawn.extend(self.graphics.overlay_floating_entities_at_altitude(&fov));
+            let faced_direction = self.player_faced_direction();
+            self.graphics.draw_player_at_screen_center(faced_direction);
+            drawn.insert(self.graphics.screen.screen_center_as_screen_buffer_square());
             (Some(fov), drawn)
         } else {
             self.graphics
@@ -917,6 +943,10 @@ impl Game {
             (None, std::collections::HashSet::new())
         };
 
+        if let Some(fov) = player_fov.as_ref() {
+            self.graphics
+                .draw_portal_void_background(fov, &self.terrain, &drawn);
+        }
         let occupied = self.terrain.occupied_squares();
         self.graphics
             .draw_starfield(&occupied, player_fov.as_ref(), &drawn);
@@ -1866,12 +1896,17 @@ impl Game {
         let start_square = self.player_square();
         let block_squares = self.fov_blockers();
         let portal_altitude_deltas = self.portal_altitude_deltas();
+        let blockers = FrameFovBlockers {
+            terrain: &self.terrain,
+            player_altitude: self.player_altitude(),
+        };
         crate::fov_stuff::portal_aware_field_of_view_from_square_with_altitude(
             start_square,
             self.player_sight_radius,
             &block_squares,
             &self.portal_geometry,
             &portal_altitude_deltas,
+            &blockers,
         )
     }
 
@@ -1995,12 +2030,17 @@ impl Game {
         let start_square = self.player_square();
         let block_squares = self.fov_blockers();
         let portal_altitude_deltas = self.portal_altitude_deltas();
+        let blockers = FrameFovBlockers {
+            terrain: &self.terrain,
+            player_altitude: self.player_altitude(),
+        };
         crate::fov_stuff::portal_aware_field_of_view_from_square_traced_with_altitude(
             start_square,
             self.player_sight_radius,
             &block_squares,
             &self.portal_geometry,
             &portal_altitude_deltas,
+            &blockers,
         )
     }
 

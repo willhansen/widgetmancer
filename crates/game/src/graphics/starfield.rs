@@ -24,10 +24,11 @@ use std::f32::consts::TAU;
 use euclid::{vec2, Vector2D};
 use rgb::RGB8;
 
-use terminal_rendering::glyph::glyph_constants::BLACK;
+use terminal_rendering::glyph::glyph_constants::{BLACK, RED};
 use terminal_rendering::*;
 
 use crate::fov_stuff::FieldOfViewResult;
+use utility::tint_color;
 use crate::LogicalTime;
 
 /// Plain screen/world-offset vector (no unit tag): star math is scalars until
@@ -120,6 +121,7 @@ impl Starfield {
         time: LogicalTime,
         fov: Option<&FieldOfViewResult>,
         drawn: &HashSet<ScreenBufferSquare>,
+        tint_portals: bool,
     ) {
         let time_secs = time.as_secs_f32();
         let center = screen.screen_center_as_screen_buffer_character_square();
@@ -183,6 +185,7 @@ impl Starfield {
                         let world_square = screen.screen_buffer_character_square_to_world_square(
                             ScreenBufferCharacterSquare::new(pos_x, pos_y),
                         );
+                        let mut portal_depth = 0u32;
                         if let Some(fov) = fov {
                             // Only paint void the player can see...
                             let relative = world_square - fov.root_square();
@@ -200,6 +203,7 @@ impl Starfield {
                             {
                                 continue;
                             }
+                            portal_depth = visibility.portal_depth();
                             // ...and only where the FOV composite drew nothing.
                             let screen_square = screen.screen_buffer_character_square_to_screen_buffer_square(
                                 ScreenBufferCharacterSquare::new(pos_x, pos_y),
@@ -229,8 +233,15 @@ impl Starfield {
                         let brightness =
                             0.45 + 0.55 * (0.5 + 0.5 * (time_secs * rate + phase).sin());
 
+                        let fg = scale_color(base_color, brightness);
+                        let (fg, bg) = if tint_portals && portal_depth > 0 {
+                            let strength = (0.1 * portal_depth as f32).min(1.0);
+                            (tint_color(fg, RED, strength), tint_color(BLACK, RED, strength))
+                        } else {
+                            (fg, BLACK)
+                        };
                         screen.screen_buffer[pos_x as usize][pos_y as usize] =
-                            Glyph::new(character, scale_color(base_color, brightness), BLACK);
+                            Glyph::new(character, fg, bg);
                     }
                 }
             }
@@ -370,7 +381,7 @@ mod tests {
         screen.set_screen_center_by_world_square(point2(5, 5));
         let before = screen.screen_buffer.clone();
 
-        Starfield::new().draw(&mut screen, &squares_in_extent(GridExtent::new(20, 20)), LogicalTime::ZERO, None, &HashSet::new());
+        Starfield::new().draw(&mut screen, &squares_in_extent(GridExtent::new(20, 20)), LogicalTime::ZERO, None, &HashSet::new(), false);
 
         assert_eq!(screen.screen_buffer, before);
     }
@@ -381,7 +392,7 @@ mod tests {
         screen.set_screen_center_by_world_square(point2(5, 5));
         let extent = extent_with_visible_void();
 
-        Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::ZERO, None, &HashSet::new());
+        Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::ZERO, None, &HashSet::new(), false);
 
         assert!(count_star_cells(&screen) > 0, "expected some stars");
         for x in 0..screen.terminal_width() {
@@ -421,6 +432,7 @@ mod tests {
             LogicalTime::ZERO,
             Some(&fov),
             &HashSet::new(),
+            false,
         );
 
         assert!(count_star_cells(&screen) > 0, "expected some stars");
@@ -470,6 +482,7 @@ mod tests {
             LogicalTime::ZERO,
             Some(&fov),
             &everything_drawn,
+            false,
         );
         assert_eq!(screen.screen_buffer, before);
     }
@@ -481,7 +494,7 @@ mod tests {
         let render = || {
             let mut screen = test_screen();
             screen.set_screen_center_by_world_square(point2(5, 5));
-            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(3.0), None, &HashSet::new());
+            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(3.0), None, &HashSet::new(), false);
             screen.screen_buffer
         };
 
@@ -495,7 +508,7 @@ mod tests {
         let render = |time| {
             let mut screen = test_screen();
             screen.set_screen_center_by_world_square(point2(5, 5));
-            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(time), None, &HashSet::new());
+            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(time), None, &HashSet::new(), false);
             screen.screen_buffer
         };
 

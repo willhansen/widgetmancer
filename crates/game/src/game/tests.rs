@@ -21,7 +21,7 @@
     use terminal_rendering::glyph::glyph_constants::{
         BLACK, BLOCK_FG, BLUE, FULL_BLOCK, GREY, LEFT_HALF_BLOCK, OUT_OF_SIGHT_COLOR, PLAYER_COLOR,
         DOWN_POINTING_TRIANGLE, RED, RIGHT_HALF_BLOCK, THICK_ARROWS,
-        UPPER_HALF_BLOCK, UP_POINTING_TRIANGLE, WHITE,
+        UPPER_HALF_BLOCK, UPPER_ONE_EIGHTH_BLOCK, UP_POINTING_TRIANGLE, WHITE,
     };
 
     use super::*;
@@ -3297,8 +3297,8 @@
         let top = screen.world_square_and_altitude_to_screen_buffer_square(column, 3);
         let top_glyphs = screen.get_glyphs_at_screen_square(top);
         assert_eq!(
-            top_glyphs[0].character, UPPER_HALF_BLOCK,
-            "the top face's far drop-off edge carries the rim half-block"
+            top_glyphs[0].character, UPPER_ONE_EIGHTH_BLOCK,
+            "the top face's far drop-off edge carries the thin rim"
         );
         assert_ne!(top_glyphs[0].bg_color, BLACK, "top should be material-colored");
         assert_eq!(top_glyphs[0].bg_color, top_glyphs[1].bg_color);
@@ -3608,7 +3608,7 @@
             + ScreenBufferStep::new(0, altitude_shift);
         assert_eq!(
             screen.get_glyphs_at_screen_square(apparent_top)[0].character,
-            UPPER_HALF_BLOCK,
+            UPPER_ONE_EIGHTH_BLOCK,
             "the raised top should carry its rim at the portal's apparent cell"
         );
 
@@ -3678,7 +3678,7 @@
             + ScreenBufferStep::new(0, altitude_shift);
         assert_eq!(
             screen.get_glyphs_at_screen_square(apparent_top)[0].character,
-            UPPER_HALF_BLOCK,
+            UPPER_ONE_EIGHTH_BLOCK,
             "the raised top should be drawn at the portal's apparent cell"
         );
     }
@@ -4047,34 +4047,163 @@
     }
 
     #[test]
-    fn void_seen_through_a_portal_falls_through_to_the_starfield() {
+    fn portal_view_void_tints_both_starfield_and_background_together() {
         let mut game = set_up_giant_staircase_game();
         game.place_player(point2(7, 10));
         game.draw_headless_now();
         let fov = game.player_field_of_view();
+        let mut portal_void_cells = vec![];
         let screen = &game.graphics().screen;
-        let cell = fov
+        let viewport_squares: std::collections::HashSet<_> =
+            screen.all_screen_squares().into_iter().collect();
+        for relative in fov
+            .at_least_partially_visible_relative_squares_including_subviews()
+        {
+            let Some(visibility) = fov.resolved_visibility(relative) else {
+                continue;
+            };
+            if visibility.portal_depth() == 0 {
+                continue;
+            }
+            let absolute = visibility.absolute_square();
+            if game.terrain.surface_at(absolute).is_some() {
+                continue;
+            }
+            let screen_square =
+                screen.world_square_to_screen_buffer_square(fov.root_square() + relative);
+            if !viewport_squares.contains(&screen_square) {
+                continue;
+            }
+            let glyphs = screen.get_glyphs_at_screen_square(screen_square);
+            let is_star_or_empty = glyphs
+                .iter()
+                .all(|glyph| matches!(glyph.character, ' ' | '·' | '.' | '+' | '*' | '✦'));
+            if !is_star_or_empty {
+                continue;
+            }
+            portal_void_cells.push((
+                screen_square,
+                visibility.portal_depth(),
+                glyphs,
+            ));
+        }
+        assert!(!portal_void_cells.is_empty());
+        let star_cell = portal_void_cells
+            .iter()
+            .find(|(_, _, glyphs)| glyphs[0].character != ' ' && glyphs[0].character != '.')
+            .or_else(|| {
+                portal_void_cells
+                    .iter()
+                    .find(|(_, _, glyphs)| glyphs[0].character != ' ')
+            })
+            .map(|(screen_square, depth, glyphs)| (*screen_square, *depth, *glyphs))
+            .expect("portal view should contain at least one star");
+        for (screen_square, depth, glyphs) in &portal_void_cells {
+            let strength = (0.1 * *depth as f32).min(1.0);
+            let expected_bg = utility::tint_color(BLACK, RED, strength);
+            assert_eq!(
+                glyphs[0].bg_color, expected_bg,
+                "portal-depth void background at {screen_square:?} should carry the red wash"
+            );
+        }
+        let (star_screen_square, star_depth, tinted_glyphs) = star_cell;
+        let untinted = {
+            game.graphics.tint_portals = false;
+            game.draw_headless_now();
+            game.graphics
+                .screen
+                .get_glyphs_at_screen_square(star_screen_square)[0]
+                .clone()
+        };
+        let strength = (0.1 * star_depth as f32).min(1.0);
+        assert_eq!(
+            tinted_glyphs[0].character, untinted.character,
+            "stars should still be drawn over portal-tinted void"
+        );
+        assert_eq!(
+            tinted_glyphs[0].fg_color,
+            utility::tint_color(untinted.fg_color, RED, strength),
+            "the star glyph itself should be tinted along with its background"
+        );
+    }
+
+    #[test]
+    fn bottom_step_portal_view_sees_the_upper_staircase() {
+        let mut game = set_up_giant_staircase_game();
+        game.place_player_with_direction(point2(49, 10), STEP_LEFT);
+        assert_eq!(game.player_altitude(), 1);
+        let fov = game.player_field_of_view();
+        let sees_upper_stair = fov
             .at_least_partially_visible_relative_squares_including_subviews()
             .into_iter()
-            .filter_map(|relative| {
-                let visibility = fov.resolved_visibility(relative)?;
-                let absolute = visibility.absolute_square();
-                let void = game.terrain.surface_at(absolute).is_none()
-                    && absolute.x >= 0
-                    && absolute.y >= 0
-                    && (absolute.x as u32) < game.grid_extent().width
-                    && (absolute.y as u32) < game.grid_extent().height;
-                (visibility.portal_depth() > 0 && void).then_some(relative)
-            })
-            .next()
-            .expect("portal view of on-board void");
-        let screen_square = screen.world_square_to_screen_buffer_square(fov.root_square() + cell);
-        let glyphs = screen.get_glyphs_at_screen_square(screen_square);
+            .filter_map(|relative| fov.resolved_visibility(relative))
+            .any(|visibility| {
+                let square = visibility.absolute_square();
+                visibility.portal_depth() > 0
+                    && (8..=11).contains(&square.x)
+                    && (9..=11).contains(&square.y)
+            });
         assert!(
-            !(glyphs[0].bg_color.r > glyphs[0].bg_color.g + 8
-                && glyphs[0].bg_color.r > glyphs[0].bg_color.b + 8),
-            "void through a portal should show starfield, not the red gap wash: {:?}",
-            glyphs[0]
+            sees_upper_stair,
+            "bottom-step portal view must not treat the upper staircase as a blocker at the player's lower altitude"
+        );
+    }
+
+    #[test]
+    fn ramp_viewed_from_below_has_no_camera_facing_wall() {
+        let mut game = set_up_nxn_game(12);
+        game.terrain.clear_floor();
+        game.fill_column(point2(4, 5), 1);
+        game.fill_column(point2(5, 5), 2);
+        game.place_ramp(point2(5, 5), 1);
+        game.fill_column(point2(6, 5), 2);
+        game.place_player(point2(4, 5));
+        assert_eq!(game.player_altitude(), 1);
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let ramp_ground = screen.world_square_to_screen_buffer_square(point2(5, 5));
+        for offset in [ScreenBufferStep::new(0, 0), ScreenBufferStep::new(0, 1)] {
+            assert_ne!(
+                screen.get_glyphs_at_screen_square(ramp_ground + offset)[0].character,
+                '▒',
+                "a ramp viewed from below must not paint a block-like side wall"
+            );
+        }
+    }
+
+    #[test]
+    fn player_stays_centered_on_a_ramp_lower_level_and_ramp_has_no_side_from_below() {
+        let mut game = set_up_nxn_game(12);
+        game.terrain.clear_floor();
+        game.fill_column(point2(4, 5), 1);
+        game.fill_column(point2(5, 5), 2);
+        game.place_ramp(point2(5, 5), 1);
+        game.fill_column(point2(6, 5), 2);
+        game.place_player(point2(6, 5));
+        game.try_slide_player(STEP_LEFT).expect("step onto ramp from above");
+        assert_eq!(game.player_square(), point2(5, 5));
+        assert_eq!(game.player_altitude(), 1);
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let center = screen.screen_center_as_screen_buffer_square();
+        let center_glyphs = screen.get_glyphs_at_screen_square(center);
+        assert!(
+            THICK_ARROWS.contains(center_glyphs[0].character)
+                || THICK_ARROWS.contains(center_glyphs[1].character),
+            "player glyph must stay at screen center on a lower ramp level, got {:?}",
+            center_glyphs
+        );
+        assert_ne!(
+            center_glyphs[0].bg_color, BLACK,
+            "the ramp material should be under the centered player, not shifted a row up"
+        );
+        let below_top = center + ScreenBufferStep::new(0, 1);
+        assert_ne!(
+            screen.get_glyphs_at_screen_square(below_top)[0].character,
+            '▒',
+            "ramp viewed from below must not draw a regular block side"
         );
     }
 
@@ -4337,14 +4466,15 @@
                             .quarter_turns(),
                         glyph.character,
                         glyph.fg_color,
+                        visibility.portal_depth(),
                     ));
                 }
             }
 
             let frames: std::collections::HashSet<(WorldSquare, i32)> = entrance_stars
                 .iter()
-                .filter(|(_, root, _, _, _)| *root != player)
-                .map(|(_, root, rotation, _, _)| (*root, *rotation))
+                .filter(|(_, root, _, _, _, _)| *root != player)
+                .map(|(_, root, rotation, _, _, _)| (*root, *rotation))
                 .collect();
             assert!(
                 !frames.is_empty(),
@@ -4355,10 +4485,13 @@
                 let direct = set_up(root, true, view_rotation);
                 let direct_screen = &direct.graphics().screen;
                 let rotation = QuarterTurnsAnticlockwise::new(rotation_quarter_turns);
-                for (cell, frame, frame_rotation, character, color) in &entrance_stars {
+                for (cell, frame, frame_rotation, character, color, depth) in &entrance_stars {
                     if *frame != root || *frame_rotation != rotation_quarter_turns {
                         continue;
                     }
+                    let tint_strength = (*depth > 0)
+                        .then(|| (0.1 * *depth as f32).min(1.0))
+                        .unwrap_or(0.0);
                     // Undo the frame rotation to get the star's frame offset,
                     // then look for the same star in the direct view there.
                     let relative = entrance_screen
@@ -4398,7 +4531,12 @@
                                 continue;
                             }
                             let glyph = direct_screen.screen_buffer[cx as usize][cy as usize];
-                            if glyph.character == *character && glyph.fg_color == *color {
+                            let expected_color = if tint_strength > 0.0 {
+                                utility::tint_color(glyph.fg_color, RED, tint_strength)
+                            } else {
+                                glyph.fg_color
+                            };
+                            if glyph.character == *character && expected_color == *color {
                                 matched = true;
                                 break 'search;
                             }
@@ -4406,7 +4544,7 @@
                     }
                     assert!(
                         matched,
-                        "star {character:?} at {cell:?} via frame ({root:?}, {rotation_quarter_turns}) not found in the direct view near {direct_world:?} (screen rotation {view_rotation})"
+                        "star {character:?} at {cell:?} via frame ({root:?}, {rotation_quarter_turns}) not found in the direct view near {direct_world:?} (screen rotation {view_rotation}, expected color {color:?})"
                     );
                     if rotation_quarter_turns == 0 {
                         checked_translating += 1;
