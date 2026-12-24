@@ -21,6 +21,10 @@ impl InputMap {
         }
     }
 
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.terminal_size = (width, height);
+    }
+
     fn char_to_screen_direction(c: char) -> Option<ScreenBufferStep> {
         match c.to_lowercase().next().unwrap() {
             'k' | 'w' => Some(SCREEN_STEP_UP),

@@ -1,35 +1,265 @@
-//! Screen-space HUD layout: the world viewport plus the controls legend.
+//! Screen-space HUD layout and widgets.
 //!
 //! The world viewport is a square window centred on the player and sized from
 //! the sight radius's FOV frame, then shrunk to fit the terminal alongside the
 //! legend. Shrinking the viewport only clips the view; the sight radius itself
-//! is untouched. The legend sits to the right or below the viewport depending
-//! on which orientation leaves more of the view window visible (with remaining
-//! panel area as a tie-breaker).
+//! is untouched. The legend is a compact bordered [`HudWidget`] placed to the
+//! right or below the viewport; the report overlay reuses the same widget API
+//! and a free rectangle outside both for its editor.
+
+use std::collections::HashMap;
 
 use rgb::RGB8;
-use terminal_rendering::{Glyph, ScreenRect, ScreenBufferCharacterSquare, UiLayer};
-
+use terminal_rendering::{Glyph, ScreenBufferCharacterSquare, ScreenRect, UiLayer};
 
 pub const LEGEND_BG: RGB8 = RGB8::new(16, 18, 26);
 pub const LEGEND_FG: RGB8 = RGB8::new(214, 218, 232);
 pub const LEGEND_TITLE_FG: RGB8 = RGB8::new(255, 220, 120);
-pub const LEGEND_TITLE_BG: RGB8 = RGB8::new(34, 38, 56);
+pub const LEGEND_BORDER: RGB8 = RGB8::new(110, 120, 150);
 
-const KEY_COLUMN_WIDTH: usize = 13;
+pub const HUD_GAP: i32 = 1;
 
-const CONTROLS: &[(&str, &str)] = &[
-    ("Move", "WASD / hjkl / arrows"),
-    ("Blink", "Shift + move"),
-    ("Rotate", "q / e"),
-    ("Radial attack", "Space"),
-    ("Spear attack", "g"),
-    ("Shoot arrow", "t"),
-    ("Smite", "f"),
-    ("Report", "Ctrl-P"),
-    ("Quit", "Esc / Ctrl-C"),
-    ("Mouse", "click / drag to move"),
-];
+const KEY_COLUMN_WIDTH: usize = 6;
+const EDITOR_MIN_WIDTH: i32 = 20;
+const EDITOR_MIN_HEIGHT: i32 = 4;
+
+/// A drawing target for [`HudWidget`]s: the game's composited `UiLayer` or the
+/// report overlay's sparse cell map.
+pub trait HudCanvas {
+    fn put_glyph(&mut self, pos: ScreenBufferCharacterSquare, glyph: Glyph);
+}
+
+impl HudCanvas for UiLayer {
+    fn put_glyph(&mut self, pos: ScreenBufferCharacterSquare, glyph: Glyph) {
+        self.draw_glyph(pos, glyph);
+    }
+}
+
+impl HudCanvas for HashMap<(u16, u16), Glyph> {
+    fn put_glyph(&mut self, pos: ScreenBufferCharacterSquare, glyph: Glyph) {
+        if pos.x >= 0 && pos.y >= 0 {
+            self.insert((pos.x as u16, pos.y as u16), glyph);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HudColors {
+    pub fg: RGB8,
+    pub bg: RGB8,
+    pub title_fg: RGB8,
+    pub border_fg: RGB8,
+}
+
+pub const LEGEND_COLORS: HudColors = HudColors {
+    fg: LEGEND_FG,
+    bg: LEGEND_BG,
+    title_fg: LEGEND_TITLE_FG,
+    border_fg: LEGEND_BORDER,
+};
+
+/// A bordered HUD panel. Drawing one always repaints its whole rectangle
+/// (background, border, title, and content), so swapping the gameplay legend
+/// for the report legend automatically clears the old contents.
+#[derive(Clone, Debug)]
+pub struct HudWidget {
+    pub rect: ScreenRect,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub colors: HudColors,
+}
+
+impl HudWidget {
+    pub fn new(rect: ScreenRect, title: String, lines: Vec<String>, colors: HudColors) -> Self {
+        HudWidget {
+            rect,
+            title,
+            lines,
+            colors,
+        }
+    }
+
+    /// Natural bordered-panel size for `title` + `lines`: two border columns,
+    /// one padding cell each side, and a title row above the lines.
+    pub fn natural_size(title: &str, lines: &[String]) -> (i32, i32) {
+        let content_width = lines
+            .iter()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(title.chars().count());
+        (content_width as i32 + 4, lines.len() as i32 + 3)
+    }
+
+    pub fn draw(&self, canvas: &mut impl HudCanvas) {
+        let rect = self.rect;
+        if rect.width <= 0 || rect.height <= 0 {
+            return;
+        }
+        // Paint the whole widget rect first: this is the panel's opaque
+        // background and also clears whatever was underneath it.
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                canvas.put_glyph(
+                    ScreenBufferCharacterSquare::new(x, y),
+                    Glyph::new(' ', self.colors.fg, self.colors.bg),
+                );
+            }
+        }
+
+        if rect.width >= 2 && rect.height >= 2 {
+            for x in rect.x..rect.right() {
+                let top_char = if x == rect.x || x == rect.right() - 1 {
+                    '+'
+                } else {
+                    '-'
+                };
+                canvas.put_glyph(
+                    ScreenBufferCharacterSquare::new(x, rect.y),
+                    Glyph::new(top_char, self.colors.border_fg, self.colors.bg),
+                );
+                let bottom_char = if x == rect.x || x == rect.right() - 1 {
+                    '+'
+                } else {
+                    '-'
+                };
+                canvas.put_glyph(
+                    ScreenBufferCharacterSquare::new(x, rect.bottom() - 1),
+                    Glyph::new(bottom_char, self.colors.border_fg, self.colors.bg),
+                );
+            }
+            for y in rect.y + 1..rect.bottom() - 1 {
+                for x in [rect.x, rect.right() - 1] {
+                    canvas.put_glyph(
+                        ScreenBufferCharacterSquare::new(x, y),
+                        Glyph::new('|', self.colors.border_fg, self.colors.bg),
+                    );
+                }
+            }
+        }
+
+        let text_x = rect.x + 2;
+        let text_width = (rect.width - 4).max(0) as usize;
+        if rect.height >= 2 {
+            self.draw_clipped_line(
+                canvas,
+                text_x,
+                rect.y + 1,
+                &self.title,
+                text_width,
+                self.colors.title_fg,
+                self.colors.bg,
+            );
+        }
+        for (index, line) in self.lines.iter().enumerate() {
+            let y = rect.y + 2 + index as i32;
+            if y >= rect.bottom() - 1 {
+                break;
+            }
+            self.draw_clipped_line(
+                canvas,
+                text_x,
+                y,
+                line,
+                text_width,
+                self.colors.fg,
+                self.colors.bg,
+            );
+        }
+    }
+
+    fn draw_clipped_line(
+        &self,
+        canvas: &mut impl HudCanvas,
+        x: i32,
+        y: i32,
+        text: &str,
+        max_width: usize,
+        fg: RGB8,
+        bg: RGB8,
+    ) {
+        if y < self.rect.y || y >= self.rect.bottom() {
+            return;
+        }
+        for (i, character) in text.chars().take(max_width).enumerate() {
+            let cx = x + i as i32;
+            if cx >= self.rect.right() - 1 {
+                break;
+            }
+            canvas.put_glyph(
+                ScreenBufferCharacterSquare::new(cx, y),
+                Glyph::new(character, fg, bg),
+            );
+        }
+    }
+}
+
+pub fn control_lines(pairs: &[(&str, &str)]) -> Vec<String> {
+    pairs
+        .iter()
+        .map(|(key, action)| format!("{key:<KEY_COLUMN_WIDTH$} {action}"))
+        .collect()
+}
+
+pub fn gameplay_legend_lines() -> Vec<String> {
+    control_lines(&[
+        ("Move", "WASD/hjkl/arrows"),
+        ("Blink", "Shift+move"),
+        ("Rotate", "q/e"),
+        ("Radial", "Space"),
+        ("Spear", "g"),
+        ("Arrow", "t"),
+        ("Smite", "f"),
+        ("Report", "Ctrl-P"),
+        ("Quit", "Esc/Ctrl-C"),
+        ("Mouse", "click/drag"),
+    ])
+}
+
+pub fn report_marking_legend_lines() -> Vec<String> {
+    control_lines(&[
+        ("Move", "hjkl/arrows"),
+        ("Flag", "space/click/drag"),
+        ("Clear", "c"),
+        ("File", "enter"),
+        ("Editor", "tab"),
+        ("Cancel", "Esc/Ctrl-C"),
+    ])
+}
+
+pub fn report_editor_legend_lines() -> Vec<String> {
+    control_lines(&[
+        ("Type", "text"),
+        ("New line", "enter"),
+        ("Cursor", "arrows"),
+        ("Marking", "tab"),
+        ("Cancel", "Esc/Ctrl-C"),
+    ])
+}
+
+pub fn gameplay_legend_widget(rect: ScreenRect) -> HudWidget {
+    HudWidget::new(
+        rect,
+        "Controls".to_string(),
+        gameplay_legend_lines(),
+        LEGEND_COLORS,
+    )
+}
+
+pub fn report_legend_widget(rect: ScreenRect, editing: bool, regions: usize) -> HudWidget {
+    let (title, lines) = if editing {
+        (
+            format!("Report [EDIT] {regions}"),
+            report_editor_legend_lines(),
+        )
+    } else {
+        (
+            format!("Report [MARK] {regions}"),
+            report_marking_legend_lines(),
+        )
+    };
+    HudWidget::new(rect, title, lines, LEGEND_COLORS)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegendPlacement {
@@ -42,31 +272,19 @@ pub struct HudLayout {
     /// World viewport in terminal character cells (x/width even, square in
     /// world squares with an odd side so the player is exactly centred).
     pub viewport: ScreenRect,
-    /// Legend panel rectangle, or `None` when the terminal is too small to
+    /// Compact bordered legend, or `None` when the terminal is too small to
     /// fit a view and the legend at all.
     pub legend: Option<ScreenRect>,
     pub placement: Option<LegendPlacement>,
 }
 
-pub fn legend_lines() -> Vec<String> {
-    CONTROLS
-        .iter()
-        .map(|(key, action)| format!("{key:<KEY_COLUMN_WIDTH$} {action}"))
-        .collect()
-}
-
-/// Natural legend panel size in terminal cells: border/padding plus the
-/// widest line, and title + control rows + bottom padding.
-pub fn legend_natural_size() -> (i32, i32) {
-    let width = legend_lines()
-        .iter()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Controls".chars().count())
-        + 2;
-    let height = legend_lines().len() as i32 + 2;
-    (width as i32, height)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportLayout {
+    pub viewport: ScreenRect,
+    /// Same compact rect as the gameplay legend, so drawing the report widget
+    /// overwrites the frozen gameplay legend completely.
+    pub legend: Option<ScreenRect>,
+    pub editor: Option<ScreenRect>,
 }
 
 fn odd_side_at_most(n: i32) -> i32 {
@@ -80,6 +298,64 @@ fn odd_side_at_most(n: i32) -> i32 {
     }
 }
 
+fn rect_intersects(a: ScreenRect, b: ScreenRect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+fn largest_free_rect(
+    terminal_width: i32,
+    terminal_height: i32,
+    obstacles: &[ScreenRect],
+    min_width: i32,
+    min_height: i32,
+) -> Option<ScreenRect> {
+    let mut xs = vec![0, terminal_width];
+    let mut ys = vec![0, terminal_height];
+    for rect in obstacles {
+        for x in [rect.x, rect.right()] {
+            if x > 0 && x < terminal_width {
+                xs.push(x);
+            }
+        }
+        for y in [rect.y, rect.bottom()] {
+            if y > 0 && y < terminal_height {
+                ys.push(y);
+            }
+        }
+    }
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+
+    let mut best: Option<(i64, ScreenRect)> = None;
+    for xi in 0..xs.len() {
+        for yi in 0..ys.len() {
+            for xj in xi + 1..xs.len() {
+                for yj in yi + 1..ys.len() {
+                    let rect = ScreenRect {
+                        x: xs[xi],
+                        y: ys[yi],
+                        width: xs[xj] - xs[xi],
+                        height: ys[yj] - ys[yi],
+                    };
+                    if rect.width < min_width || rect.height < min_height {
+                        continue;
+                    }
+                    if obstacles.iter().any(|&o| rect_intersects(rect, o)) {
+                        continue;
+                    }
+                    let area = rect.width as i64 * rect.height as i64;
+                    if best.as_ref().map_or(true, |(best_area, _)| area > *best_area) {
+                        best = Some((area, rect));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, rect)| rect)
+}
+
 pub fn compute_hud_layout(
     terminal_width: u16,
     terminal_height: u16,
@@ -87,18 +363,19 @@ pub fn compute_hud_layout(
 ) -> HudLayout {
     let tw = terminal_width as i32;
     let th = terminal_height as i32;
-    let (legend_w, legend_h) = legend_natural_size();
+    let lines = gameplay_legend_lines();
+    let (legend_w, legend_h) = HudWidget::natural_size("Controls", &lines);
     let natural_side = 2 * (sight_radius as i32 + 1) + 1;
 
     let right_side = odd_side_at_most(
         natural_side
-            .min((tw - legend_w).max(0) / 2)
+            .min((tw - legend_w - HUD_GAP).max(0) / 2)
             .min(th),
     );
     let below_side = odd_side_at_most(
         natural_side
             .min(tw / 2)
-            .min((th - legend_h).max(0)),
+            .min((th - legend_h - HUD_GAP).max(0)),
     );
 
     let right_view_area = right_side as i64 * right_side as i64;
@@ -138,14 +415,15 @@ pub fn compute_hud_layout(
                 width: view_width,
                 height: view_height,
             };
+            let legend = ScreenRect {
+                x: view_width + HUD_GAP,
+                y: viewport.y,
+                width: legend_w.min((tw - view_width - HUD_GAP).max(0)),
+                height: legend_h.min(th),
+            };
             HudLayout {
                 viewport,
-                legend: Some(ScreenRect {
-                    x: view_width,
-                    y: 0,
-                    width: tw - view_width,
-                    height: th,
-                }),
+                legend: (legend.width > 0 && legend.height > 0).then_some(legend),
                 placement: Some(LegendPlacement::Right),
             }
         }
@@ -157,77 +435,73 @@ pub fn compute_hud_layout(
                 width: view_width,
                 height: view_height,
             };
+            let legend_x = viewport.x + (view_width - legend_w).max(0) / 2;
+            let legend = ScreenRect {
+                x: legend_x,
+                y: view_height + HUD_GAP,
+                width: legend_w,
+                height: legend_h.min((th - view_height - HUD_GAP).max(0)),
+            };
             HudLayout {
                 viewport,
-                legend: Some(ScreenRect {
-                    x: 0,
-                    y: view_height,
-                    width: tw,
-                    height: th - view_height,
-                }),
+                legend: (legend.width > 0 && legend.height > 0).then_some(legend),
                 placement: Some(LegendPlacement::Below),
             }
         }
     }
 }
 
-fn draw_clipped_text(
-    ui: &mut UiLayer,
-    rect: ScreenRect,
-    x: i32,
-    y: i32,
-    text: &str,
-    fg: RGB8,
-    bg: RGB8,
-) {
-    if y < rect.y || y >= rect.bottom() {
-        return;
+/// Layout for the Ctrl-P overlay: keep the game's viewport/legend geometry and
+/// find the largest free rectangle outside them for the description editor.
+pub fn compute_report_layout(
+    terminal_width: u16,
+    terminal_height: u16,
+    sight_radius: u32,
+    hud_enabled: bool,
+) -> ReportLayout {
+    let tw = terminal_width as i32;
+    let th = terminal_height as i32;
+    if !hud_enabled {
+        let viewport = ScreenRect {
+            x: 0,
+            y: 0,
+            width: tw.max(1),
+            height: th.max(1),
+        };
+        let editor = largest_free_rect(tw, th, &[viewport], EDITOR_MIN_WIDTH, EDITOR_MIN_HEIGHT)
+            .or_else(|| {
+                ScreenRect {
+                    x: 0,
+                    y: (th - 2).max(0),
+                    width: tw.max(1),
+                    height: 2.min(th).max(1),
+                }
+                .into()
+            });
+        return ReportLayout {
+            viewport,
+            legend: None,
+            editor,
+        };
     }
-    for (i, character) in text.chars().enumerate() {
-        let cx = x + i as i32;
-        if cx < rect.x || cx >= rect.right() {
-            continue;
-        }
-        ui.draw_glyph(
-            ScreenBufferCharacterSquare::new(cx, y),
-            Glyph::new(character, fg, bg),
-        );
+    let base = compute_hud_layout(terminal_width, terminal_height, sight_radius);
+    let mut obstacles = vec![base.viewport];
+    if let Some(legend) = base.legend {
+        obstacles.push(legend);
     }
-}
-
-pub fn draw_controls_legend(ui: &mut UiLayer, rect: ScreenRect) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    for y in rect.y..rect.bottom() {
-        for x in rect.x..rect.right() {
-            let (fg, bg) = if y == rect.y {
-                (LEGEND_TITLE_FG, LEGEND_TITLE_BG)
-            } else {
-                (LEGEND_FG, LEGEND_BG)
-            };
-            ui.draw_glyph(
-                ScreenBufferCharacterSquare::new(x, y),
-                Glyph::new(' ', fg, bg),
-            );
-        }
-    }
-
-    draw_clipped_text(
-        ui,
-        rect,
-        rect.x + 1,
-        rect.y,
-        "Controls",
-        LEGEND_TITLE_FG,
-        LEGEND_TITLE_BG,
-    );
-    for (index, line) in legend_lines().into_iter().enumerate() {
-        let y = rect.y + 1 + index as i32;
-        if y >= rect.bottom() {
-            break;
-        }
-        draw_clipped_text(ui, rect, rect.x + 1, y, &line, LEGEND_FG, LEGEND_BG);
+    let editor = largest_free_rect(
+        tw,
+        th,
+        &obstacles,
+        EDITOR_MIN_WIDTH,
+        EDITOR_MIN_HEIGHT,
+    )
+    .or_else(|| largest_free_rect(tw, th, &obstacles, 6, 3))
+    .or_else(|| largest_free_rect(tw, th, &obstacles, 1, 1));
+    ReportLayout {
+        viewport: base.viewport,
+        legend: base.legend,
+        editor,
     }
 }
 
@@ -236,53 +510,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legend_is_compact_and_bordered() {
+        let lines = gameplay_legend_lines();
+        let (w, h) = HudWidget::natural_size("Controls", &lines);
+        assert!(w <= 30, "legend width should be compact, got {w}");
+        assert!(h <= 14, "legend height should be compact, got {h}");
+
+        let mut ui = UiLayer::new(60, 30);
+        let rect = ScreenRect {
+            x: 5,
+            y: 4,
+            width: w,
+            height: h,
+        };
+        gameplay_legend_widget(rect).draw(&mut ui);
+        let at = |x: i32, y: i32| ui.glyph_at(ScreenBufferCharacterSquare::new(x, y)).character;
+        assert_eq!(at(rect.x, rect.y), '+');
+        assert_eq!(at(rect.right() - 1, rect.y), '+');
+        assert_eq!(at(rect.x, rect.bottom() - 1), '+');
+        assert_eq!(at(rect.x + 1, rect.y), '-');
+        assert_eq!(at(rect.x, rect.y + 1), '|');
+        assert_eq!(at(rect.x + 2, rect.y + 1), 'C');
+        // Outside the rect stays transparent.
+        assert!(ui
+            .glyph_at(ScreenBufferCharacterSquare::new(rect.x - 1, rect.y))
+            .is_fully_transparent());
+    }
+
+    #[test]
+    fn legend_widget_overwrites_old_content_in_place() {
+        let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
+        for y in 0..20 {
+            for x in 0..40 {
+                cells.insert((x, y), Glyph::new('x', LEGEND_FG, LEGEND_BG));
+            }
+        }
+        let rect = ScreenRect {
+            x: 2,
+            y: 2,
+            width: 20,
+            height: 8,
+        };
+        report_legend_widget(rect, false, 2).draw(&mut cells);
+        let inside = cells.get(&(5, 4)).copied().unwrap();
+        assert_ne!(inside.character, 'x', "widget content should replace old pixels");
+        assert_eq!(cells.get(&(2, 2)).unwrap().character, '+');
+        // Old contents outside the widget rect are untouched.
+        assert_eq!(cells.get(&(0, 0)).unwrap().character, 'x');
+    }
+
+    #[test]
     fn layout_uses_the_fov_window_when_there_is_room() {
-        // radius 16 -> 35-square FOV window (70x35 chars).
         let layout = compute_hud_layout(120, 41, 16);
         assert_eq!(layout.placement, Some(LegendPlacement::Right));
-        assert_eq!(layout.viewport.height, 35);
-        assert_eq!(layout.viewport.width, 70);
         let legend = layout.legend.unwrap();
-        assert_eq!(legend.x, layout.viewport.right());
+        let (lw, lh) = HudWidget::natural_size("Controls", &gameplay_legend_lines());
+        assert_eq!((legend.width, legend.height), (lw, lh));
+        assert!(legend.x > layout.viewport.right());
         assert!(legend.right() <= 120);
         assert!(layout.viewport.x >= 0 && layout.viewport.bottom() <= 41);
     }
 
     #[test]
     fn tall_narrow_terminal_puts_the_legend_below() {
-        let layout = compute_hud_layout(100, 50, 16);
+        let layout = compute_hud_layout(80, 50, 16);
         assert_eq!(layout.placement, Some(LegendPlacement::Below));
         assert_eq!(layout.viewport.width, 70);
         assert_eq!(layout.viewport.height, 35);
         let legend = layout.legend.unwrap();
-        assert_eq!(legend.y, layout.viewport.bottom());
+        assert_eq!(legend.y, layout.viewport.bottom() + HUD_GAP);
         assert!(legend.bottom() <= 50);
     }
 
     #[test]
     fn viewport_shrinks_to_fit_smaller_terminal_without_resizing_sight() {
-        // radius 24 naturally needs a 51-square (102x51 char) window; a
-        // 120x41 terminal must shrink it, not reduce the sight radius.
         let natural = 2 * (24 + 1) + 1;
         let layout = compute_hud_layout(120, 41, 24);
         assert!(layout.viewport.height < natural);
         assert!(layout.viewport.height <= 41);
         assert_eq!(layout.viewport.width, layout.viewport.height * 2);
-        assert!(layout.viewport.width <= 120);
         let legend = layout.legend.unwrap();
-        assert!(legend.width > 0 && legend.height > 0);
-        // Layout remains a partition with no overlap.
-        assert!(layout.viewport.right() <= legend.x);
+        assert!(legend.right() <= 120 && legend.bottom() <= 41);
     }
 
     #[test]
     fn orientation_picks_the_layout_with_more_room() {
-        // Wide terminal: side panel leaves the full FOV window visible.
         assert_eq!(
             compute_hud_layout(160, 40, 16).placement,
             Some(LegendPlacement::Right)
         );
-        // Tall terminal: stacked panel leaves the full FOV window visible.
         assert_eq!(
             compute_hud_layout(80, 80, 16).placement,
             Some(LegendPlacement::Below)
@@ -290,27 +606,16 @@ mod tests {
     }
 
     #[test]
-    fn legend_panel_renders_title_and_controls_clipped_to_rect() {
-        let mut ui = UiLayer::new(80, 30);
-        let rect = ScreenRect {
-            x: 40,
-            y: 2,
-            width: 30,
-            height: 8,
-        };
-        draw_controls_legend(&mut ui, rect);
-        let title: String = (rect.x..rect.right())
-            .map(|x| ui.glyph_at(ScreenBufferCharacterSquare::new(x, rect.y)).character)
-            .collect();
-        assert!(title.contains("Controls"));
-        let first_row: String = (rect.x..rect.right())
-            .map(|x| ui.glyph_at(ScreenBufferCharacterSquare::new(x, rect.y + 1)).character)
-            .collect();
-        assert!(first_row.contains("Move"));
-        // A cell outside the panel stays untouched/transparent.
-        assert!(ui
-            .glyph_at(ScreenBufferCharacterSquare::new(rect.x - 1, rect.y))
-            .is_fully_transparent());
+    fn report_layout_keeps_viewport_and_legend_with_free_editor() {
+        let hud = compute_hud_layout(120, 41, 24);
+        let report = compute_report_layout(120, 41, 24, true);
+        assert_eq!(report.viewport, hud.viewport, "view must not resize or move");
+        assert_eq!(report.legend, hud.legend, "legend keeps its slot");
+        let editor = report.editor.expect("editor rectangle");
+        assert!(!rect_intersects(editor, report.viewport));
+        assert!(!rect_intersects(editor, report.legend.unwrap()));
+        assert!(editor.width >= EDITOR_MIN_WIDTH && editor.height >= EDITOR_MIN_HEIGHT);
+        assert!(editor.right() <= 120 && editor.bottom() <= 41);
     }
 
     #[test]

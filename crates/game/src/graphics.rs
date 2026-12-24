@@ -42,7 +42,10 @@ pub mod fov_border;
 use fov_border::FovBorder;
 
 pub mod hud;
-pub use hud::{compute_hud_layout, draw_controls_legend, HudLayout, LegendPlacement};
+pub use hud::{
+    compute_hud_layout, compute_report_layout, gameplay_legend_widget, report_legend_widget,
+    HudCanvas, HudLayout, HudWidget, LegendPlacement, ReportLayout,
+};
 
 pub mod game_colors {
     use super::*;
@@ -213,6 +216,12 @@ impl Graphics {
         };
         g.screen.fill_screen_buffer(BLACK);
         g
+    }
+
+    /// Resize all terminal-sized buffers (world screen and UI overlay).
+    pub fn resize_terminal(&mut self, terminal_width: u16, terminal_height: u16) {
+        self.screen.resize(terminal_width, terminal_height);
+        self.ui.resize(terminal_width, terminal_height);
     }
 
     pub fn start_time(&self) -> LogicalTime {

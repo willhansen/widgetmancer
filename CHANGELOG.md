@@ -9,6 +9,34 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Compact HUD widgets, report overlay fit, and resize handling
+
+### ui: compact bordered HUD widgets, report overlay fitting, and resizing
+
+- Replaced the stretched legend panel with a compact bordered `HudWidget`
+  (`HudCanvas` for both `UiLayer` and report cell maps): widget drawing repaints
+  its whole rect (background, `+ - |` border, title, clipped lines) so swapping
+  gameplay/report legends needs no separate erase step.
+- Compacted legend labels into a short key column; gameplay and report-specific
+  hotkey lists share the widget API.
+- Reworked the Ctrl-P report overlay to reuse the game's viewport and legend
+  slot: the frozen frame stays at its original coordinates, the report legend
+  updates hotkeys for MARK/EDIT focus, and the description editor fills the
+  largest free rectangle outside the viewport and legend.
+- `Esc`, `Ctrl-C`, and `Ctrl-P` cancel the report overlay from either focus;
+  `issue_review` also accepts `Esc`/`Ctrl-C` cancel.
+- Added terminal resize handling: `Screen`/`UiLayer`/`Graphics` resize buffers
+  preserving state and forcing repaint; the live loop resizes and re-renders the
+  frozen report frame plus relayout; `issue_review` polls size changes and
+  reflows instead of using stale dimensions.
+- Added tests for compact bordered widgets, in-place widget replacement,
+  report layout/viewport preservation, focus-dependent report legends, live
+  resize, report relayout after resize, and issue-review resize/cancel.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Controls legend and terminal-fitting viewport
 
 ### ui: add controls legend and shrink the view window to fit the terminal

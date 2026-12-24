@@ -18,6 +18,8 @@
 use std::collections::HashMap;
 use std::io::{stdout, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use rgb::RGB8;
 use termion::cursor::Goto;
@@ -572,6 +574,13 @@ impl ReviewApp {
         })
     }
 
+    fn resize(&mut self, term_width: u16, term_height: u16) {
+        self.term_width = term_width;
+        self.term_height = term_height;
+        self.last.clear();
+        self.dirty = true;
+    }
+
     fn scroll_document(&mut self, pages: i32) {
         let page = (self.term_height as i32 / 2).max(1);
         let next = self.document_scroll as i32 + pages * page;
@@ -583,7 +592,9 @@ impl ReviewApp {
         // and `advance` sets `dirty` itself.
         self.dirty = true;
         match event {
-            Event::Key(Key::Ctrl('p')) => Action::Cancel,
+            Event::Key(Key::Ctrl('p'))
+            | Event::Key(Key::Ctrl('c'))
+            | Event::Key(Key::Esc) => Action::Cancel,
             Event::Key(Key::Ctrl('s')) => Action::Save,
             Event::Key(Key::PageUp) => {
                 self.scroll_document(-1);
@@ -856,9 +867,28 @@ fn run_tui(app: &mut ReviewApp) -> Result<Vec<NoteOutcome>, String> {
 fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome>, String> {
     let mut outcomes = Vec::new();
     app.draw(out)?;
-    let stdin = std::io::stdin();
-    for event in stdin.events() {
-        let event = event.map_err(|error| error.to_string())?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for event in stdin.events() {
+            if tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        if let Ok((width, height)) = terminal_size() {
+            if (width, height) != (app.term_width, app.term_height) {
+                app.resize(width, height);
+                app.draw(out)?;
+            }
+        }
+        let event = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Ok(event)) => event,
+            Ok(Err(error)) => return Err(error.to_string()),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match app.handle_event(event) {
             Action::None => {}
             Action::Redraw => app.draw(out)?,
@@ -900,6 +930,31 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn esc_ctrl_c_and_resize_are_handled() {
+        let mut app = ReviewApp {
+            views: Vec::new(),
+            index: 0,
+            editor: TextBuffer::new(),
+            document_scroll: 0,
+            term_width: 80,
+            term_height: 24,
+            last: HashMap::new(),
+            dirty: false,
+        };
+        app.resize(100, 30);
+        assert_eq!((app.term_width, app.term_height), (100, 30));
+        assert!(app.dirty);
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Esc)),
+            Action::Cancel
+        ));
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Ctrl('c'))),
+            Action::Cancel
+        ));
     }
 
     #[test]

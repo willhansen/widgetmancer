@@ -40,6 +40,12 @@ impl UiLayer {
         self.height
     }
 
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.width = width;
+        self.height = height;
+        self.cells = vec![vec![Glyph::transparent_glyph(); height as usize]; width as usize];
+    }
+
     pub fn clear(&mut self) {
         for column in self.cells.iter_mut() {
             for cell in column.iter_mut() {

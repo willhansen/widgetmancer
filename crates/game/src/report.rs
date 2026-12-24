@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 
+use euclid::point2;
 use rgb::RGB8;
 use termion::cursor::Goto;
 use termion::event::{Event, Key, MouseButton, MouseEvent};
@@ -30,7 +31,9 @@ use terminal_rendering::*;
 
 use crate::game::snapshot::{create_issue_dir, write_snapshot_to, InputRecord};
 use crate::game::Game;
+use crate::graphics::hud::{compute_report_layout, report_legend_widget, ReportLayout};
 use crate::review_ui::{self, EditorColors, Rect, TextBuffer};
+use crate::LogicalTime;
 pub use crate::review_ui::Region;
 
 /// Magenta tint blended into a flagged region, so the glyph shows through.
@@ -45,10 +48,6 @@ const CURSOR_TINT_STRENGTH: f32 = 0.5;
 /// Colors of the numbered region labels.
 const LABEL_FG: RGB8 = RGB8::new(255, 255, 255);
 const LABEL_BG: RGB8 = RGB8::new(160, 0, 160);
-/// Background of the help/status line.
-const HELP_BG: RGB8 = RGB8::new(20, 20, 40);
-/// Foreground of the help/status line.
-const HELP_FG: RGB8 = RGB8::new(220, 220, 235);
 /// Editor pane colors.
 const EDITOR_BG: RGB8 = RGB8::new(10, 12, 22);
 const EDITOR_FG: RGB8 = RGB8::new(214, 218, 232);
@@ -88,11 +87,12 @@ pub struct ReportSession {
     drag_current: Option<WorldSquare>,
     /// The frozen frame captured on open (`screen_buffer` clone, indexed `[x][y]`).
     frame: Vec<Vec<Glyph>>,
-    /// Where the frozen frame is repositioned, in terminal character cells.
-    offset_x: i32,
-    offset_y: i32,
+    /// Logical time the frozen frame was drawn at, so a resize can re-render
+    /// the frozen world at the same instant.
+    draw_time: LogicalTime,
     terminal_width: u16,
     terminal_height: u16,
+    layout: ReportLayout,
     editor_rect: Rect,
     buffer: TextBuffer,
     /// Overlay cells from the last draw, diffed against the next so an idle
@@ -107,8 +107,21 @@ impl ReportSession {
         let screen = &game.graphics().screen;
         let terminal_width = screen.terminal_width;
         let terminal_height = screen.terminal_height;
-        let editor_rect = editor_rect(terminal_width, terminal_height);
-        let (offset_x, offset_y) = frame_offset(&editor_rect);
+        let layout = compute_report_layout(
+            terminal_width,
+            terminal_height,
+            game.player_sight_radius(),
+            game.hud_enabled(),
+        );
+        let editor_rect = layout
+            .editor
+            .map(screen_rect_to_review_rect)
+            .unwrap_or(Rect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            });
         let cursor = screen.world_square_to_screen_buffer_square(game.player_square());
         ReportSession {
             regions: Vec::new(),
@@ -117,15 +130,63 @@ impl ReportSession {
             drag_anchor: None,
             drag_current: None,
             frame: screen.screen_buffer.clone(),
-            offset_x,
-            offset_y,
+            draw_time: game.graphics().current_time(),
             terminal_width,
             terminal_height,
+            layout,
             editor_rect,
             buffer: TextBuffer::new(),
             last: HashMap::new(),
             dirty: true,
         }
+    }
+
+    pub fn draw_time(&self) -> LogicalTime {
+        self.draw_time
+    }
+
+    pub fn layout(&self) -> ReportLayout {
+        self.layout
+    }
+
+    pub fn editor_rect(&self) -> Rect {
+        self.editor_rect
+    }
+
+    /// Recompute the overlay around the resized screen/frame. The caller must
+    /// have already resized the game's terminal and re-rendered the frozen
+    /// frame; this keeps the same regions (world bounds), refreshes their
+    /// screen bounds, and clears the diff cache for a full repaint.
+    pub fn relayout_after_resize(&mut self, game: &Game) {
+        let screen = &game.graphics().screen;
+        self.terminal_width = screen.terminal_width;
+        self.terminal_height = screen.terminal_height;
+        self.layout = compute_report_layout(
+            self.terminal_width,
+            self.terminal_height,
+            game.player_sight_radius(),
+            game.hud_enabled(),
+        );
+        self.editor_rect = self.layout
+            .editor
+            .map(screen_rect_to_review_rect)
+            .unwrap_or(Rect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            });
+        self.frame = screen.screen_buffer.clone();
+        self.draw_time = game.graphics().current_time();
+        self.cursor = screen.world_square_to_screen_buffer_square(game.player_square());
+        for region in &mut self.regions {
+            let a = screen.world_square_to_screen_buffer_square(region.world_min);
+            let b = screen.world_square_to_screen_buffer_square(region.world_max);
+            region.screen_min = ScreenBufferSquare::new(a.x.min(b.x), a.y.min(b.y));
+            region.screen_max = ScreenBufferSquare::new(a.x.max(b.x), a.y.max(b.y));
+        }
+        self.last.clear();
+        self.dirty = true;
     }
 
     pub fn regions(&self) -> &[Region] {
@@ -145,8 +206,13 @@ impl ReportSession {
     /// so it is only read (for summaries and screen mapping).
     pub fn handle_event(&mut self, game: &Game, event: Event) -> ReportAction {
         self.dirty = true;
-        // Global: `Ctrl+P` always cancels; `Tab` always swaps focus.
-        if let Event::Key(Key::Ctrl('p')) = event {
+        // Global cancel keys work from either focus; `Tab` swaps focus.
+        if matches!(
+            event,
+            Event::Key(Key::Ctrl('p'))
+                | Event::Key(Key::Ctrl('c'))
+                | Event::Key(Key::Esc)
+        ) {
             return ReportAction::Cancel;
         }
         if let Event::Key(Key::Char('\t')) = event {
@@ -163,22 +229,12 @@ impl ReportSession {
     }
 
     fn handle_editor(&mut self, event: Event) -> ReportAction {
-        // Editing is a mode; `Esc` leaves it (like vim's insert mode) instead
-        // of cancelling the whole issue. Everything else is the shared
-        // line-editor behaviour.
-        if let Event::Key(Key::Esc) = event {
-            self.focus = Focus::Marking;
-            return ReportAction::None;
-        }
         review_ui::edit_buffer(&mut self.buffer, &event);
         ReportAction::None
     }
 
     fn handle_marking(&mut self, game: &Game, event: Event) -> ReportAction {
         match event {
-            // `Esc` never cancels: a vim user hits it out of habit. The
-            // documented cancel is the same key that opened the overlay, `Ctrl+P`.
-            Event::Key(Key::Esc) => ReportAction::None,
             Event::Key(key) => self.handle_marking_key(game, key),
             Event::Mouse(me) => self.handle_marking_mouse(game, me),
             _ => ReportAction::None,
@@ -202,9 +258,12 @@ impl ReportSession {
     fn handle_marking_mouse(&mut self, game: &Game, me: MouseEvent) -> ReportAction {
         match me {
             MouseEvent::Press(MouseButton::Left, term_x, term_y) => {
-                // A click inside the editor focuses it instead of marking.
-                if !self.term_in_game_region(term_x, term_y) {
+                let pos = ScreenBufferCharacterSquare::new(term_x.saturating_sub(1) as i32, term_y.saturating_sub(1) as i32);
+                if self.editor_rect.contains(pos.x as u16, pos.y as u16) {
                     self.focus = Focus::Editor;
+                    return ReportAction::None;
+                }
+                if !self.term_in_game_region(term_x, term_y) {
                     return ReportAction::None;
                 }
                 let world = self.term_to_world(game, term_x, term_y);
@@ -213,13 +272,17 @@ impl ReportSession {
                 self.drag_current = Some(world);
             }
             MouseEvent::Hold(term_x, term_y) => {
-                if self.drag_anchor.is_none() {
+                if self.drag_anchor.is_none() || !self.term_in_game_region(term_x, term_y) {
                     return ReportAction::None;
                 }
                 self.drag_current = Some(self.term_to_world(game, term_x, term_y));
             }
             MouseEvent::Release(term_x, term_y) => {
-                let end = self.term_to_world(game, term_x, term_y);
+                let end = if self.term_in_game_region(term_x, term_y) {
+                    self.term_to_world(game, term_x, term_y)
+                } else {
+                    self.drag_current.unwrap_or_else(|| self.drag_anchor.unwrap_or(game.player_square()))
+                };
                 if let Some(start) = self.drag_anchor.take() {
                     if start == end {
                         self.toggle_square(game, start);
@@ -235,29 +298,28 @@ impl ReportSession {
     }
 
     fn move_cursor(&mut self, dx: i32, dy: i32) {
-        let max_x = (self.terminal_width as i32 / 2 - 1).max(0);
-        let max_y = self.terminal_height as i32 - 1;
+        let vp = self.layout.viewport;
+        let min_x = vp.x.div_euclid(2);
+        let max_x = (vp.right() - 1).div_euclid(2).max(min_x);
+        let min_y = vp.y;
+        let max_y = (vp.bottom() - 1).max(min_y);
         self.cursor = ScreenBufferSquare::new(
-            (self.cursor.x + dx).clamp(0, max_x),
-            (self.cursor.y + dy).clamp(0, max_y),
+            (self.cursor.x + dx).clamp(min_x, max_x),
+            (self.cursor.y + dy).clamp(min_y, max_y),
         );
     }
 
     /// A terminal character cell (0-indexed) from a frame screen square.
     fn screen_square_to_term(&self, square: ScreenBufferSquare) -> (i32, i32) {
-        (square.x * 2 + self.offset_x, square.y + self.offset_y)
+        (square.x * 2, square.y)
     }
 
-    /// The frame screen square under a terminal cell, clamped to the frame.
+    /// The frame screen square under a terminal cell, clamped to the viewport.
     fn term_to_screen_square(&self, term_x: u16, term_y: u16) -> ScreenBufferSquare {
-        let frame_x = term_x.saturating_sub(1) as i32 - self.offset_x;
-        let frame_y = term_y.saturating_sub(1) as i32 - self.offset_y;
-        let max_x = (self.terminal_width as i32 / 2 - 1).max(0);
-        let max_y = (self.terminal_height as i32 - 1).max(0);
-        ScreenBufferSquare::new(
-            frame_x.div_euclid(2).clamp(0, max_x),
-            frame_y.clamp(0, max_y),
-        )
+        let vp = self.layout.viewport;
+        let cx = (term_x.saturating_sub(1) as i32).clamp(vp.x, vp.right() - 1);
+        let cy = (term_y.saturating_sub(1) as i32).clamp(vp.y, vp.bottom() - 1);
+        ScreenBufferSquare::new(cx.div_euclid(2), cy)
     }
 
     fn term_to_world(&self, game: &Game, term_x: u16, term_y: u16) -> WorldSquare {
@@ -267,9 +329,8 @@ impl ReportSession {
     }
 
     fn term_in_game_region(&self, term_x: u16, term_y: u16) -> bool {
-        !self
-            .editor_rect
-            .contains(term_x.saturating_sub(1), term_y.saturating_sub(1))
+        let pos = point2(term_x.saturating_sub(1) as i32, term_y.saturating_sub(1) as i32);
+        self.layout.viewport.contains(pos)
     }
 
     fn toggle_flag_at_cursor(&mut self, game: &Game) {
@@ -315,15 +376,6 @@ impl ReportSession {
         });
     }
 
-    /// The bottom row and width of the game region (where the help line goes).
-    fn help_row_and_width(&self) -> (u16, u16) {
-        if self.editor_rect.x > 0 {
-            (self.terminal_height.saturating_sub(1), self.editor_rect.x)
-        } else {
-            (self.editor_rect.y.saturating_sub(1), self.terminal_width)
-        }
-    }
-
     /// Draw the overlay straight to the terminal. No-op when nothing changed.
     pub fn draw(&mut self, game: &Game, writer: &mut dyn Write) {
         if !self.dirty {
@@ -350,12 +402,10 @@ impl ReportSession {
     fn build_overlay(&self, game: &Game) -> HashMap<(u16, u16), Glyph> {
         let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
 
-        // Frozen frame, repositioned and clipped into the game region.
+        // Frozen frame at its original coordinates, so the viewport and
+        // snapshot/flag coordinates stay consistent.
         for cy in 0..self.terminal_height {
             for cx in 0..self.terminal_width {
-                if self.editor_rect.contains(cx, cy) {
-                    continue;
-                }
                 cells.insert(
                     (cx, cy),
                     self.frame_glyph_at(cx, cy).unwrap_or_else(review_ui::blank_glyph),
@@ -409,8 +459,17 @@ impl ReportSession {
             }
         }
 
-        self.help_cells(&mut cells);
-        // Editor last, so it wins over anything that strayed into it.
+        // High-level HUD widget replaces the frozen gameplay legend in place;
+        // its opaque background clears the old legend contents.
+        if let Some(legend_rect) = self.layout.legend {
+            report_legend_widget(
+                legend_rect,
+                self.focus == Focus::Editor,
+                self.regions.len(),
+            )
+            .draw(&mut cells);
+        }
+        // Editor last, placed in free space outside viewport and legend.
         self.editor_cells(&mut cells);
 
         cells
@@ -418,7 +477,7 @@ impl ReportSession {
 
     /// The frozen-frame glyph at a terminal cell, if the frame covers it.
     fn frame_glyph_at(&self, cx: u16, cy: u16) -> Option<Glyph> {
-        review_ui::glyph_at(&self.frame, cx as i32 - self.offset_x, cy as i32 - self.offset_y)
+        review_ui::glyph_at(&self.frame, cx as i32, cy as i32)
     }
 
     /// Blend `color` into a square's two character cells, if present.
@@ -449,38 +508,26 @@ impl ReportSession {
         index: usize,
     ) {
         let (tx, ty) = self.screen_square_to_term(top_left);
-        let row = (ty - 1).max(0) as u16;
+        let vp = self.layout.viewport;
+        let row = ty - 1;
+        if row < vp.y || row >= vp.bottom() {
+            return;
+        }
         let mut x = tx;
         for character in index.to_string().chars() {
-            if x < 0 {
-                x += 1;
-                continue;
-            }
-            let cx = x as u16;
-            if cx >= self.terminal_width || self.editor_rect.contains(cx, row) {
+            let pos = point2(x, row);
+            if !vp.contains(pos) {
                 break;
             }
-            cells.insert((cx, row), Glyph::new(character, LABEL_FG, LABEL_BG));
+            cells.insert((x as u16, row as u16), Glyph::new(character, LABEL_FG, LABEL_BG));
             x += 1;
         }
     }
 
-    fn help_cells(&self, cells: &mut HashMap<(u16, u16), Glyph>) {
-        let (help_row, help_width) = self.help_row_and_width();
-        let focus_label = match self.focus {
-            Focus::Marking => "MARK",
-            Focus::Editor => "EDIT",
-        };
-        let text = format!(
-            " REPORT [{focus_label}]  tab: swap  move: hjkl/arrows  flag: space/click/drag  clear: c  file: enter  back: esc  cancel: ^P   [{} regions]",
-            self.regions.len()
-        );
-        for (cx, character) in (0..help_width).zip(text.chars().chain(std::iter::repeat(' '))) {
-            cells.insert((cx, help_row), Glyph::new(character, HELP_FG, HELP_BG));
-        }
-    }
-
     fn editor_cells(&self, cells: &mut HashMap<(u16, u16), Glyph>) {
+        if self.editor_rect.width < 2 || self.editor_rect.height < 2 {
+            return;
+        }
         let title = if self.focus == Focus::Editor {
             " description (typing) "
         } else {
@@ -496,42 +543,12 @@ impl ReportSession {
     }
 }
 
-/// Shift (in terminal character cells) that moves the frozen frame's center —
-/// where the player is — into the middle of the game region. Kept even in `x`
-/// so the two-cells-per-square alignment is preserved.
-fn frame_offset(editor: &Rect) -> (i32, i32) {
-    if editor.x > 0 {
-        // Editor docked on the right: pull the frame left.
-        ((-(editor.width as i32 / 2)) & !1, 0)
-    } else {
-        // Editor docked at the bottom: pull the frame up.
-        (0, -(editor.height as i32 / 2))
-    }
-}
-
-/// Split the terminal into the game region and the description pane. Fixed by
-/// the terminal aspect ratio: side-by-side on wide terminals, stacked on tall.
-fn editor_rect(terminal_width: u16, terminal_height: u16) -> Rect {
-    if terminal_width >= terminal_height {
-        let width = (terminal_width / 3)
-            .max(24)
-            .min(terminal_width.saturating_sub(16).max(1));
-        Rect {
-            x: terminal_width.saturating_sub(width),
-            y: 0,
-            width,
-            height: terminal_height,
-        }
-    } else {
-        let height = (terminal_height / 3)
-            .max(6)
-            .min(terminal_height.saturating_sub(6).max(1));
-        Rect {
-            x: 0,
-            y: terminal_height.saturating_sub(height),
-            width: terminal_width,
-            height,
-        }
+fn screen_rect_to_review_rect(rect: ScreenRect) -> Rect {
+    Rect {
+        x: rect.x.max(0) as u16,
+        y: rect.y.max(0) as u16,
+        width: rect.width.max(0) as u16,
+        height: rect.height.max(0) as u16,
     }
 }
 
@@ -748,22 +765,49 @@ mod tests {
     }
 
     #[test]
-    fn escape_does_not_cancel_the_issue() {
+    fn escape_and_ctrl_c_cancel_from_either_focus() {
         let game = crate::utils_for_tests::set_up_game_with_player();
         let mut session = ReportSession::open(&game);
-        // In the editor, `Esc` leaves the mode (vim-like) without cancelling.
+        assert!(matches!(
+            session.handle_event(&game, Event::Key(Key::Esc)),
+            ReportAction::Cancel
+        ));
+
         session.handle_event(&game, Event::Key(Key::Char('\t')));
         assert_eq!(session.focus(), Focus::Editor);
         assert!(matches!(
             session.handle_event(&game, Event::Key(Key::Esc)),
-            ReportAction::None
+            ReportAction::Cancel
         ));
-        assert_eq!(session.focus(), Focus::Marking, "Esc returns to marking");
-        // In marking too, `Esc` is not a cancel (a vim user hits it by habit).
         assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Esc)),
-            ReportAction::None
+            session.handle_event(&game, Event::Key(Key::Ctrl('c'))),
+            ReportAction::Cancel
         ));
+    }
+
+    #[test]
+    fn report_relayouts_after_terminal_resize_and_keeps_regions() {
+        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
+        game.place_player(euclid::point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let mut session = ReportSession::open(&game);
+        session.handle_event(&game, Event::Key(Key::Char(' ')));
+        assert_eq!(session.regions().len(), 1);
+
+        game.resize_terminal(80, 50);
+        let draw_time = session.draw_time();
+        let mut no_writer: Option<Box<dyn std::io::Write>> = None;
+        game.draw(&mut no_writer, draw_time);
+        session.relayout_after_resize(&game);
+
+        let layout = session.layout();
+        assert_eq!(layout.viewport, game.hud_layout().viewport);
+        let editor = session.editor_rect();
+        assert!(editor.width >= 2 && editor.height >= 2);
+        assert_eq!(session.regions().len(), 1, "world regions survive resize");
+        let cells = session.build_overlay(&game);
+        assert!(!cells.is_empty());
     }
 
     #[test]
@@ -780,14 +824,50 @@ mod tests {
     }
 
     #[test]
-    fn frame_offset_centers_the_player_in_the_game_region() {
-        // Wide terminal: editor on the right, frame pulled left by half its width.
-        let (dx, dy) = frame_offset(&editor_rect(120, 40));
-        assert_eq!((dx, dy), (-20, 0), "shift is even and half the editor width");
+    fn report_layout_preserves_the_game_viewport_and_fits_the_editor_outside() {
+        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
+        game.place_player(euclid::point2(15, 10));
+        game.set_player_sight_radius(24);
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let before = game.hud_layout();
+        let session = ReportSession::open(&game);
+        let layout = session.layout();
+        assert_eq!(layout.viewport, before.viewport, "viewport must not resize/move");
+        assert_eq!(layout.legend, before.legend, "legend keeps its slot");
+        let editor = layout.editor.expect("free editor rect");
+        let editor_u16 = session.editor_rect();
+        assert_eq!(editor_u16.x as i32, editor.x);
+        assert_eq!(editor_u16.y as i32, editor.y);
+        assert!(editor.width >= 20 && editor.height >= 4);
+        // The editor is outside both the viewport and legend.
+        assert!(editor.x >= layout.viewport.right() || editor.right() <= layout.viewport.x
+            || editor.y >= layout.viewport.bottom() || editor.bottom() <= layout.viewport.y);
+        if let Some(legend) = layout.legend {
+            assert!(editor.x >= legend.right() || editor.right() <= legend.x
+                || editor.y >= legend.bottom() || editor.bottom() <= legend.y);
+        }
+    }
 
-        // Tall terminal: editor at the bottom, frame pulled up.
-        let (dx, dy) = frame_offset(&editor_rect(40, 120));
-        assert_eq!((dx, dy), (0, -20), "shift is half the editor height");
+    #[test]
+    fn report_legend_updates_hotkeys_with_focus() {
+        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
+        game.place_player(euclid::point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let mut session = ReportSession::open(&game);
+        let rect = session.layout().legend.unwrap();
+        let text_for = |session: &ReportSession| -> String {
+            let cells = session.build_overlay(&game);
+            (rect.x..rect.right())
+                .map(|x| cells[&(x as u16, (rect.y + 1) as u16)].character)
+                .collect()
+        };
+        let marking = text_for(&session);
+        assert!(marking.contains("Report [MARK]"));
+        session.handle_event(&game, Event::Key(Key::Char('\t')));
+        let editing = text_for(&session);
+        assert!(editing.contains("Report [EDIT]"));
     }
 
     #[test]

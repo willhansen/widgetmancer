@@ -264,6 +264,12 @@ pub fn do_everything(
         game.set_player_sight_radius(radius);
     }
     game.set_hud_enabled(true);
+    let mut terminal_size = (width, height);
+    if (game.graphics().screen.terminal_width, game.graphics().screen.terminal_height)
+        != terminal_size
+    {
+        game.resize_terminal(width, height);
+    }
     let mut input_map = InputMap::new(width, height);
     //let mut game = init_platformer_test_world(width, height);
 
@@ -313,6 +319,21 @@ pub fn do_everything(
     #[cfg(feature = "report")]
     let mut report: Option<report::ReportSession> = None;
     while game.running() {
+        // Keep buffers and HUD/report layout in sync with the terminal size.
+        if let Ok(new_size) = termion::terminal_size() {
+            if new_size != terminal_size {
+                terminal_size = new_size;
+                game.resize_terminal(new_size.0, new_size.1);
+                input_map.resize(new_size.0, new_size.1);
+                #[cfg(feature = "report")]
+                if let Some(session) = report.as_mut() {
+                    let draw_time = session.draw_time();
+                    let mut no_writer: Option<Box<dyn Write>> = None;
+                    game.draw(&mut no_writer, draw_time);
+                    session.relayout_after_resize(&game);
+                }
+            }
+        }
         let logical_now = LogicalTime::from_duration(epoch.elapsed());
         let delta = logical_now.saturating_duration_since(prev_logical_time);
         prev_logical_time = logical_now;

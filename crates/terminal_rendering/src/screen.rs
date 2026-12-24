@@ -6,7 +6,7 @@ use rgb::RGB8;
 use utility::coordinate_frame_conversions::{local_square_point_to_world_point, LocalSquarePoint, SquareGridInLocalSquareFrame};
 use utility::HalfPlane;
 
-use crate::glyph::glyph_constants::WHITE;
+use crate::glyph::glyph_constants::{BLACK, WHITE};
 use crate::glyph::{DoubleGlyph, Glyph};
 use utility::{coordinate_frame_conversions::{
     
@@ -193,6 +193,33 @@ impl Screen {
             width,
             height,
         };
+    }
+
+    /// Resize the terminal-sized buffers, preserving rotation and the world
+    /// point at the screen centre. Fills the new screen black and forces the
+    /// next `update_screen` to repaint every cell.
+    pub fn resize(&mut self, terminal_width: u16, terminal_height: u16) {
+        let old_center = self.screen_center_as_world_square();
+        let rotation = self.rotation;
+        self.terminal_width = terminal_width;
+        self.terminal_height = terminal_height;
+        self.screen_buffer = vec![
+            vec![Glyph::new(' ', WHITE, BLACK); terminal_height as usize];
+            terminal_width as usize
+        ];
+        self.current_screen_state = vec![
+            vec![Glyph::from_char('x'); terminal_height as usize];
+            terminal_width as usize
+        ];
+        self.viewport = ScreenRect {
+            x: 0,
+            y: 0,
+            width: terminal_width.max(1) as i32,
+            height: terminal_height.max(1) as i32,
+        };
+        self.force_redraw = true;
+        self.rotation = rotation;
+        self.set_screen_center_by_world_square(old_center);
     }
 
     pub fn reset_viewport(&mut self) {

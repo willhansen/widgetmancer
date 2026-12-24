@@ -866,24 +866,7 @@ impl Game {
 
     fn update_screen_from_draw_buffer(&mut self, mut writer: &mut Option<Box<dyn Write>>) {
         self.graphics.screen.fill_screen_buffer(BLACK);
-        let layout = if self.hud_enabled {
-            compute_hud_layout(
-                self.graphics.screen.terminal_width,
-                self.graphics.screen.terminal_height,
-                self.player_sight_radius,
-            )
-        } else {
-            HudLayout {
-                viewport: ScreenRect {
-                    x: 0,
-                    y: 0,
-                    width: self.graphics.screen.terminal_width as i32,
-                    height: self.graphics.screen.terminal_height as i32,
-                },
-                legend: None,
-                placement: None,
-            }
-        };
+        let layout = self.hud_layout();
         self.graphics.screen.set_viewport(layout.viewport);
         let (player_fov, drawn) = if self.player_is_alive() {
             self.graphics
@@ -943,7 +926,7 @@ impl Game {
                 .draw_fov_border(self.player_square(), border_radius);
         }
         if let Some(legend_rect) = layout.legend {
-            draw_controls_legend(self.graphics.ui_layer(), legend_rect);
+            gameplay_legend_widget(legend_rect).draw(self.graphics.ui_layer());
         }
         self.graphics.composite_ui();
         self.graphics.draw_debug_overlays();
@@ -1882,6 +1865,37 @@ impl Game {
     pub fn set_player_sight_radius(&mut self, radius: u32) {
         self.player_sight_radius = radius;
         self.fov_cache = None;
+    }
+
+    pub fn resize_terminal(&mut self, terminal_width: u16, terminal_height: u16) {
+        self.graphics.resize_terminal(terminal_width, terminal_height);
+    }
+
+    pub fn player_sight_radius(&self) -> u32 {
+        self.player_sight_radius
+    }
+
+    /// Current HUD layout for this game's terminal/sight radius. Used by the
+    /// report overlay so it reuses the exact game viewport and legend slot.
+    pub fn hud_layout(&self) -> HudLayout {
+        if self.hud_enabled {
+            compute_hud_layout(
+                self.graphics.screen.terminal_width,
+                self.graphics.screen.terminal_height,
+                self.player_sight_radius,
+            )
+        } else {
+            HudLayout {
+                viewport: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: self.graphics.screen.terminal_width as i32,
+                    height: self.graphics.screen.terminal_height as i32,
+                },
+                legend: None,
+                placement: None,
+            }
+        }
     }
 
     pub fn set_hud_enabled(&mut self, enabled: bool) {

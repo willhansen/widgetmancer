@@ -13,6 +13,7 @@
 
     use crate::game;
     use crate::graphics::drawable::{ArrowDrawable, Drawable, DrawableEnum};
+    use crate::graphics::hud::HUD_GAP;
     use crate::piece::PieceType::Rook;
     use crate::piece::Upgrade;
     use crate::game::spawning::TURNS_TO_SPAWN_PAWN;
@@ -3738,16 +3739,16 @@
         assert_eq!(layout.placement, Some(LegendPlacement::Right));
         assert_eq!(game.graphics().screen.viewport(), layout.viewport);
         let legend = layout.legend.expect("legend panel");
-        assert_eq!(legend.x, layout.viewport.right());
-        assert_eq!(legend.right(), 120);
+        assert_eq!(legend.x, layout.viewport.right() + HUD_GAP);
+        assert!(legend.right() <= 120);
 
         let screen = &game.graphics().screen;
         let title: String = (legend.x..legend.right())
-            .map(|x| screen.screen_buffer[x as usize][legend.y as usize].character)
+            .map(|x| screen.screen_buffer[x as usize][(legend.y + 1) as usize].character)
             .collect();
         assert!(title.contains("Controls"), "legend title missing: {title:?}");
         let controls_row: String = (legend.x..legend.right())
-            .map(|x| screen.screen_buffer[x as usize][(legend.y + 1) as usize].character)
+            .map(|x| screen.screen_buffer[x as usize][(legend.y + 2) as usize].character)
             .collect();
         assert!(controls_row.contains("Move"), "controls missing: {controls_row:?}");
 
@@ -3785,19 +3786,19 @@
 
     #[test]
     fn hud_places_legend_below_on_a_tall_terminal() {
-        let mut game = Game::new(100, 50, LogicalTime::ZERO);
+        let mut game = Game::new(80, 50, LogicalTime::ZERO);
         game.place_player(point2(15, 10));
         game.set_hud_enabled(true);
         game.draw_headless_now();
 
-        let layout = compute_hud_layout(100, 50, game.player_sight_radius);
+        let layout = compute_hud_layout(80, 50, game.player_sight_radius);
         assert_eq!(layout.placement, Some(LegendPlacement::Below));
         assert_eq!(game.graphics().screen.viewport(), layout.viewport);
         let legend = layout.legend.unwrap();
-        assert_eq!(legend.y, layout.viewport.bottom());
+        assert_eq!(legend.y, layout.viewport.bottom() + HUD_GAP);
         let screen = &game.graphics().screen;
         let title: String = (legend.x..legend.right())
-            .map(|x| screen.screen_buffer[x as usize][legend.y as usize].character)
+            .map(|x| screen.screen_buffer[x as usize][(legend.y + 1) as usize].character)
             .collect();
         assert!(title.contains("Controls"));
     }
@@ -3812,6 +3813,32 @@
         assert!(game.world_square_at_terminal_cell(119, 20).is_none());
         assert_eq!(game.player_square(), before);
         assert!(game.world_square_at_terminal_cell(10, 20).is_some());
+    }
+
+    #[test]
+    fn terminal_resize_preserves_game_state_and_recomputes_hud_layout() {
+        let mut game = Game::new(120, 41, LogicalTime::ZERO);
+        game.place_player(point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let player = game.player_square();
+
+        game.resize_terminal(80, 50);
+        assert_eq!(game.graphics().screen.terminal_width, 80);
+        assert_eq!(game.graphics().screen.terminal_height, 50);
+        game.draw_headless_now();
+
+        assert_eq!(game.player_square(), player, "game state survives resize");
+        let layout = compute_hud_layout(80, 50, game.player_sight_radius);
+        assert_eq!(game.graphics().screen.viewport(), layout.viewport);
+        assert_eq!(layout.placement, Some(LegendPlacement::Below));
+        let legend = layout.legend.unwrap();
+        let title: String = (legend.x..legend.right())
+            .map(|x| {
+                game.graphics().screen.screen_buffer[x as usize][(legend.y + 1) as usize].character
+            })
+            .collect();
+        assert!(title.contains("Controls"), "legend redrawn after resize: {title:?}");
     }
 
     #[test]
