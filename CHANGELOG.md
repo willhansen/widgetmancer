@@ -9,6 +9,16 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Move changelog to the repository root
+
+### docs: move CHANGELOG.md to the repository root
+
+Move `docs/CHANGELOG.md` to `CHANGELOG.md` so new narrative entries are visible
+at the top level in `git diff`. Updated the AGENTS.md policy and live doc
+references to the new path.
+
+---
+
 ## 2026-12-24 — Add the `giant-staircase` map
 
 ### game: add `giant-staircase` map and map-file player facing

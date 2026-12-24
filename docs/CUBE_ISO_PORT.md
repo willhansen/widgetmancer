@@ -12,7 +12,7 @@ can be deleted once nothing is left to port.
 > The names below are the ones current when the port was written.
 
 **Rule:** flip a feature's status in the *same commit* that ports it (mirroring
-`ROADMAP.md`'s "check off in the same commit"). `docs/CHANGELOG.md` still gets
+`ROADMAP.md`'s "check off in the same commit"). `../CHANGELOG.md` still gets
 the per-commit entry per `AGENTS.md`.
 
 ## Status legend

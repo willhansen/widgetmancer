@@ -13,7 +13,7 @@ capture; may indeed be terminal-side.
 
 The starfield-flicker half is plausibly addressed by the FOV starfield-mask fix
 (stars are now confined to off-board cells inside the FOV; see
-`docs/CHANGELOG.md` 2026-09-28).
+`../../../CHANGELOG.md` 2026-09-28).
 
 ## Retirement (2026-10-07)
 

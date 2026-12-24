@@ -4,7 +4,7 @@ Working plan for turning the board into an explicit voxel grid and recreating
 the deleted `cube_iso` demo as the `space-cubes` map. Kept current so the work
 can be resumed after an interruption. The port itself is recorded in
 [`CUBE_ISO_PORT.md`](CUBE_ISO_PORT.md); per-commit narrative in
-[`CHANGELOG.md`](CHANGELOG.md).
+[`CHANGELOG.md`](../CHANGELOG.md).
 
 **Status: complete and verified.** Remaining items are deliberate follow-ups,
 not blockers.

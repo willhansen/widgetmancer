@@ -164,7 +164,7 @@ $B minimize "$I" 32 22 "$I/minimized.json" --no-screen-crop
 3. Optionally: never let a deeper `OUT_OF_SIGHT` partial paint over a shallower
    visibility of the same relative square.
 4. Verify `./run-tests`, `snapshot_tool diff`/`invariants`/`render`; update
-   `docs/ROADMAP.md` and `docs/CHANGELOG.md`.
+   `../../../docs/ROADMAP.md` and `../../../CHANGELOG.md`.
 
 ## Resolution (2026-09)
 
