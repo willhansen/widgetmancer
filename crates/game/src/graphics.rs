@@ -43,8 +43,8 @@ use fov_border::FovBorder;
 
 pub mod hud;
 pub use hud::{
-    compute_hud_layout, compute_report_layout, gameplay_legend_widget, report_legend_widget,
-    HudCanvas, HudLayout, HudWidget, LegendPlacement, ReportLayout,
+    compute_hud_layout, compute_report_layout, draw_status_toast, gameplay_legend_widget,
+    report_legend_widget, HudCanvas, HudLayout, HudWidget, LegendPlacement, ReportLayout,
 };
 
 pub mod game_colors {

@@ -191,6 +191,9 @@ pub struct Game {
     /// to make room for it. Off for headless/legacy snapshots; the live game
     /// enables it.
     hud_enabled: bool,
+    /// Transient status message (e.g. report filed). Drawn as a bottom toast
+    /// for the live game and cleared on the next input event.
+    status_message: Option<String>,
     fov_cache_enabled: bool,
     // The cache key is only the player square, valid because the FOV is a pure
     // function of the player square plus the static map. Grid/portals are
@@ -234,6 +237,7 @@ impl Game {
             world_time: start_time,
             player_sight_radius: PLAYER_SIGHT_RADIUS,
             hud_enabled: false,
+            status_message: None,
             fov_cache_enabled: true,
             fov_cache: None,
         };
@@ -927,6 +931,16 @@ impl Game {
         }
         if let Some(legend_rect) = layout.legend {
             gameplay_legend_widget(legend_rect).draw(self.graphics.ui_layer());
+        }
+        if let Some(message) = &self.status_message {
+            let terminal_width = self.graphics.screen.terminal_width;
+            let terminal_height = self.graphics.screen.terminal_height;
+            draw_status_toast(
+                self.graphics.ui_layer(),
+                terminal_width,
+                terminal_height,
+                message,
+            );
         }
         self.graphics.composite_ui();
         self.graphics.draw_debug_overlays();
@@ -1904,6 +1918,18 @@ impl Game {
 
     pub fn hud_enabled(&self) -> bool {
         self.hud_enabled
+    }
+
+    pub fn set_status_message(&mut self, message: impl Into<String>) {
+        self.status_message = Some(message.into());
+    }
+
+    pub fn clear_status_message(&mut self) {
+        self.status_message = None;
+    }
+
+    pub fn status_message(&self) -> Option<&str> {
+        self.status_message.as_deref()
     }
 
     /// Map a 1-based terminal character cell to the world square it shows.

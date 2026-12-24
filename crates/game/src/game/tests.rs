@@ -3816,6 +3816,21 @@
     }
 
     #[test]
+    fn status_toast_renders_on_the_bottom_row() {
+        let mut game = Game::new(80, 24, LogicalTime::ZERO);
+        game.place_player(point2(10, 10));
+        game.set_hud_enabled(true);
+        game.set_status_message("Filed issue 0042");
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let row = (screen.terminal_height - 1) as usize;
+        let text: String = (0..screen.terminal_width as usize)
+            .map(|x| screen.screen_buffer[x][row].character)
+            .collect();
+        assert!(text.contains("Filed issue 0042"), "toast missing: {text:?}");
+    }
+
+    #[test]
     fn terminal_resize_preserves_game_state_and_recomputes_hud_layout() {
         let mut game = Game::new(120, 41, LogicalTime::ZERO);
         game.place_player(point2(15, 10));

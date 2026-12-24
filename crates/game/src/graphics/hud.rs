@@ -220,10 +220,11 @@ pub fn report_marking_legend_lines() -> Vec<String> {
     control_lines(&[
         ("Move", "hjkl/arrows"),
         ("Flag", "space/click/drag"),
-        ("Clear", "c"),
-        ("File", "enter"),
+        ("Clear", "c flags"),
         ("Editor", "tab"),
+        ("Submit", "Ctrl-S"),
         ("Cancel", "Esc/Ctrl-C"),
+        ("Draft", "^X clear all"),
     ])
 }
 
@@ -231,9 +232,17 @@ pub fn report_editor_legend_lines() -> Vec<String> {
     control_lines(&[
         ("Type", "text"),
         ("New line", "enter"),
-        ("Cursor", "arrows"),
+        ("Submit", "Ctrl-S"),
         ("Marking", "tab"),
         ("Cancel", "Esc/Ctrl-C"),
+        ("Draft", "^X clear all"),
+    ])
+}
+
+pub fn report_clear_confirm_lines() -> Vec<String> {
+    control_lines(&[
+        ("y", "yes, clear draft"),
+        ("other", "keep working"),
     ])
 }
 
@@ -246,8 +255,15 @@ pub fn gameplay_legend_widget(rect: ScreenRect) -> HudWidget {
     )
 }
 
-pub fn report_legend_widget(rect: ScreenRect, editing: bool, regions: usize) -> HudWidget {
-    let (title, lines) = if editing {
+pub fn report_legend_widget(
+    rect: ScreenRect,
+    editing: bool,
+    regions: usize,
+    confirming_clear: bool,
+) -> HudWidget {
+    let (title, lines) = if confirming_clear {
+        ("Clear draft?".to_string(), report_clear_confirm_lines())
+    } else if editing {
         (
             format!("Report [EDIT] {regions}"),
             report_editor_legend_lines(),
@@ -259,6 +275,31 @@ pub fn report_legend_widget(rect: ScreenRect, editing: bool, regions: usize) -> 
         )
     };
     HudWidget::new(rect, title, lines, LEGEND_COLORS)
+}
+
+/// Draw a one-line status toast across the bottom terminal row. Used for
+/// transient confirmations such as "Filed issue 0031".
+pub fn draw_status_toast(
+    ui: &mut UiLayer,
+    terminal_width: u16,
+    terminal_height: u16,
+    message: &str,
+) {
+    if terminal_height == 0 || terminal_width == 0 {
+        return;
+    }
+    let y = terminal_height as i32 - 1;
+    let width = terminal_width as i32;
+    let fg = RGB8::new(235, 255, 235);
+    let bg = RGB8::new(30, 70, 40);
+    let text: Vec<char> = format!(" {message}").chars().take(width as usize).collect();
+    for x in 0..width {
+        let character = text.get(x as usize).copied().unwrap_or(' ');
+        ui.draw_glyph(
+            ScreenBufferCharacterSquare::new(x, y),
+            Glyph::new(character, fg, bg),
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -551,7 +592,7 @@ mod tests {
             width: 20,
             height: 8,
         };
-        report_legend_widget(rect, false, 2).draw(&mut cells);
+        report_legend_widget(rect, false, 2, false).draw(&mut cells);
         let inside = cells.get(&(5, 4)).copied().unwrap();
         assert_ne!(inside.character, 'x', "widget content should replace old pixels");
         assert_eq!(cells.get(&(2, 2)).unwrap().character, '+');

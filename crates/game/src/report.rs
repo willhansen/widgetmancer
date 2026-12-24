@@ -69,6 +69,15 @@ pub enum Focus {
     Editor,
 }
 
+/// Work in progress that survives closing and reopening the report overlay.
+/// Cleared only by explicit confirmed Clear Draft or a successful submit.
+#[derive(Clone, Debug)]
+pub struct ReportDraft {
+    regions: Vec<Region>,
+    buffer: TextBuffer,
+    focus: Focus,
+}
+
 /// What the driver should do after handling an event.
 pub enum ReportAction {
     None,
@@ -99,11 +108,18 @@ pub struct ReportSession {
     /// overlay emits nothing and a keystroke touches only a few cells.
     last: HashMap<(u16, u16), Glyph>,
     dirty: bool,
+    /// Two-step guard for the dangerous "discard all work" command.
+    confirming_clear: bool,
 }
 
 impl ReportSession {
     /// Open over `game`'s current (frozen) frame.
     pub fn open(game: &Game) -> Self {
+        Self::open_with_draft(game, None)
+    }
+
+    /// Open restoring a previously saved in-progress description/regions.
+    pub fn open_with_draft(game: &Game, draft: Option<ReportDraft>) -> Self {
         let screen = &game.graphics().screen;
         let terminal_width = screen.terminal_width;
         let terminal_height = screen.terminal_height;
@@ -123,10 +139,14 @@ impl ReportSession {
                 height: 0,
             });
         let cursor = screen.world_square_to_screen_buffer_square(game.player_square());
+        let (regions, buffer, focus) = match draft {
+            Some(draft) => (draft.regions, draft.buffer, draft.focus),
+            None => (Vec::new(), TextBuffer::new(), Focus::Marking),
+        };
         ReportSession {
-            regions: Vec::new(),
+            regions,
             cursor,
-            focus: Focus::Marking,
+            focus,
             drag_anchor: None,
             drag_current: None,
             frame: screen.screen_buffer.clone(),
@@ -135,9 +155,18 @@ impl ReportSession {
             terminal_height,
             layout,
             editor_rect,
-            buffer: TextBuffer::new(),
+            buffer,
             last: HashMap::new(),
             dirty: true,
+            confirming_clear: false,
+        }
+    }
+
+    pub fn into_draft(self) -> ReportDraft {
+        ReportDraft {
+            regions: self.regions,
+            buffer: self.buffer,
+            focus: self.focus,
         }
     }
 
@@ -213,7 +242,25 @@ impl ReportSession {
                 | Event::Key(Key::Ctrl('c'))
                 | Event::Key(Key::Esc)
         ) {
+            self.confirming_clear = false;
             return ReportAction::Cancel;
+        }
+        if matches!(event, Event::Key(Key::Ctrl('s'))) {
+            self.confirming_clear = false;
+            return ReportAction::File;
+        }
+        if self.confirming_clear {
+            self.confirming_clear = false;
+            if matches!(event, Event::Key(Key::Char('y'))) {
+                self.regions.clear();
+                self.buffer = TextBuffer::new();
+                self.focus = Focus::Marking;
+            }
+            return ReportAction::None;
+        }
+        if matches!(event, Event::Key(Key::Ctrl('x'))) {
+            self.confirming_clear = true;
+            return ReportAction::None;
         }
         if let Event::Key(Key::Char('\t')) = event {
             self.focus = match self.focus {
@@ -466,6 +513,7 @@ impl ReportSession {
                 legend_rect,
                 self.focus == Focus::Editor,
                 self.regions.len(),
+                self.confirming_clear,
             )
             .draw(&mut cells);
         }
@@ -529,7 +577,7 @@ impl ReportSession {
             return;
         }
         let title = if self.focus == Focus::Editor {
-            " description (typing) "
+            " description (^S submit) "
         } else {
             " description "
         };
@@ -734,6 +782,85 @@ mod tests {
             session.handle_event(&game, Event::Key(Key::Char(character)));
         }
         assert_eq!(session.description(), "tint");
+    }
+
+    #[test]
+    fn ctrl_s_submits_from_either_focus_and_legend_mentions_submit() {
+        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
+        game.place_player(euclid::point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let mut session = ReportSession::open(&game);
+        assert!(matches!(
+            session.handle_event(&game, Event::Key(Key::Ctrl('s'))),
+            ReportAction::File
+        ));
+        session.handle_event(&game, Event::Key(Key::Char('\t')));
+        assert_eq!(session.focus(), Focus::Editor);
+        assert!(matches!(
+            session.handle_event(&game, Event::Key(Key::Ctrl('s'))),
+            ReportAction::File
+        ));
+        let rect = session.layout().legend.unwrap();
+        let rows: Vec<String> = (rect.y..rect.bottom())
+            .map(|y| {
+                (rect.x..rect.right())
+                    .map(|x| {
+                        session
+                            .build_overlay(&game)
+                            .get(&(x as u16, y as u16))
+                            .map(|g| g.character)
+                            .unwrap_or(' ')
+                    })
+                    .collect()
+            })
+            .collect();
+        let all = rows.join("\n");
+        assert!(all.contains("Submit"), "submit hint missing: {all}");
+        assert!(all.contains("Ctrl-S"));
+    }
+
+    #[test]
+    fn clear_draft_requires_ctrl_x_then_confirmation() {
+        let game = crate::utils_for_tests::set_up_game_with_player();
+        let mut session = ReportSession::open(&game);
+        session.handle_event(&game, Event::Key(Key::Char(' ')));
+        session.handle_event(&game, Event::Key(Key::Char('\t')));
+        for c in "keep".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(c)));
+        }
+        assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.description(), "keep");
+
+        // First Ctrl-X arms the guard; any non-y key cancels it.
+        session.handle_event(&game, Event::Key(Key::Ctrl('x')));
+        session.handle_event(&game, Event::Key(Key::Char('n')));
+        assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.description(), "keep");
+
+        session.handle_event(&game, Event::Key(Key::Ctrl('x')));
+        session.handle_event(&game, Event::Key(Key::Char('y')));
+        assert!(session.regions().is_empty());
+        assert_eq!(session.description(), "");
+    }
+
+    #[test]
+    fn draft_round_trips_through_close_and_reopen() {
+        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
+        game.place_player(euclid::point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let mut session = ReportSession::open(&game);
+        session.handle_event(&game, Event::Key(Key::Char(' ')));
+        session.handle_event(&game, Event::Key(Key::Char('\t')));
+        for c in "still here".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(c)));
+        }
+        let draft = session.into_draft();
+        let reopened = ReportSession::open_with_draft(&game, Some(draft));
+        assert_eq!(reopened.description(), "still here");
+        assert_eq!(reopened.regions().len(), 1);
+        assert_eq!(reopened.focus(), Focus::Editor);
     }
 
     #[test]

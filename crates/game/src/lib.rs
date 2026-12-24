@@ -318,6 +318,8 @@ pub fn do_everything(
     // events are routed to it instead of the input map.
     #[cfg(feature = "report")]
     let mut report: Option<report::ReportSession> = None;
+    #[cfg(feature = "report")]
+    let mut report_draft: Option<report::ReportDraft> = None;
     while game.running() {
         // Keep buffers and HUD/report layout in sync with the terminal size.
         if let Ok(new_size) = termion::terminal_size() {
@@ -361,6 +363,10 @@ pub fn do_everything(
         }
 
         for (event_time, event) in events {
+            let had_status = game.status_message().is_some();
+            if had_status {
+                game.clear_status_message();
+            }
             // While the report is open, it owns the input; report events are
             // not gameplay input, so they are not recorded for replay.
             #[cfg(feature = "report")]
@@ -368,7 +374,9 @@ pub fn do_everything(
                 match session.handle_event(&game, event) {
                     report::ReportAction::None => {}
                     report::ReportAction::Cancel => {
-                        report = None;
+                        if let Some(session) = report.take() {
+                            report_draft = Some(session.into_draft());
+                        }
                         game.borrow_graphics_mut().screen.force_redraw();
                     }
                     report::ReportAction::File => file_requested = true,
@@ -378,7 +386,14 @@ pub fn do_everything(
 
             #[cfg(feature = "report")]
             if event == Event::Key(SNAPSHOT_KEY) {
-                report = Some(report::ReportSession::open(&game));
+                if had_status {
+                    let mut no_writer: Option<Box<dyn Write>> = None;
+                    game.draw(&mut no_writer, logical_now);
+                }
+                report = Some(report::ReportSession::open_with_draft(
+                    &game,
+                    report_draft.take(),
+                ));
                 continue;
             }
 
@@ -409,10 +424,20 @@ pub fn do_everything(
         #[cfg(feature = "report")]
         if file_requested {
             if let Some(session) = report.take() {
-                if let Err(error) =
-                    report::finish_issue(&game, &input_history, map_name.as_deref(), &session)
-                {
-                    eprintln!("{error}");
+                match report::finish_issue(&game, &input_history, map_name.as_deref(), &session) {
+                    Ok(dir) => {
+                        report_draft = None;
+                        let name = dir
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("?");
+                        game.set_status_message(format!("Filed issue {name}"));
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        report_draft = Some(session.into_draft());
+                        game.set_status_message(format!("Report failed: {error}"));
+                    }
                 }
                 game.borrow_graphics_mut().screen.force_redraw();
             }

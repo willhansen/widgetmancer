@@ -64,6 +64,7 @@ pub fn game_glyph_vocabulary() -> Vec<char> {
     set.extend([
         UP_POINTING_TRIANGLE,
         DOWN_POINTING_TRIANGLE,
+        '↵',
         '*',
         '+',
         '.',

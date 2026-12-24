@@ -58,7 +58,7 @@ impl Rect {
 }
 
 /// A small multi-line text buffer (the built-in editor).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TextBuffer {
     lines: Vec<Vec<char>>,
     row: usize,
@@ -280,39 +280,92 @@ pub fn draw_editor_pane(
         cells.insert((cx, rect.y), Glyph::new(character, colors.border, colors.bg));
     }
 
+    let inner_width = inner.width as usize;
     let inner_height = inner.height as usize;
-    let scroll = if buffer.row < inner_height {
+    if inner_width == 0 || inner_height == 0 {
+        return;
+    }
+    let (visual_rows, cursor_visual_row, cursor_visual_col) =
+        wrap_editor_rows(buffer, inner_width);
+    let scroll = if cursor_visual_row < inner_height {
         0
     } else {
-        buffer.row + 1 - inner_height
+        cursor_visual_row + 1 - inner_height
     };
 
-    for (index, line) in buffer
-        .lines
+    let newline_fg = blend_rgb(colors.fg, colors.bg, 0.45);
+    for (visual_row, row_cells) in visual_rows
         .iter()
         .enumerate()
         .skip(scroll)
         .take(inner_height)
     {
-        let row = inner.y + (index - scroll) as u16;
-        for (col, &character) in line.iter().enumerate().take(inner.width as usize) {
+        let row = inner.y + (visual_row - scroll) as u16;
+        for (col, &(character, is_newline)) in row_cells.iter().enumerate() {
             let cx = inner.x + col as u16;
-            cells.insert((cx, row), Glyph::new(character, colors.fg, colors.bg));
+            let fg = if is_newline { newline_fg } else { colors.fg };
+            cells.insert((cx, row), Glyph::new(character, fg, colors.bg));
         }
     }
 
-    let cursor_row = inner.y + (buffer.row - scroll) as u16;
-    let cursor_col = inner.x + buffer.col.min(inner.width as usize - 1) as u16;
-    let character = buffer
-        .lines
-        .get(buffer.row)
-        .and_then(|line| line.get(buffer.col))
-        .copied()
+    let cursor_row = inner.y + (cursor_visual_row - scroll) as u16;
+    let cursor_col = inner.x + cursor_visual_col.min(inner_width - 1) as u16;
+    let character = visual_rows
+        .get(cursor_visual_row)
+        .and_then(|row| row.get(cursor_visual_col))
+        .map(|&(character, _)| character)
         .unwrap_or(' ');
     cells.insert(
         (cursor_col, cursor_row),
         Glyph::new(character, colors.bg, colors.cursor_bg),
     );
+}
+
+fn blend_rgb(a: RGB8, b: RGB8, t: f32) -> RGB8 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
+    RGB8::new(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b))
+}
+
+/// Soft-wrap logical lines into visual rows of `width` cells. A faint newline
+/// marker occupies one cell at the end of every non-final logical line.
+/// Returns `(rows, cursor_row, cursor_col)`.
+fn wrap_editor_rows(buffer: &TextBuffer, width: usize) -> (Vec<Vec<(char, bool)>>, usize, usize) {
+    let width = width.max(1);
+    let mut rows: Vec<Vec<(char, bool)>> = Vec::new();
+    let mut cursor_visual_row = 0;
+    let mut cursor_visual_col = 0;
+    for (line_index, line) in buffer.lines.iter().enumerate() {
+        let is_last_line = line_index + 1 == buffer.lines.len();
+        let mut cells: Vec<(char, bool)> = line.iter().map(|&c| (c, false)).collect();
+        if !is_last_line {
+            cells.push(('↵', true));
+        }
+        let line_start_row = rows.len();
+        if cells.is_empty() {
+            rows.push(Vec::new());
+        } else {
+            for chunk in cells.chunks(width) {
+                rows.push(chunk.to_vec());
+            }
+            // A cursor at the end of a full final line needs a virtual next row.
+            if is_last_line && cells.len() % width == 0 {
+                rows.push(Vec::new());
+            }
+        }
+        if line_index == buffer.row {
+            cursor_visual_row = line_start_row + buffer.col / width;
+            cursor_visual_col = buffer.col % width;
+        }
+    }
+    if rows.is_empty() {
+        rows.push(Vec::new());
+    }
+    if cursor_visual_row >= rows.len() {
+        cursor_visual_row = rows.len() - 1;
+        cursor_visual_col = rows[cursor_visual_row].len();
+    }
+    (rows, cursor_visual_row, cursor_visual_col)
 }
 
 #[cfg(test)]
@@ -336,6 +389,67 @@ mod tests {
         buffer.home();
         buffer.delete();
         assert_eq!(buffer.text(), "ello");
+    }
+
+    #[test]
+    fn editor_soft_wraps_long_lines_and_shows_faint_newline_markers() {
+        let mut buffer = TextBuffer::new();
+        for c in "abcdefghij".chars() {
+            buffer.insert_char(c);
+        }
+        buffer.insert_newline();
+        buffer.insert_char('x');
+        let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
+        let colors = EditorColors {
+            fg: RGB8::new(220, 220, 220),
+            bg: RGB8::new(10, 10, 10),
+            border: RGB8::new(100, 100, 100),
+            cursor_bg: RGB8::new(80, 80, 20),
+        };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 6,
+        };
+        draw_editor_pane(&mut cells, rect, &buffer, "edit", colors);
+        let row_text = |row: u16| -> String {
+            (1..7)
+                .map(|x| cells.get(&(x, row)).map(|g| g.character).unwrap_or(' '))
+                .collect()
+        };
+        assert_eq!(row_text(1), "abcdef");
+        assert_eq!(row_text(2), "ghij↵ ");
+        assert_eq!(row_text(3), "x     ");
+        let marker = cells.get(&(5, 2)).copied().unwrap();
+        assert_eq!(marker.character, '↵');
+        assert_ne!(marker.fg_color, colors.fg, "newline marker is drawn faintly");
+    }
+
+    #[test]
+    fn editor_cursor_moves_to_the_wrapped_visual_row() {
+        let mut buffer = TextBuffer::new();
+        for c in "abcdefghij".chars() {
+            buffer.insert_char(c);
+        }
+        buffer.col = 8;
+        let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
+        let colors = EditorColors {
+            fg: RGB8::new(220, 220, 220),
+            bg: RGB8::new(10, 10, 10),
+            border: RGB8::new(100, 100, 100),
+            cursor_bg: RGB8::new(80, 80, 20),
+        };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 6,
+        };
+        draw_editor_pane(&mut cells, rect, &buffer, "edit", colors);
+        let cursor = cells.get(&(3, 2)).copied().unwrap();
+        assert_eq!(cursor.character, 'i');
+        assert_eq!(cursor.bg_color, colors.cursor_bg);
     }
 
     #[test]

@@ -9,6 +9,31 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Report editor wrapping, drafts, and submit feedback
+
+### ui: wrap report editor text, preserve report drafts, and show submit feedback
+
+- Report legend now explicitly advertises `Submit  Ctrl-S` from both MARK and
+  EDIT focus; `Ctrl-S` files the issue from anywhere (marking Enter remains as
+  a legacy submit). Successful filing shows a bottom-row toast naming the new
+  issue; failures show the error and preserve the draft.
+- Shared editor pane now soft-wraps long logical lines to the pane width,
+  tracks the cursor across wrapped visual rows, scrolls by visual row, and
+  renders a faint `↵` marker at hard newline ends. Covers both the in-game
+  report editor and `issue_review`'s note editor.
+- In-progress report work (description, flagged regions, focus) now survives
+  cancel/close and is restored when Ctrl-P is reopened; successful submit
+  clears the draft, and submit failure restores it.
+- Added a two-step Clear Draft guard (`Ctrl-X` then `y`, shown in the report
+  legend); any other key cancels the prompt. `c` still clears only flags.
+- Added tests for editor wrapping/newline markers/cursor wrapping, Ctrl-S
+  submit + legend hint, draft round-trip, Ctrl-X confirmation behavior, and
+  status toast rendering.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Compact HUD widgets, report overlay fit, and resize handling
 
 ### ui: compact bordered HUD widgets, report overlay fitting, and resizing
