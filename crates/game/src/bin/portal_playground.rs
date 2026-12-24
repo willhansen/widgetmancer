@@ -1348,6 +1348,7 @@ mod tests {
             absolute_square: [2, 2].into(),
             portal_depth: 0,
             portal_rotation_from_relative_to_absolute: QuarterTurnsAnticlockwise::new(0),
+            frame_altitude_offset: 0,
         };
         let glyphs = game
             .world_state
@@ -1381,6 +1382,7 @@ mod tests {
                 absolute_square: [2, 2].into(),
                 portal_depth: 0,
                 portal_rotation_from_relative_to_absolute: i.into(),
+                frame_altitude_offset: 0,
             };
             let glyphs = game
                 .world_state

@@ -219,6 +219,9 @@ pub struct PositionedSquareVisibilityInFov {
     //step_in_fov_sequence: u32,
     pub portal_depth: u32,
     pub portal_rotation_from_relative_to_absolute: QuarterTurnsAnticlockwise,
+    /// Cumulative vertical offset of the view frame this visibility was seen
+    /// through (destination ground altitude minus source ground altitude).
+    pub frame_altitude_offset: i32,
 }
 
 impl PositionedSquareVisibilityInFov {
@@ -255,6 +258,9 @@ impl PositionedSquareVisibilityInFov {
     pub fn portal_depth(&self) -> u32 {
         self.portal_depth
     }
+    pub fn frame_altitude_offset(&self) -> i32 {
+        self.frame_altitude_offset
+    }
     pub fn portal_rotation_from_relative_to_absolute(&self) -> QuarterTurnsAnticlockwise {
         self.portal_rotation_from_relative_to_absolute
     }
@@ -278,6 +284,7 @@ impl PositionedSquareVisibilityInFov {
             absolute_square,
             portal_depth: 0,
             portal_rotation_from_relative_to_absolute: Default::default(),
+            frame_altitude_offset: 0,
         }
     }
     pub fn square_visibility_in_relative_frame(&self) -> SquareVisibility {
@@ -306,6 +313,8 @@ pub struct FieldOfViewResult {
     view_arcs: Vec<AngleInterval>,
     visible_relative_squares_in_main_view_only: StepVisibilityMap,
     transformed_sub_fovs: Vec<FieldOfViewResult>,
+    /// Vertical offset of this frame's camera relative to the root frame.
+    frame_altitude_offset: i32,
 }
 
 impl FieldOfViewResult {
@@ -320,6 +329,7 @@ impl FieldOfViewResult {
             view_arcs: vec![],
             visible_relative_squares_in_main_view_only: Default::default(),
             transformed_sub_fovs: vec![],
+            frame_altitude_offset: 0,
         }
     }
     pub fn new_empty_fov_at_square(new_center: WorldSquare) -> Self {
@@ -327,6 +337,9 @@ impl FieldOfViewResult {
     }
     pub fn root_square(&self) -> WorldSquare {
         self.center_square
+    }
+    pub fn frame_altitude_offset(&self) -> i32 {
+        self.frame_altitude_offset
     }
     pub fn root_square_with_direction(&self) -> SquareWithOrthogonalDir {
         SquareWithOrthogonalDir::from_square_and_step(self.center_square, self.key_direction.into())
@@ -535,6 +548,7 @@ impl FieldOfViewResult {
             view_arcs: unioned_view_arcs.unwrap_or(combined_view_arcs),
             visible_relative_squares_in_main_view_only: all_visibilities,
             transformed_sub_fovs: vec![],
+            frame_altitude_offset: self.frame_altitude_offset,
         }
     }
 
@@ -548,11 +562,12 @@ impl FieldOfViewResult {
         // Group by transformed root and emit groups in a deterministic order
         // (BTreeMap on the pose sort key), so `transformed_sub_fovs` order does
         // not depend on hash-map iteration.
-        let mut grouped_by_root: BTreeMap<(i32, i32, i32, i32), Vec<FieldOfViewResult>> =
+        let mut grouped_by_root: BTreeMap<(i32, i32, i32, i32, i32), Vec<FieldOfViewResult>> =
             BTreeMap::new();
         for fov in combined_sub_fovs {
+            let (x, y, dx, dy) = fov.root_square_with_direction().sort_key();
             grouped_by_root
-                .entry(fov.root_square_with_direction().sort_key())
+                .entry((x, y, dx, dy, fov.frame_altitude_offset))
                 .or_default()
                 .push(fov);
         }
@@ -612,6 +627,7 @@ impl FieldOfViewResult {
                 .visible_relative_squares_in_main_view_only
                 .clone(),
             transformed_sub_fovs: vec![],
+            frame_altitude_offset: self.frame_altitude_offset,
         }
     }
 
@@ -694,11 +710,13 @@ impl FieldOfViewResult {
         if let Some(visibility_in_untransformed_view) =
             self.visibility_of_relative_square_in_main_view(rel_square)
         {
-            visibilities.push(PositionedSquareVisibilityInFov::new_in_top_view(
+            let mut visibility = PositionedSquareVisibilityInFov::new_in_top_view(
                 visibility_in_untransformed_view,
                 world_square,
                 rel_square,
-            ));
+            );
+            visibility.frame_altitude_offset = self.frame_altitude_offset;
+            visibilities.push(visibility);
         }
 
         self.transformed_sub_fovs
@@ -783,11 +801,13 @@ impl FieldOfViewResult {
             self.visibility_of_relative_square_in_main_view(relative_square)
         {
             let absolute_square = self.root_square() + relative_square;
-            visibilities.push(PositionedSquareVisibilityInFov::new_in_top_view(
+            let mut visibility = PositionedSquareVisibilityInFov::new_in_top_view(
                 top_level_visibility,
                 absolute_square,
                 relative_square,
-            ));
+            );
+            visibility.frame_altitude_offset = self.frame_altitude_offset;
+            visibilities.push(visibility);
         }
         let mut sub_view_visibilities: Vec<PositionedSquareVisibilityInFov> = self
             .transformed_sub_fovs
@@ -1152,6 +1172,8 @@ pub fn field_of_view_within_arc_in_single_octant(
         view_arc,
         starting_step_in_fov_sequence,
         depth,
+        0,
+        &HashMap::new(),
         trace,
     )
 }
@@ -1172,11 +1194,14 @@ fn field_of_view_within_arc_in_single_octant_impl(
     view_arc: AngleInterval,
     starting_step_in_fov_sequence: u32,
     depth: u32,
+    frame_altitude_offset: i32,
+    portal_altitude_deltas: &HashMap<Portal, i32>,
     mut trace: Option<&mut FovTrace>,
 ) -> FieldOfViewResult {
     let mut fov_result = FieldOfViewResult::new_empty_fov_with_root(center_square, key_direction);
     fov_result.center_offset = center_offset;
     fov_result.view_arcs = vec![view_arc];
+    fov_result.frame_altitude_offset = frame_altitude_offset;
 
     // TODO: Stop being an iterator, just be a function
     let rel_squares_in_fov_sequence =
@@ -1319,6 +1344,8 @@ fn field_of_view_within_arc_in_single_octant_impl(
                         transformed_visible_arc_of_portal,
                         next_step_in_fov_sequence,
                         depth + 1,
+                        frame_altitude_offset + portal_altitude_deltas.get(&portal).copied().unwrap_or(0),
+                        portal_altitude_deltas,
                         trace.as_deref_mut(),
                     );
                     fov_result.transformed_sub_fovs.push(sub_arc_fov);
@@ -1365,6 +1392,8 @@ fn field_of_view_within_arc_in_single_octant_impl(
                         new_sub_arc,
                         next_step_in_fov_sequence,
                         depth,
+                        frame_altitude_offset,
+                        portal_altitude_deltas,
                         trace.as_deref_mut(),
                     );
                     fov_result = fov_result.combined_with(&sub_arc_fov);
@@ -1401,6 +1430,28 @@ pub fn single_octant_field_of_view_traced(
     octant: Octant,
     sight_blockers: &HashSet<WorldSquare>,
     portal_geometry: &PortalGeometry,
+    trace: Option<&mut FovTrace>,
+) -> FieldOfViewResult {
+    single_octant_field_of_view_traced_with_altitude(
+        center_square,
+        center_offset,
+        radius,
+        octant,
+        sight_blockers,
+        portal_geometry,
+        &HashMap::new(),
+        trace,
+    )
+}
+
+pub fn single_octant_field_of_view_traced_with_altitude(
+    center_square: WorldSquare,
+    center_offset: WorldMove,
+    radius: u32,
+    octant: Octant,
+    sight_blockers: &HashSet<WorldSquare>,
+    portal_geometry: &PortalGeometry,
+    portal_altitude_deltas: &HashMap<Portal, i32>,
     mut trace: Option<&mut FovTrace>,
 ) -> FieldOfViewResult {
     assert!(center_offset.x.abs() <= 0.5);
@@ -1416,6 +1467,8 @@ pub fn single_octant_field_of_view_traced(
         AngleInterval::from_octant(octant),
         0,
         0,
+        0,
+        portal_altitude_deltas,
         trace.as_deref_mut(),
     );
     fov_result.add_fully_visible_square(STEP_ZERO);
@@ -1428,11 +1481,29 @@ pub fn portal_aware_field_of_view_from_square(
     sight_blockers: &SquareSet,
     portal_geometry: &PortalGeometry,
 ) -> FieldOfViewResult {
-    portal_aware_field_of_view_from_point(
+    portal_aware_field_of_view_from_square_with_altitude(
+        center_square,
+        radius,
+        sight_blockers,
+        portal_geometry,
+        &HashMap::new(),
+    )
+}
+
+pub fn portal_aware_field_of_view_from_square_with_altitude(
+    center_square: WorldSquare,
+    radius: u32,
+    sight_blockers: &SquareSet,
+    portal_geometry: &PortalGeometry,
+    portal_altitude_deltas: &HashMap<Portal, i32>,
+) -> FieldOfViewResult {
+    portal_aware_field_of_view_from_point_traced_with_altitude(
         center_square.to_f32(),
         radius,
         sight_blockers,
         portal_geometry,
+        portal_altitude_deltas,
+        None,
     )
 }
 
@@ -1442,12 +1513,29 @@ pub fn portal_aware_field_of_view_from_square_traced(
     sight_blockers: &SquareSet,
     portal_geometry: &PortalGeometry,
 ) -> (FieldOfViewResult, FovTrace) {
+    portal_aware_field_of_view_from_square_traced_with_altitude(
+        center_square,
+        radius,
+        sight_blockers,
+        portal_geometry,
+        &HashMap::new(),
+    )
+}
+
+pub fn portal_aware_field_of_view_from_square_traced_with_altitude(
+    center_square: WorldSquare,
+    radius: u32,
+    sight_blockers: &SquareSet,
+    portal_geometry: &PortalGeometry,
+    portal_altitude_deltas: &HashMap<Portal, i32>,
+) -> (FieldOfViewResult, FovTrace) {
     let mut trace = FovTrace::default();
-    let fov = portal_aware_field_of_view_from_point_traced(
+    let fov = portal_aware_field_of_view_from_point_traced_with_altitude(
         center_square.to_f32(),
         radius,
         sight_blockers,
         portal_geometry,
+        portal_altitude_deltas,
         Some(&mut trace),
     );
     (fov, trace)
@@ -1473,6 +1561,24 @@ pub fn portal_aware_field_of_view_from_point_traced(
     radius: u32,
     sight_blockers: &SquareSet,
     portal_geometry: &PortalGeometry,
+    trace: Option<&mut FovTrace>,
+) -> FieldOfViewResult {
+    portal_aware_field_of_view_from_point_traced_with_altitude(
+        center_point,
+        radius,
+        sight_blockers,
+        portal_geometry,
+        &HashMap::new(),
+        trace,
+    )
+}
+
+pub fn portal_aware_field_of_view_from_point_traced_with_altitude(
+    center_point: WorldPoint,
+    radius: u32,
+    sight_blockers: &SquareSet,
+    portal_geometry: &PortalGeometry,
+    portal_altitude_deltas: &HashMap<Portal, i32>,
     mut trace: Option<&mut FovTrace>,
 ) -> FieldOfViewResult {
     // Split into square and offset to avoid rounding issues with all the rotations the center
@@ -1487,13 +1593,14 @@ pub fn portal_aware_field_of_view_from_point_traced(
         .fold(
             FieldOfViewResult::new_empty_fov_at_square(center_square),
             |fov_result_accumulator: FieldOfViewResult, octant_number: i32| {
-                let new_fov_result = single_octant_field_of_view_traced(
+                let new_fov_result = single_octant_field_of_view_traced_with_altitude(
                     center_square,
                     center_offset,
                     radius,
                     Octant::new(octant_number),
                     sight_blockers,
                     portal_geometry,
+                    portal_altitude_deltas,
                     trace.as_deref_mut(),
                 );
                 fov_result_accumulator.combined_with(&new_fov_result)

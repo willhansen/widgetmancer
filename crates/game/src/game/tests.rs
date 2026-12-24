@@ -3999,6 +3999,86 @@
     }
 
     #[test]
+    fn raised_terrain_height_one_step_is_not_drawn_as_a_block_glyph() {
+        use rgb::RGB8;
+        let mut game = Game::new(40, 20, LogicalTime::ZERO);
+        game.terrain.clear_floor();
+        game.fill_column(point2(5, 5), 3);
+        game.fill_column_with_material(
+            point2(6, 5),
+            1,
+            VoxelMaterial::Tint(RGB8::new(200, 40, 40)),
+        );
+        game.place_player(point2(5, 5));
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let step_cell =
+            screen.world_square_and_altitude_to_screen_buffer_square(point2(6, 5), 1);
+        let glyphs = screen.get_glyphs_at_screen_square(step_cell);
+        assert_ne!(
+            glyphs[0].character, FULL_BLOCK,
+            "a height-1 terrain step on a raised map must render as terrain, not a block"
+        );
+        assert!(
+            glyphs[0].bg_color.r > glyphs[0].bg_color.b + 20,
+            "the step should keep its terrain material tint, got {:?}",
+            glyphs[0].bg_color
+        );
+    }
+
+    #[test]
+    fn portal_view_altitude_uses_destination_ground_not_transformed_player_square() {
+        let mut game = set_up_giant_staircase_game();
+        game.place_player(point2(10, 11));
+        assert_eq!(game.player_altitude(), 7);
+        let fov = game.player_field_of_view();
+        let portal_visibility = fov
+            .at_least_partially_visible_relative_squares_including_subviews()
+            .into_iter()
+            .filter_map(|relative| fov.resolved_visibility(relative))
+            .find(|visibility| visibility.portal_depth() > 0)
+            .expect("portal view");
+        assert_eq!(
+            portal_visibility.frame_altitude_offset(),
+            -6,
+            "top (7) to bottom (1) portal view should use the destination ground altitude"
+        );
+    }
+
+    #[test]
+    fn void_seen_through_a_portal_falls_through_to_the_starfield() {
+        let mut game = set_up_giant_staircase_game();
+        game.place_player(point2(7, 10));
+        game.draw_headless_now();
+        let fov = game.player_field_of_view();
+        let screen = &game.graphics().screen;
+        let cell = fov
+            .at_least_partially_visible_relative_squares_including_subviews()
+            .into_iter()
+            .filter_map(|relative| {
+                let visibility = fov.resolved_visibility(relative)?;
+                let absolute = visibility.absolute_square();
+                let void = game.terrain.surface_at(absolute).is_none()
+                    && absolute.x >= 0
+                    && absolute.y >= 0
+                    && (absolute.x as u32) < game.grid_extent().width
+                    && (absolute.y as u32) < game.grid_extent().height;
+                (visibility.portal_depth() > 0 && void).then_some(relative)
+            })
+            .next()
+            .expect("portal view of on-board void");
+        let screen_square = screen.world_square_to_screen_buffer_square(fov.root_square() + cell);
+        let glyphs = screen.get_glyphs_at_screen_square(screen_square);
+        assert!(
+            !(glyphs[0].bg_color.r > glyphs[0].bg_color.g + 8
+                && glyphs[0].bg_color.r > glyphs[0].bg_color.b + 8),
+            "void through a portal should show starfield, not the red gap wash: {:?}",
+            glyphs[0]
+        );
+    }
+
+    #[test]
     fn giant_staircase_can_be_climbed_descended_and_looped_through_the_portal() {
         let mut game = set_up_giant_staircase_game();
         assert_eq!(game.player_square(), point2(35, 10));

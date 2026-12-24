@@ -518,21 +518,7 @@ impl Graphics {
                 .world_square_to_screen_buffer_square(
                     field_of_view.root_square() + visibility.relative_square(),
                 );
-            // A portal frame at a different terrain altitude gets its own
-            // camera altitude from the frame root, so a staircase window onto
-            // a lower floor stays aligned instead of shifting by the height
-            // difference.
-            let frame_root = visibility.absolute_fov_center_square();
-            let frame_root_square = WorldSquare::new(frame_root[0], frame_root[1]);
-            let frame_altitude = if visibility.portal_depth() == 0
-                || frame_root_square == field_of_view.root_square()
-            {
-                camera_altitude
-            } else {
-                terrain
-                    .surface_at(frame_root_square)
-                    .unwrap_or(camera_altitude)
-            };
+            let frame_altitude = camera_altitude + visibility.frame_altitude_offset();
             let tint_strength = if self.tint_portals {
                 (0.1 * visibility.portal_depth() as f32).min(1.0)
             } else {

@@ -9,6 +9,35 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Minimal voxel-face renderer and portal altitude frames
+
+### game: start the minimal voxel-face renderer and fix portal frame altitude
+
+- Raised maps now render through a single voxel-face pass instead of layering
+  the flat FOV surface underlay beneath the column/face pass. This removes the
+  unshifted solid-color ghost floor (issue 0031 region 2), lets portal-visible
+  true void fall through to the starfield (regions 3/4), and avoids flat
+  underlay artifacts around raised stairs.
+- Height-1 terrain columns only render as full-block glyphs when they carry the
+  real block material (`BLOCK_BG`), so terrain steps such as the giant
+  staircase's bottom step render as terrain surfaces rather than black blocks
+  (issue 0031 region 1).
+- Added cumulative per-view-frame altitude offsets to portal-recursive FOV
+  (`PortalGeometry` portals mapped by destination-ground minus entrance-ground
+  altitude in `Game`), propagated through `FieldOfViewResult` and
+  `PositionedSquareVisibilityInFov`. The terrain pass now uses
+  `camera_altitude + frame_altitude_offset` instead of looking up terrain at
+  the transformed player square, fixing the off-step portal view distortion
+  (issue 0032).
+- Re-blessed the 14 raised-map portal fixtures affected by removing the flat
+  underlay; `verify-issues` still confirms they differ from pre-fix captures.
+- Added regressions for height-1 terrain rendering, portal frame altitude
+  offset on the staircase ramp, and portal-void starfield fallthrough.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Report UI: always-active editor, mouse regions, clickable buttons
 
 ### ui: make the report editor always active with mouse region editing and buttons

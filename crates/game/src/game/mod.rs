@@ -20,7 +20,7 @@ use crate::graphics::*;
 use crate::piece::PieceType::*;
 use crate::piece::Upgrade::BlinkRange;
 use crate::piece::*;
-use crate::portal_geometry::{PortalGeometry, RigidTransform};
+use crate::portal_geometry::{Portal, PortalGeometry, RigidTransform};
 use crate::*;
 use terminal_rendering::*;
 use glyph_constants::named_colors::*;
@@ -817,7 +817,20 @@ impl Game {
             self.squares_threatened_by_any_piece(true),
         );
 
-        let block_squares = self.terrain.single_layer_squares();
+        // Only real gameplay blocks get the full-block glyph; raised-map
+        // terrain columns that happen to be one voxel tall (e.g. a staircase's
+        // bottom step) render as material terrain tops instead.
+        let block_squares: SquareSet = self
+            .terrain
+            .single_layer_squares()
+            .into_iter()
+            .filter(|&square| {
+                matches!(
+                    self.terrain.material_at(square),
+                    VoxelMaterial::Tint(color) if color == glyph_constants::BLOCK_BG
+                )
+            })
+            .collect();
         self.graphics.draw_blocks(&block_squares);
         for (&square, &piece) in &self.pieces {
             if piece.piece_type == Arrow {
@@ -886,20 +899,12 @@ impl Game {
             let mut drawn = if self.terrain.max_top_altitude() > 1
                 && self.graphics.terrain_forward_pass
             {
-                // On a raised board the forward column pass draws the whole
-                // scene. The legacy inverse composite is only needed underneath
-                // to reproduce portal views (its per-cell `drawn_over`
-                // compositing); a portal-free raised map skips it, which also
-                // avoids drawing entity/floor duplicates at ground level.
-                let mut drawn = std::collections::HashSet::new();
-                if self.portal_geometry.iter_portals().next().is_some() {
-                    drawn = self.graphics.load_screen_buffer_from_fov(&fov, self.terrain.extent());
-                }
-                drawn.extend(
-                    self.graphics
-                        .load_screen_buffer_from_terrain(&fov, &self.terrain, self.player_sight_radius),
-                );
-                drawn
+                // On a raised board the voxel face pass draws the whole scene
+                // (including portal views); no flat underlay is painted, so
+                // there are no unshifted surface ghosts and portal-visible
+                // void falls through to the starfield.
+                self.graphics
+                    .load_screen_buffer_from_terrain(&fov, &self.terrain, self.player_sight_radius)
             } else {
                 self.graphics
                     .load_screen_buffer_from_fov(&fov, self.terrain.extent())
@@ -1839,14 +1844,34 @@ impl Game {
             .visibilities_of_relative_square(target_square_relative_to_player)
             .is_empty()
     }
+    fn portal_altitude_deltas(&self) -> HashMap<Portal, i32> {
+        self.portal_geometry
+            .iter_portals()
+            .into_iter()
+            .map(|portal| {
+                let entrance = self
+                    .terrain
+                    .surface_at(portal.entrance().square())
+                    .unwrap_or(FLOOR_TOP);
+                let exit = self
+                    .terrain
+                    .surface_at(portal.exit().square())
+                    .unwrap_or(entrance);
+                (portal, exit - entrance)
+            })
+            .collect()
+    }
+
     fn player_field_of_view(&self) -> FieldOfViewResult {
         let start_square = self.player_square();
         let block_squares = self.fov_blockers();
-        portal_aware_field_of_view_from_square(
+        let portal_altitude_deltas = self.portal_altitude_deltas();
+        crate::fov_stuff::portal_aware_field_of_view_from_square_with_altitude(
             start_square,
             self.player_sight_radius,
             &block_squares,
             &self.portal_geometry,
+            &portal_altitude_deltas,
         )
     }
 
@@ -1969,11 +1994,13 @@ impl Game {
     ) -> (FieldOfViewResult, crate::fov_stuff::FovTrace) {
         let start_square = self.player_square();
         let block_squares = self.fov_blockers();
-        crate::fov_stuff::portal_aware_field_of_view_from_square_traced(
+        let portal_altitude_deltas = self.portal_altitude_deltas();
+        crate::fov_stuff::portal_aware_field_of_view_from_square_traced_with_altitude(
             start_square,
             self.player_sight_radius,
             &block_squares,
             &self.portal_geometry,
+            &portal_altitude_deltas,
         )
     }
 
