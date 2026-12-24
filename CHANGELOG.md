@@ -9,6 +9,20 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Tighten AGENTS.md guidance
+
+### docs: clarify and tighten AGENTS.md instructions
+
+- Changelog rule now says newest-first, at the top, same commit (no
+  append/newest-first contradiction) and drops sandbox-specific `GIT_DIR`.
+- Debugging commands show full `./snapshot-tool <mode> <dir>` invocations and
+  frame avoiding raw `screen.txt` as a decoding rule rather than an absolute.
+- Wrapper rule removes the direct-binary contradiction; verification section
+  adds the workspace test and snapshot diff baseline.
+- Regression-test recipe covers shared fix/test files and untracked files.
+
+---
+
 ## 2026-12-24 — Move changelog to the repository root
 
 ### docs: move CHANGELOG.md to the repository root

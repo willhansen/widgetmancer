@@ -2,14 +2,14 @@
 
 ## Commit messages are ephemeral — record them in `CHANGELOG.md`
 
-Work in this sandbox is committed to a scratch git repo
-(`GIT_DIR=/sandbox-git`) that dies with the container and has no remotes.
-Commit messages therefore never reach the real repository.
+Work in this sandbox is committed to a scratch git repo that dies with the
+container and has no remotes. Commit messages therefore never reach the real
+repository.
 
-To preserve the narrative, **append an entry to [`CHANGELOG.md`](CHANGELOG.md)
-for every commit you make**, using the same subject and body you would put in
-the commit. Newest first, under a dated heading. Do this in the same commit as
-the change (or immediately after), so the changelog and the work stay in sync.
+To preserve the narrative, **add a newest-first entry to
+[`CHANGELOG.md`](CHANGELOG.md) for every commit you make**, at the top under a
+dated heading, using the same subject and body as the commit. Put it in the
+same commit as the change so the changelog and the work stay in sync.
 
 ## Debugging discipline
 
@@ -19,11 +19,13 @@ this order, and don't skip to reading gameplay code:
 1. **Data before code.** Start from the failure's own data and check each
    value against its bound. For an `issues/` capture, parse `game_state.json`
    (board size, player position, `floor_cells`, terrain, nearby entities) and
-   inspect it with `snapshot_tool` (`cells`, `heights`, `explain X Y`). Never
-   `Read`/`cat` `screen.txt` — it is dense ANSI.
+   inspect it with `./snapshot-tool cells <dir>`,
+   `./snapshot-tool heights <dir>`, or `./snapshot-tool explain <dir> X Y`.
+   Don't visually inspect `screen.txt` directly — it is dense ANSI; decode it
+   through `snapshot_tool` instead.
 2. **Reconnoiter.** `git diff` and `CHANGELOG.md` show what changed
    recently (the tree is often mid-refactor); find which blessed fixtures a
-   fix will touch (`snapshot/`, via `snapshot_tool diff snapshot/`) before
+   fix will touch (`snapshot/`, via `./snapshot-tool diff snapshot/`) before
    proposing the fix.
 3. **One falsifiable invariant.** Most bugs are a broken promise between
    model and render (e.g. the terrain slab matching the board size). State
@@ -33,22 +35,33 @@ this order, and don't skip to reading gameplay code:
    one root cause; "can't do X, unclear why" often means model and render
    disagree.
 
-## Tooling: always run `snapshot_tool` through cargo
+## Tooling: always run `snapshot_tool` through the wrapper
 
 Run it via the repo-root `./snapshot-tool ...` wrapper (which does
-`cargo run -p game --features debug-tools --bin snapshot_tool --`). **Never
-invoke `target/**/snapshot_tool` directly** and never trust one whose mtime
-predates a source edit: a stale binary silently reports wrong diffs (this has
-happened). If you must call the binary, first assert it is newer than
-`crates/game/src` (`ls -la --time-style=full-iso`).
+`cargo run -p game --features debug-tools --bin snapshot_tool --`). **Don't
+invoke `target/**/snapshot_tool` directly**: a binary whose mtime predates a
+source edit can silently report wrong diffs (this has happened). The wrapper
+rebuilds from source. Only call the binary directly if you have a specific
+reason, and first assert it is newer than `crates/game/src`
+(`ls -la --time-style=full-iso`).
+
+## Verify changes
+
+Run the workspace tests and snapshot fixture check before committing:
+
+- `cargo test --workspace --features game/debug-tools`
+- `./snapshot-tool diff snapshot/`
 
 ## Regression tests must fail on the pre-fix revision
 
 A test that passes before the fix proves nothing. For every regression test,
-verify it **fails against the parent revision** — e.g.
-`git stash push -- <fix files>` (keeping the test staged/unstaged), run it, see
-it fail, then `git stash pop`. Say in the commit body that the test was shown to
-fail pre-fix. For a bug captured under `issues/`, prefer the two-sided fixture
-check (`./snapshot-tool verify-issues`): the render must match the blessed
-`screen.txt` and differ from `screen.pre-fix.txt`.
+verify it **fails against the parent revision**: stash the tracked fix files
+while keeping the test in place
+(`git stash push -- <fix files>`, run the test, see it fail, then
+`git stash pop`). If the fix and test share a file, or the fix adds untracked
+files (e.g. a new map), temporarily revert only the fix hunk or move the new
+files aside, then restore them. Say in the commit body that the test was shown
+to fail pre-fix. For a bug captured under `issues/`, prefer the two-sided
+fixture check (`./snapshot-tool verify-issues`): the render must match the
+blessed `screen.txt` and differ from `screen.pre-fix.txt`.
 
