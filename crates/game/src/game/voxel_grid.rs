@@ -50,6 +50,10 @@ pub struct VoxelGrid {
     /// Explicit material overrides. Squares without an entry derive their
     /// material from whether they are built up (`material_at`).
     materials: HashMap<WorldSquare, VoxelMaterial>,
+    /// Ramp tiles, keyed by square, storing the voxel index `z` they occupy.
+    /// A ramp spans the altitude change from `z` (lower) to `z + 1` (upper).
+    /// It must be the square's top voxel so it has both standable heights.
+    ramps: HashMap<WorldSquare, i32>,
 }
 
 impl VoxelGrid {
@@ -188,11 +192,13 @@ impl VoxelGrid {
 
     /// Every square that is exactly one voxel tall. These are the squares that
     /// render as flat gameplay "blocks"; taller stacks render as material.
+    /// Ramp tiles are excluded: they render as slopes, not block glyphs.
     pub fn single_layer_squares(&self) -> SquareSet {
         self.top_voxels
             .iter()
             .filter(|(_, &top)| top == FLOOR_TOP)
             .map(|(&square, _)| square)
+            .filter(|square| !self.ramps.contains_key(square))
             .collect()
     }
 
@@ -231,6 +237,30 @@ impl VoxelGrid {
 
     pub fn set_material(&mut self, square: WorldSquare, material: VoxelMaterial) {
         self.materials.insert(square, material);
+    }
+
+    /// Mark `square`'s top voxel `z` as a ramp. A ramp is both a solid voxel
+    /// (it has an upper surface at `z + 1`) and a traversable slope between
+    /// `z` and `z + 1`. Placing it also ensures the voxel exists; callers may
+    /// only ramp the column's top so there is no solid voxel above the slope.
+    pub fn place_ramp(&mut self, square: WorldSquare, z: i32) {
+        self.place_voxel(WorldVoxel::new(square.x, square.y, z));
+        assert_eq!(
+            self.top_voxel(square),
+            Some(z),
+            "a ramp must be the top voxel at {square:?} (z={z})"
+        );
+        self.ramps.insert(square, z);
+    }
+
+    /// The lower altitude `z` of the ramp occupying `square`, if any.
+    pub fn ramp_at(&self, square: WorldSquare) -> Option<i32> {
+        self.ramps.get(&square).copied()
+    }
+
+    /// Every ramp square with its lower altitude, for serialization and rendering.
+    pub fn ramps(&self) -> impl Iterator<Item = (WorldSquare, i32)> + '_ {
+        self.ramps.iter().map(|(&square, &z)| (square, z))
     }
 
     /// Explicit material overrides only (defaults are derived on read). What

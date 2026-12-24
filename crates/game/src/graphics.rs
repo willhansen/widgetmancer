@@ -505,6 +505,21 @@ impl Graphics {
                 .world_square_to_screen_buffer_square(
                     field_of_view.root_square() + visibility.relative_square(),
                 );
+            // A portal frame at a different terrain altitude gets its own
+            // camera altitude from the frame root, so a staircase window onto
+            // a lower floor stays aligned instead of shifting by the height
+            // difference.
+            let frame_root = visibility.absolute_fov_center_square();
+            let frame_root_square = WorldSquare::new(frame_root[0], frame_root[1]);
+            let frame_altitude = if visibility.portal_depth() == 0
+                || frame_root_square == field_of_view.root_square()
+            {
+                camera_altitude
+            } else {
+                terrain
+                    .surface_at(frame_root_square)
+                    .unwrap_or(camera_altitude)
+            };
             let tint_strength = if self.tint_portals {
                 (0.1 * visibility.portal_depth() as f32).min(1.0)
             } else {
@@ -524,7 +539,7 @@ impl Graphics {
                 }
                 let neighbor = square + toward_camera_abs;
                 if !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
-                    let wall_square = apparent_cell + vec2(0, -(z - camera_altitude));
+                    let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell
                     // may resolve to something else entirely. If that cell is a
@@ -533,7 +548,7 @@ impl Graphics {
                     // artifact, which the top-cell check alone missed because it
                     // only validated `visibility.relative_square()`).
                     let wall_relative =
-                        visibility.relative_square() + toward_camera * (camera_altitude - z);
+                        visibility.relative_square() + toward_camera * (frame_altitude - z);
                     // The wall's own cell may resolve through the portal to a
                     // different view frame (issue 0009). Gate as before, but also
                     // drop a wall whose cell is *resolved to a void view* while a
@@ -592,7 +607,7 @@ impl Graphics {
                 }
 
                 if !terrain.is_solid_at(square.x, square.y, z + 1) {
-                    let top_square = apparent_cell + vec2(0, -(z + 1 - camera_altitude));
+                    let top_square = apparent_cell + vec2(0, -(z + 1 - frame_altitude));
                     if !within_frame(top_square) {
                         continue;
                     }
@@ -606,6 +621,22 @@ impl Graphics {
                         let is_partial = matches!(top, DrawableEnum::PartialVisibility(_));
                         let rotated: DrawableEnum = top.rotated(-rotation);
                         let mut glyphs = rotated.to_glyphs();
+                        if let Some(ramp_z) = terrain.ramp_at(square) {
+                            if !is_partial {
+                                let triangle = if frame_altitude <= ramp_z {
+                                    UP_POINTING_TRIANGLE
+                                } else {
+                                    DOWN_POINTING_TRIANGLE
+                                };
+                                for glyph in glyphs.iter_mut() {
+                                    if glyph.character == UP_POINTING_TRIANGLE
+                                        || glyph.character == DOWN_POINTING_TRIANGLE
+                                    {
+                                        glyph.character = triangle;
+                                    }
+                                }
+                            }
+                        }
                         if !is_partial {
                             // Material recolors the *background* of a plain top
                             // face or of an entity sitting on it. A conveyor
@@ -1122,18 +1153,39 @@ impl Graphics {
     /// instead of the floor pattern (issues 0017/0018/0019). A flat map has no
     /// surface above the floor layer, so it keeps the floor pattern
     /// byte-for-byte. Squares with no voxel are void and get no drawable.
-    pub fn draw_surface_base(&mut self, terrain: &VoxelGrid) {
+    pub fn draw_surface_base(&mut self, terrain: &VoxelGrid, viewer_altitude: i32) {
         let raised = terrain.max_top_altitude() > 1;
         terrain
             .surface_heights()
             .into_iter()
             .for_each(|(square, top_voxel)| {
-                let color = if raised {
+                let ramp_z = terrain.ramp_at(square);
+                let color = if raised || ramp_z.is_some() {
                     self.terrain_top_color(square, top_voxel, terrain.material_at(square))
                 } else {
                     self.floor_color_enum.color_at(square)
                 };
-                self.draw_above_square(&SolidColorDrawable::new(color), square)
+                if let Some(ramp_z) = ramp_z {
+                    // The ramp's triangle points toward its higher side from
+                    // below and toward its lower side from above. It lives in
+                    // the draw buffer so flat-board rendering, portals, and
+                    // partial shadows all see it through the usual path.
+                    let triangle = if viewer_altitude <= ramp_z {
+                        UP_POINTING_TRIANGLE
+                    } else {
+                        DOWN_POINTING_TRIANGLE
+                    };
+                    let fg = lerp_rgb(color, WHITE, 0.5);
+                    self.draw_above_square(
+                        &TextDrawable::from_glyphs([
+                            Glyph::new(triangle, fg, color),
+                            Glyph::new(SPACE, fg, color),
+                        ]),
+                        square,
+                    );
+                } else {
+                    self.draw_above_square(&SolidColorDrawable::new(color), square)
+                }
             })
     }
 

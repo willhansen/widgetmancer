@@ -106,6 +106,10 @@ pub struct Player {
     pub position: WorldSquare,
     pub faced_direction: KingWorldStep,
     pub blink_range: u32,
+    /// Set only when the player is standing on a ramp at its *lower* altitude.
+    /// The upper ramp altitude equals the terrain surface and is derived, so
+    /// `None` is the canonical on-the-ramp-at-top state.
+    pub ramp_altitude: Option<i32>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -263,6 +267,7 @@ impl Game {
             position: square,
             faced_direction: LEFT_I.cast_unit().into(),
             blink_range: 5,
+            ramp_altitude: None,
         });
     }
     pub fn place_player_with_direction(&mut self, square: WorldSquare, direction: WorldStep) {
@@ -270,17 +275,22 @@ impl Game {
             position: square,
             faced_direction: KingWorldStep::new(direction),
             blink_range: 5,
+            ramp_altitude: None,
         });
     }
 
-    /// The player's current walking altitude: the top surface of the column it
-    /// stands on. Derived from the terrain, so it follows the player down
-    /// steps (no vertical physics yet).
+    /// The player's current walking altitude. On ordinary terrain it is the
+    /// top surface of the column; on a ramp it is either the lower level
+    /// (stored in `ramp_altitude`) or the upper level (the column's surface).
     fn player_altitude(&self) -> i32 {
-        self.player_optional
-            .as_ref()
-            .and_then(|player| self.surface_at(player.position))
-            .unwrap_or(FLOOR_TOP)
+        if let Some(player) = &self.player_optional {
+            if let Some(altitude) = player.ramp_altitude {
+                return altitude;
+            }
+            self.surface_at(player.position).unwrap_or(FLOOR_TOP)
+        } else {
+            FLOOR_TOP
+        }
     }
 
     pub fn mid_square(&self) -> WorldSquare {
@@ -326,12 +336,15 @@ impl Game {
         direction: KingWorldStep,
         num_squares: u32,
     ) -> Result<(), ()> {
+        let start_square = self.player_square();
         let (new_pos, new_dir) = self
             .multiple_portal_aware_steps(
-                SquareWithKingDir::new(self.player_square(), direction),
+                SquareWithKingDir::new(start_square, direction),
                 num_squares,
             )?
             .tuple();
+        let crossed_portal = new_pos != start_square + direction.step() * num_squares as i32
+            || new_dir != direction;
         //self.raw_set_player_faced_direction(round_to_king_step(movement));
         self.raw_set_player_faced_direction(new_dir);
         let new_square_is_threatened = self
@@ -346,7 +359,14 @@ impl Game {
             self.try_push_grid_entity(new_pos, new_dir)?;
         }
 
-        self.try_set_player_position(new_pos)?;
+        // A portal connects levels: arriving at the exit is allowed even when
+        // the destination terrain is higher than the entrance (e.g. the
+        // staircase's bottom-to-top portal).
+        if crossed_portal {
+            self.try_set_player_position_through_portal(new_pos)?;
+        } else {
+            self.try_set_player_position(new_pos)?;
+        }
 
         let rotation_from_portals = QuarterTurnsAnticlockwise::from_start_and_end_directions(
             direction.into(),
@@ -570,10 +590,14 @@ impl Game {
             self.capture_piece_at(square);
         }
 
+        let from = self.try_get_player_square().unwrap_or(square);
         let altitude = self.player_altitude();
-        if !self.square_in_extent(square) || !self.player_can_stand_at(square, altitude) {
+        if !self.square_in_extent(square) {
             return Err(());
         }
+        let Some(new_altitude) = self.step_altitude_onto(from, altitude, square) else {
+            return Err(());
+        };
 
         if let Some(&upgrade) = self.floor_features.upgrades.get(&square) {
             self.apply_upgrade(upgrade);
@@ -581,21 +605,84 @@ impl Game {
         }
 
         self.raw_set_player_position(square);
+        if let Some(player) = &mut self.player_optional {
+            // Only the lower ramp level needs an override; the upper level is
+            // the column's top surface and stays derived.
+            player.ramp_altitude = self
+                .terrain
+                .ramp_at(square)
+                .filter(|&ramp_z| new_altitude < ramp_z + 1)
+                .map(|_| new_altitude);
+        }
 
         return Ok(());
     }
 
+    /// Arrive through a portal: the destination must have ground, but its
+    /// altitude may be higher than the entrance's because the portal connects
+    /// different levels. Landing on a ramp starts at its upper surface.
+    fn try_set_player_position_through_portal(&mut self, square: WorldSquare) -> Result<(), ()> {
+        if !self.square_in_extent(square) || self.surface_at(square).is_none() {
+            return Err(());
+        }
+        if self.is_non_player_piece_at(square) {
+            self.capture_piece_at(square);
+        }
+        if let Some(&upgrade) = self.floor_features.upgrades.get(&square) {
+            self.apply_upgrade(upgrade);
+            self.floor_features.upgrades.remove(&square);
+        }
+        self.raw_set_player_position(square);
+        if let Some(player) = &mut self.player_optional {
+            player.ramp_altitude = None;
+        }
+        Ok(())
+    }
+
+    /// The altitude the player would have after stepping from `from` onto
+    /// `to`, or `None` if the step is refused. Normal terrain follows the
+    /// altitude rule (level or down, never up); a ramp tile bridges its two
+    /// levels, and moving between ramps on the same lower level keeps the
+    /// current altitude instead of toggling again.
+    fn step_altitude_onto(
+        &self,
+        from: WorldSquare,
+        current_altitude: i32,
+        to: WorldSquare,
+    ) -> Option<i32> {
+        let surface = self.surface_at(to)?;
+        if let Some(ramp_z) = self.terrain.ramp_at(to) {
+            if self.terrain.ramp_at(from) == Some(ramp_z)
+                && (current_altitude == ramp_z || current_altitude == ramp_z + 1)
+            {
+                return Some(current_altitude);
+            }
+            if current_altitude == ramp_z {
+                return Some(ramp_z + 1);
+            }
+            if current_altitude == ramp_z + 1 {
+                return Some(ramp_z);
+            }
+            if current_altitude > ramp_z + 1 {
+                return Some(ramp_z + 1);
+            }
+            return None;
+        }
+        (surface <= current_altitude).then_some(surface)
+    }
+
     /// A voxel-world standability rule: the destination must have ground, and
     /// (with no gravity yet) it must not be higher than where the player
-    /// already stands. Level moves and stepping *down* are allowed; a step up
-    /// is a wall, which is what keeps single-voxel blocks blocking exactly as
-    /// before on floor maps. At the default floor altitude this reduces to the
-    /// old `!is_block_at`.
-    fn player_can_stand_at(&self, square: WorldSquare, current_altitude: i32) -> bool {
-        match self.surface_at(square) {
-            Some(surface) => surface <= current_altitude,
-            None => false,
-        }
+    /// already stands, except across a ramp tile. Level moves and stepping
+    /// *down* are allowed; a step up is a wall, which is what keeps
+    /// single-voxel blocks blocking exactly as before on floor maps.
+    fn player_can_stand_at(
+        &self,
+        from: WorldSquare,
+        square: WorldSquare,
+        current_altitude: i32,
+    ) -> bool {
+        self.step_altitude_onto(from, current_altitude, square).is_some()
     }
 
     /// The player-relative form of `is_block_at`: a column blocks the player
@@ -604,7 +691,8 @@ impl Game {
     /// checks must use this rather than `is_block_at`'s flat `z = FLOOR_TOP`
     /// solidity, which is true for every cube column.
     fn square_blocks_player(&self, square: WorldSquare) -> bool {
-        !self.player_can_stand_at(square, self.player_altitude())
+        let from = self.try_get_player_square().unwrap_or(square);
+        !self.player_can_stand_at(from, square, self.player_altitude())
     }
 
     fn raw_set_player_position(&mut self, square: WorldSquare) {
@@ -695,7 +783,7 @@ impl Game {
         // views and partial shadows carry the right surface color. Real void
         // gets nothing, so the FOV composite skips it and the starfield paints
         // it.
-        self.graphics.draw_surface_base(&self.terrain);
+        self.graphics.draw_surface_base(&self.terrain, self.player_altitude());
         self.graphics.draw_floor_animation(time);
 
         // TODO: fix redundant calculation
@@ -1107,6 +1195,14 @@ impl Game {
             self.invalidate_fov_cache();
         }
     }
+    /// Place a ramp tile at `square`'s top voxel `z` (altitude `z` to `z + 1`).
+    pub fn place_ramp(&mut self, square: WorldSquare, z: i32) {
+        self.terrain.place_ramp(square, z);
+        self.invalidate_fov_cache();
+    }
+    pub fn ramp_at(&self, square: WorldSquare) -> Option<i32> {
+        self.terrain.ramp_at(square)
+    }
     /// Fill a solid column of `top_height` voxels sitting on the slab.
     pub fn fill_column(&mut self, square: WorldSquare, top_height: u32) {
         self.terrain.fill_column(square, top_height);
@@ -1137,12 +1233,15 @@ impl Game {
     }
     /// Every square solid at the gameplay block altitude (`0`), i.e. the sight
     /// blockers and the flat "block" glyphs. The slab is at `-1`, so bare board
-    /// is excluded.
+    /// is excluded. Ramps are slopes, not walls, so they are excluded too.
     pub fn block_squares(&self) -> SquareSet {
-        self.terrain.solid_squares_at_altitude(FLOOR_TOP)
+        let mut blocks = self.terrain.solid_squares_at_altitude(FLOOR_TOP);
+        blocks.retain(|square| self.terrain.ramp_at(*square).is_none());
+        blocks
     }
     pub fn is_block_at(&self, square: WorldSquare) -> bool {
-        self.is_solid_at(square.x, square.y, FLOOR_TOP)
+        self.terrain.ramp_at(square).is_none()
+            && self.is_solid_at(square.x, square.y, FLOOR_TOP)
     }
     pub fn set_up_vs_arrows(&mut self) {
         (0..10).for_each(|i| {

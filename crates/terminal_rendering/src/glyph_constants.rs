@@ -55,6 +55,8 @@ pub mod named_chars {
     pub const LOWER_LEFT_HALF_BLOCK_TRIANGLE: char = '◣';
 
     pub const FULL_BLOCK: char = '█';
+    pub const UP_POINTING_TRIANGLE: char = '▲';
+    pub const DOWN_POINTING_TRIANGLE: char = '▼';
     pub const SPACE: char = ' ';
     pub const GOOMBA: char = '⍾';
 

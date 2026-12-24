@@ -60,8 +60,16 @@ pub fn game_glyph_vocabulary() -> Vec<char> {
         set.insert(Widget::new(val).character());
     }
 
-    // Starfield and debug-overlay markers.
-    set.extend(['*', '+', '.', '✛', '⌜']);
+    // Ramp tiles, starfield, and debug-overlay markers.
+    set.extend([
+        UP_POINTING_TRIANGLE,
+        DOWN_POINTING_TRIANGLE,
+        '*',
+        '+',
+        '.',
+        '✛',
+        '⌜',
+    ]);
 
     set.remove(&' ');
     set.into_iter().collect()

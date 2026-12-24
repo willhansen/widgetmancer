@@ -10,7 +10,16 @@
     { "op": "cuboid", "x": 25, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 4, "tint": [96, 104, 128] },
     { "op": "cuboid", "x": 18, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 5, "tint": [96, 104, 128] },
     { "op": "cuboid", "x": 11, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 6, "tint": [96, 104, 128] },
-    { "op": "cuboid", "x": 4, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 7, "tint": [96, 104, 128] }
+    { "op": "cuboid", "x": 4, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 7, "tint": [96, 104, 128] },
+    { "op": "ramp", "x": 45, "y": 7, "z": 1, "depth": 7, "tint": [96, 104, 128] },
+    { "op": "ramp", "x": 38, "y": 7, "z": 2, "depth": 7, "tint": [96, 104, 128] },
+    { "op": "ramp", "x": 31, "y": 7, "z": 3, "depth": 7, "tint": [96, 104, 128] },
+    { "op": "ramp", "x": 24, "y": 7, "z": 4, "depth": 7, "tint": [96, 104, 128] },
+    { "op": "ramp", "x": 17, "y": 7, "z": 5, "depth": 7, "tint": [96, 104, 128] },
+    { "op": "ramp", "x": 10, "y": 7, "z": 6, "depth": 7, "tint": [96, 104, 128] },
+    { "op": "double_sided_two_way_portal", "entrance": [7, 9], "entrance_dir": "left", "exit": [49, 9], "exit_dir": "left" },
+    { "op": "double_sided_two_way_portal", "entrance": [7, 10], "entrance_dir": "left", "exit": [49, 10], "exit_dir": "left" },
+    { "op": "double_sided_two_way_portal", "entrance": [7, 11], "entrance_dir": "left", "exit": [49, 11], "exit_dir": "left" }
   ],
   "player": [35, 10]
 }

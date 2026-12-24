@@ -72,6 +72,19 @@ pub enum MapOp {
     Cuboid { x: i32, y: i32, z: i32, width: i32, depth: i32, height: i32, tint: Option<[u8; 3]> },
     Column { x: i32, y: i32, height: u32, tint: Option<[u8; 3]> },
     Voxel { x: i32, y: i32, z: i32, tint: Option<[u8; 3]> },
+    /// A ramp tile spanning lower altitude `z` to upper altitude `z + 1`.
+    /// Like `voxel`, it places the solid voxel at `z`; `width`/`depth` default
+    /// to a single square so a run can be declared in one op.
+    Ramp {
+        x: i32,
+        y: i32,
+        z: i32,
+        #[serde(default = "default_one")]
+        width: i32,
+        #[serde(default = "default_one")]
+        depth: i32,
+        tint: Option<[u8; 3]>,
+    },
     /// The demo's cube side platforms (south staircase + east/west ledges),
     /// anchored at the cube's lower-left `(x, y)`.
     CubeSidePlatforms { x: i32, y: i32 },
@@ -98,6 +111,10 @@ pub enum MapOp {
         #[serde(default)]
         speed: Option<f32>,
     },
+}
+
+fn default_one() -> i32 {
+    1
 }
 
 /// A world-space orthogonal direction, named as it reads on screen. `up` is
@@ -198,6 +215,19 @@ impl Game {
                 self.place_voxel(WorldVoxel::new(x, y, z));
                 if let Some(tint) = tint_of(tint) {
                     self.set_voxel_material(point2(x, y), VoxelMaterial::Tint(tint));
+                }
+            }
+            MapOp::Ramp { x, y, z, width, depth, tint } => {
+                for yy in y..y + depth {
+                    for xx in x..x + width {
+                        self.place_ramp(point2(xx, yy), z);
+                        if let Some(tint) = tint_of(tint) {
+                            self.set_voxel_material(
+                                point2(xx, yy),
+                                VoxelMaterial::Tint(tint),
+                            );
+                        }
+                    }
                 }
             }
             MapOp::CubeSidePlatforms { x, y } => self.place_cube_side_platforms(point2(x, y)),
@@ -305,6 +335,32 @@ mod tests {
             )),
             "belt speed multiplier shortens its period"
         );
+    }
+
+    #[test]
+    fn ramp_op_places_ramp_tiles_and_defaults_to_one_square() {
+        let json = r#"{
+            "board": [10, 10],
+            "clear_floor": true,
+            "ops": [
+                { "op": "column", "x": 1, "y": 1, "height": 2 },
+                { "op": "ramp", "x": 1, "y": 1, "z": 1 },
+                { "op": "column", "x": 2, "y": 2, "height": 1 },
+                { "op": "ramp", "x": 2, "y": 2, "z": 0, "width": 2, "depth": 2 }
+            ],
+            "player": [1, 1]
+        }"#;
+        let map: MapFile = serde_json::from_str(json).expect("parse map");
+        let mut game = Game::new(20, 10, crate::LogicalTime::ZERO);
+        game.apply_map_file(&map);
+
+        assert_eq!(game.ramp_at(point2(1, 1)), Some(1));
+        assert_eq!(game.surface_at(point2(1, 1)), Some(2));
+        assert_eq!(game.ramp_at(point2(2, 2)), Some(0));
+        assert_eq!(game.ramp_at(point2(3, 3)), Some(0), "rect fills width/depth");
+        assert_eq!(game.ramp_at(point2(4, 2)), None, "outside rect");
+        assert_eq!(game.ramp_at(point2(2, 4)), None, "outside rect");
+        assert_eq!(game.player_square(), point2(1, 1));
     }
 
     #[test]

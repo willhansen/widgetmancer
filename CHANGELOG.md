@@ -9,6 +9,40 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Ramps and the giant-staircase portal loop
+
+### game: add ramp terrain tiles and the giant-staircase portal loop
+
+- Added **ramp tiles** as a voxel-grid terrain feature (`place_ramp` /
+  `ramp_at`): a solid top voxel spanning a slope between lower altitude `z`
+  and upper altitude `z + 1`. A player stepping onto a ramp from below rises a
+  level; from above it drops a level; moving between ramps on the same lower
+  level keeps the current altitude so a ramp band can be walked sideways
+  without vertical zig-zagging. Player lower-ramp state is stored as an
+  optional `ramp_altitude` override (serialized only when set).
+- Ramps render as a big `▲` when viewed from below and `▼` from above, via
+  the surface draw buffer so flat maps, raised terrain, portals, and partial
+  visibility share the same path. Ramps are slopes, not walls: excluded from
+  `block_squares`, `is_block_at`, and single-layer block glyphs.
+- Added the `ramp` map op (with optional `width`/`depth` for strips).
+- Portal movement now allows arriving at a higher destination level (the
+  portal connects levels), and raised terrain composited through a portal
+  uses the view frame root's surface altitude so a top-to-bottom staircase
+  window stays vertically aligned.
+- Updated `maps/giant-staircase.json`: a 3-wide, double-sided two-way portal
+  centered on the symmetry axis between the middle of the top and bottom steps
+  (`x=7` to `x=49`, `y=9..=11`, facing left), plus ramp strips on each upper
+  step's leading column (`x=45,38,31,24,17,10`) so the staircase can be climbed
+  and looped both ways.
+- Tests cover ramp movement/band behavior, up/down triangle rendering, the map
+  ramp/portal layout, climbing/descending the full staircase loop, the ramp map
+  op, and snapshot round-trip of ramps plus lower-ramp player altitude. New
+  tests fail against the parent revision (ramp APIs and map tiles absent).
+- Verified: `cargo test --workspace --features game/debug-tools` (all green)
+  and `./snapshot-tool diff snapshot/` (OK).
+
+---
+
 ## 2026-12-24 — Tighten AGENTS.md guidance
 
 ### docs: clarify and tighten AGENTS.md instructions

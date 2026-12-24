@@ -19,7 +19,8 @@
     use crate::utils_for_tests::*;
     use terminal_rendering::glyph::glyph_constants::{
         BLACK, BLOCK_FG, BLUE, FULL_BLOCK, GREY, LEFT_HALF_BLOCK, OUT_OF_SIGHT_COLOR, PLAYER_COLOR,
-        RED, RIGHT_HALF_BLOCK, THICK_ARROWS, UPPER_HALF_BLOCK, WHITE,
+        DOWN_POINTING_TRIANGLE, RED, RIGHT_HALF_BLOCK, THICK_ARROWS,
+        UPPER_HALF_BLOCK, UP_POINTING_TRIANGLE, WHITE,
     };
 
     use super::*;
@@ -3764,6 +3765,141 @@
         assert_eq!(game.surface_at(point2(35, 10)), Some(3));
         assert_eq!(game.player_faced_direction(), STEP_DOWN.into());
         game.draw_headless_now();
+    }
+
+    #[test]
+    fn giant_staircase_has_ramps_along_each_step_and_a_three_wide_portal() {
+        let game = set_up_giant_staircase_game();
+
+        // Each higher step's leading column is a ramp from the step below.
+        for (step, ramp_x) in [(2, 45), (3, 38), (4, 31), (5, 24), (6, 17), (7, 10)] {
+            for y in 7..14 {
+                assert_eq!(
+                    game.ramp_at(point2(ramp_x, y)),
+                    Some(step - 1),
+                    "step {step} ramp at ({ramp_x}, {y})"
+                );
+            }
+        }
+
+        // A three-square-wide, two-way portal spans the symmetry axis (y=9..=11)
+        // between the middle of the top and bottom steps (x=7 and x=49).
+        for y in 9..=11 {
+            let entrance =
+                SquareWithOrthogonalDir::from_square_and_step(point2(7, y), STEP_LEFT);
+            let portal = game
+                .portal_geometry
+                .get_portal_by_entrance(entrance)
+                .expect("top portal face");
+            assert_eq!(portal.exit().square(), point2(49, y));
+            assert_eq!(portal.exit().direction().step(), STEP_LEFT);
+
+            let reverse =
+                SquareWithOrthogonalDir::from_square_and_step(point2(49, y), STEP_RIGHT);
+            let portal = game
+                .portal_geometry
+                .get_portal_by_entrance(reverse)
+                .expect("bottom return face");
+            assert_eq!(portal.exit().square(), point2(7, y));
+            assert_eq!(portal.exit().direction().step(), STEP_RIGHT);
+        }
+        assert!(game.ramp_at(point2(7, 10)).is_none(), "portal square is not a ramp");
+    }
+
+    #[test]
+    fn ramp_raises_from_below_lowers_from_above_and_is_flat_along_a_band() {
+        let mut game = set_up_nxn_game(12);
+        game.terrain.clear_floor();
+        // Lower landing (altitude 1), a two-cell ramp band, and an upper landing
+        // (altitude 2).
+        game.fill_column(point2(4, 5), 1);
+        for square in [point2(5, 5), point2(5, 6), point2(5, 7)] {
+            game.fill_column(square, 2);
+            game.place_ramp(square, 1);
+        }
+        game.fill_column(point2(6, 5), 2);
+        game.place_player(point2(4, 5));
+        assert_eq!(game.player_altitude(), 1);
+
+        game.try_slide_player(STEP_RIGHT).expect("step up onto ramp");
+        assert_eq!(game.player_square(), point2(5, 5));
+        assert_eq!(game.player_altitude(), 2, "ramp raises a level from below");
+
+        game.try_slide_player(STEP_UP).expect("walk along ramp band");
+        assert_eq!(game.player_square(), point2(5, 6));
+        assert_eq!(game.player_altitude(), 2, "same-level ramp keeps the level");
+        game.try_slide_player(STEP_DOWN).expect("walk back along ramp band");
+        assert_eq!(game.player_altitude(), 2);
+
+        game.try_slide_player(STEP_RIGHT).expect("leave onto upper landing");
+        assert_eq!(game.player_altitude(), 2);
+        game.try_slide_player(STEP_LEFT).expect("step onto ramp from above");
+        assert_eq!(game.player_altitude(), 1, "ramp lowers a level from above");
+        game.try_slide_player(STEP_LEFT).expect("leave onto lower landing");
+        assert_eq!(game.player_altitude(), 1);
+    }
+
+    #[test]
+    fn ramp_renders_up_triangle_from_below_and_down_triangle_from_above() {
+        let mut game = set_up_nxn_game(12);
+        game.terrain.clear_floor();
+        game.fill_column(point2(4, 5), 1);
+        game.fill_column(point2(5, 5), 2);
+        game.place_ramp(point2(5, 5), 1);
+        game.fill_column(point2(6, 5), 2);
+
+        game.place_player(point2(4, 5));
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let ramp_cell = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 2);
+        let glyphs = screen.get_glyphs_at_screen_square(ramp_cell);
+        assert_eq!(
+            glyphs[0].character, UP_POINTING_TRIANGLE,
+            "from below a ramp points up"
+        );
+
+        game.place_player(point2(6, 5));
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let ramp_cell = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 2);
+        let glyphs = screen.get_glyphs_at_screen_square(ramp_cell);
+        assert_eq!(
+            glyphs[0].character, DOWN_POINTING_TRIANGLE,
+            "from above a ramp points down"
+        );
+    }
+
+    #[test]
+    fn giant_staircase_can_be_climbed_descended_and_looped_through_the_portal() {
+        let mut game = set_up_giant_staircase_game();
+        assert_eq!(game.player_square(), point2(35, 10));
+        assert_eq!(game.player_altitude(), 3);
+
+        for _ in 0..28 {
+            game.try_slide_player(STEP_LEFT).expect("climb to the top");
+        }
+        assert_eq!(game.player_square(), point2(7, 10));
+        assert_eq!(game.player_altitude(), 7);
+
+        game.try_slide_player(STEP_LEFT).expect("top-to-bottom portal");
+        assert_eq!(game.player_square(), point2(49, 10));
+        assert_eq!(game.player_altitude(), 1);
+
+        for _ in 0..42 {
+            game.try_slide_player(STEP_LEFT).expect("climb the loop");
+        }
+        assert_eq!(game.player_square(), point2(7, 10));
+        assert_eq!(game.player_altitude(), 7);
+
+        for _ in 0..42 {
+            game.try_slide_player(STEP_RIGHT).expect("descend the loop");
+        }
+        assert_eq!(game.player_square(), point2(49, 10));
+        assert_eq!(game.player_altitude(), 1);
+
+        game.try_slide_player(STEP_RIGHT).expect("bottom-to-top portal");
+        assert_eq!(game.player_square(), point2(7, 10));
+        assert_eq!(game.player_altitude(), 7);
     }
 
     #[test]

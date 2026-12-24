@@ -275,6 +275,20 @@ fn game_state_json(game: &Game, map_name: Option<&str>) -> String {
         ("screen", screen_state_json(game)),
     ];
 
+    let ramps: Vec<(WorldSquare, i32)> = game.terrain.ramps().collect();
+    if !ramps.is_empty() {
+        fields.push((
+            "ramps",
+            json_sorted_array(ramps.into_iter().map(|(square, z)| {
+                json_array([
+                    square.x.to_string(),
+                    square.y.to_string(),
+                    z.to_string(),
+                ])
+            })),
+        ));
+    }
+
     // The floor is a full board rect by default; only record it when a map has
     // real voids (or a partial floor), so ordinary snapshots stay compact.
     if let Some(floor_cells) = non_default_floor_cells(game) {
@@ -311,11 +325,17 @@ fn non_default_floor_cells(game: &Game) -> Option<Vec<[i32; 2]>> {
 fn player_json(game: &Game) -> String {
     match &game.player_optional {
         None => "null".to_string(),
-        Some(player) => json_object([
-            ("position", square_json(player.position)),
-            ("faced_direction", step_json(player.faced_direction.step())),
-            ("blink_range", player.blink_range.to_string()),
-        ]),
+        Some(player) => {
+            let mut fields = vec![
+                ("position", square_json(player.position)),
+                ("faced_direction", step_json(player.faced_direction.step())),
+                ("blink_range", player.blink_range.to_string()),
+            ];
+            if let Some(altitude) = player.ramp_altitude {
+                fields.push(("ramp_altitude", altitude.to_string()));
+            }
+            json_object(fields)
+        }
     }
 }
 
@@ -609,6 +629,10 @@ struct SnapshotData {
     voxels: Vec<[i32; 3]>,
     #[serde(default)]
     materials: Vec<[i32; 5]>,
+    /// Ramp squares with their lower altitude `z`, `[x, y, z]`. Absent when
+    /// the map has no ramps, so older snapshots stay byte-identical.
+    #[serde(default)]
+    ramps: Vec<[i32; 3]>,
     /// Explicit `z = -1` floor cells, present only when the floor is not the
     /// default full board rect (e.g. a map with real voids). Absent means the
     /// full `board_width x board_height` rect.
@@ -654,6 +678,8 @@ struct PlayerDto {
     position: [i32; 2],
     faced_direction: [i32; 2],
     blink_range: u32,
+    #[serde(default)]
+    ramp_altitude: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -850,6 +876,7 @@ impl Game {
                 position: square_from_array(player.position),
                 faced_direction: KingWorldStep::new(step_from_array(player.faced_direction)),
                 blink_range: player.blink_range,
+                ramp_altitude: player.ramp_altitude,
             });
         }
 
@@ -860,6 +887,9 @@ impl Game {
         }
         for &voxel in &data.voxels {
             game.place_voxel(WorldVoxel::new(voxel[0], voxel[1], voxel[2]));
+        }
+        for &[x, y, z] in &data.ramps {
+            game.place_ramp(square_from_array([x, y]), z);
         }
         for material in &data.materials {
             let square = square_from_array([material[0], material[1]]);
@@ -1223,6 +1253,34 @@ mod tests {
         assert_eq!(game_state_json(&loaded, Some("test")), json);
         assert_eq!(loaded.surface_at(point2(5, 5)), Some(3));
         assert_eq!(loaded.surface_at(point2(0, 1)), None, "void stayed void");
+    }
+
+    #[test]
+    fn snapshot_round_trips_ramps_and_the_lower_ramp_level() {
+        let mut game = Game::new(20, 10, LogicalTime::ZERO);
+        game.terrain.clear_floor();
+        game.fill_column(point2(5, 5), 2);
+        game.place_ramp(point2(5, 5), 1);
+        game.fill_column(point2(4, 5), 1);
+        game.fill_column(point2(6, 5), 2);
+        game.place_player(point2(6, 5));
+        game.try_slide_player(STEP_LEFT).expect("step down onto ramp");
+        assert_eq!(game.player_square(), point2(5, 5));
+        assert_eq!(game.player_altitude(), 1, "standing in the lower ramp level");
+        game.world_time = game.world_start_time;
+
+        let json = game_state_json(&game, Some("test"));
+        assert!(json.contains("\"ramps\""), "ramp tiles must be recorded");
+        assert!(
+            json.contains("\"ramp_altitude\": 1"),
+            "the player's lower ramp level must be recorded"
+        );
+        let data: SnapshotData = serde_json::from_str(&json).expect("parse snapshot");
+        let loaded = Game::from_snapshot(data, game.graphics().start_time());
+
+        assert_eq!(game_state_json(&loaded, Some("test")), json);
+        assert_eq!(loaded.ramp_at(point2(5, 5)), Some(1));
+        assert_eq!(loaded.player_altitude(), 1);
     }
 
     #[test]
