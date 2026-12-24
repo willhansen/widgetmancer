@@ -3728,6 +3728,93 @@
     }
 
     #[test]
+    fn hud_legend_renders_in_the_layout_panel_and_player_stays_centred() {
+        let mut game = Game::new(120, 41, LogicalTime::ZERO);
+        game.place_player(point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+
+        let layout = compute_hud_layout(120, 41, game.player_sight_radius);
+        assert_eq!(layout.placement, Some(LegendPlacement::Right));
+        assert_eq!(game.graphics().screen.viewport(), layout.viewport);
+        let legend = layout.legend.expect("legend panel");
+        assert_eq!(legend.x, layout.viewport.right());
+        assert_eq!(legend.right(), 120);
+
+        let screen = &game.graphics().screen;
+        let title: String = (legend.x..legend.right())
+            .map(|x| screen.screen_buffer[x as usize][legend.y as usize].character)
+            .collect();
+        assert!(title.contains("Controls"), "legend title missing: {title:?}");
+        let controls_row: String = (legend.x..legend.right())
+            .map(|x| screen.screen_buffer[x as usize][(legend.y + 1) as usize].character)
+            .collect();
+        assert!(controls_row.contains("Move"), "controls missing: {controls_row:?}");
+
+        let center = screen.screen_center_as_screen_buffer_square();
+        let viewport_center_x = layout.viewport.x / 2 + (layout.viewport.width / 2 - 1) / 2;
+        let viewport_center_y = layout.viewport.y + (layout.viewport.height - 1) / 2;
+        assert_eq!(center, point2(viewport_center_x, viewport_center_y));
+        let glyphs = screen.get_glyphs_at_screen_square(center);
+        assert!(THICK_ARROWS.contains(glyphs[0].character), "player not at viewport centre");
+    }
+
+    #[test]
+    fn hud_viewport_shrinks_for_small_terminal_without_changing_sight_radius() {
+        let mut game = Game::new(80, 30, LogicalTime::ZERO);
+        game.place_player(point2(15, 10));
+        game.set_player_sight_radius(24);
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+
+        let layout = compute_hud_layout(80, 30, 24);
+        assert!(layout.viewport.height < 2 * (24 + 1) + 1);
+        assert_eq!(game.graphics().screen.viewport(), layout.viewport);
+        assert_eq!(game.player_sight_radius, 24, "layout must not reduce sight radius");
+
+        let fov = game.player_field_of_view();
+        let half = game.graphics().screen.viewport_half_extent_squares();
+        assert!(
+            fov.at_least_partially_visible_relative_squares_including_subviews()
+                .iter()
+                .any(|rel| rel.x.abs() > half || rel.y.abs() > half),
+            "sight radius should still extend beyond the clipped viewport"
+        );
+        assert!(layout.legend.is_some(), "legend should still be drawn");
+    }
+
+    #[test]
+    fn hud_places_legend_below_on_a_tall_terminal() {
+        let mut game = Game::new(100, 50, LogicalTime::ZERO);
+        game.place_player(point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+
+        let layout = compute_hud_layout(100, 50, game.player_sight_radius);
+        assert_eq!(layout.placement, Some(LegendPlacement::Below));
+        assert_eq!(game.graphics().screen.viewport(), layout.viewport);
+        let legend = layout.legend.unwrap();
+        assert_eq!(legend.y, layout.viewport.bottom());
+        let screen = &game.graphics().screen;
+        let title: String = (legend.x..legend.right())
+            .map(|x| screen.screen_buffer[x as usize][legend.y as usize].character)
+            .collect();
+        assert!(title.contains("Controls"));
+    }
+
+    #[test]
+    fn hud_ignores_mouse_clicks_outside_the_viewport() {
+        let mut game = Game::new(120, 41, LogicalTime::ZERO);
+        game.place_player(point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        let before = game.player_square();
+        assert!(game.world_square_at_terminal_cell(119, 20).is_none());
+        assert_eq!(game.player_square(), before);
+        assert!(game.world_square_at_terminal_cell(10, 20).is_some());
+    }
+
+    #[test]
     fn giant_staircase_map_matches_requested_layout() {
         let mut game = set_up_giant_staircase_game();
 

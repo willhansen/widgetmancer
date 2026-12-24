@@ -187,6 +187,10 @@ pub struct Game {
     /// The player's sight radius in squares. Defaults to
     /// [`PLAYER_SIGHT_RADIUS`]; overridable for profiling experiments.
     player_sight_radius: u32,
+    /// Whether draws include the controls legend and shrink the world viewport
+    /// to make room for it. Off for headless/legacy snapshots; the live game
+    /// enables it.
+    hud_enabled: bool,
     fov_cache_enabled: bool,
     // The cache key is only the player square, valid because the FOV is a pure
     // function of the player square plus the static map. Grid/portals are
@@ -229,6 +233,7 @@ impl Game {
             world_start_time: start_time,
             world_time: start_time,
             player_sight_radius: PLAYER_SIGHT_RADIUS,
+            hud_enabled: false,
             fov_cache_enabled: true,
             fov_cache: None,
         };
@@ -861,6 +866,25 @@ impl Game {
 
     fn update_screen_from_draw_buffer(&mut self, mut writer: &mut Option<Box<dyn Write>>) {
         self.graphics.screen.fill_screen_buffer(BLACK);
+        let layout = if self.hud_enabled {
+            compute_hud_layout(
+                self.graphics.screen.terminal_width,
+                self.graphics.screen.terminal_height,
+                self.player_sight_radius,
+            )
+        } else {
+            HudLayout {
+                viewport: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: self.graphics.screen.terminal_width as i32,
+                    height: self.graphics.screen.terminal_height as i32,
+                },
+                legend: None,
+                placement: None,
+            }
+        };
+        self.graphics.screen.set_viewport(layout.viewport);
         let (player_fov, drawn) = if self.player_is_alive() {
             self.graphics
                 .screen
@@ -906,8 +930,20 @@ impl Game {
             .draw_starfield(&occupied, player_fov.as_ref(), &drawn);
         self.graphics.clear_ui();
         if self.player_is_alive() {
+            // Keep the border inside a viewport that had to shrink; the sight
+            // radius itself is never changed by the layout.
+            let border_radius = if self.hud_enabled {
+                let half =
+                    self.graphics.screen.viewport_half_extent_squares().max(1) - 1;
+                self.player_sight_radius.min(half as u32)
+            } else {
+                self.player_sight_radius
+            };
             self.graphics
-                .draw_fov_border(self.player_square(), self.player_sight_radius);
+                .draw_fov_border(self.player_square(), border_radius);
+        }
+        if let Some(legend_rect) = layout.legend {
+            draw_controls_legend(self.graphics.ui_layer(), legend_rect);
         }
         self.graphics.composite_ui();
         self.graphics.draw_debug_overlays();
@@ -1846,6 +1882,28 @@ impl Game {
     pub fn set_player_sight_radius(&mut self, radius: u32) {
         self.player_sight_radius = radius;
         self.fov_cache = None;
+    }
+
+    pub fn set_hud_enabled(&mut self, enabled: bool) {
+        self.hud_enabled = enabled;
+    }
+
+    pub fn hud_enabled(&self) -> bool {
+        self.hud_enabled
+    }
+
+    /// Map a 1-based terminal character cell to the world square it shows.
+    /// `None` when the cell is outside the world viewport (e.g. the legend).
+    pub fn world_square_at_terminal_cell(&self, term_x: u16, term_y: u16) -> Option<WorldSquare> {
+        let pos = point2(term_x as i32 - 1, term_y as i32 - 1);
+        if !self.graphics.screen.is_inside_viewport(pos) {
+            return None;
+        }
+        Some(
+            self.graphics
+                .screen
+                .screen_buffer_character_square_to_world_square(pos),
+        )
     }
 
     /// The player FOV for the draw pass, optionally served from the cache. The

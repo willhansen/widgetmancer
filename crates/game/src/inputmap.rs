@@ -77,17 +77,21 @@ impl InputMap {
             },
             Event::Mouse(me) => match me {
                 MouseEvent::Press(MouseButton::Left, term_x, term_y) => {
-                    let square = self.screen_to_world(&(term_x, term_y));
-                    game.try_set_player_position(square).unwrap_or_default();
+                    if let Some(square) = game.world_square_at_terminal_cell(term_x, term_y) {
+                        game.try_set_player_position(square).unwrap_or_default();
+                    }
                 }
                 MouseEvent::Press(MouseButton::Right, term_x, term_y) => {
-                    self.prev_mouse_square = self.screen_to_world(&(term_x, term_y));
+                    if let Some(square) = game.world_square_at_terminal_cell(term_x, term_y) {
+                        self.prev_mouse_square = square;
+                    }
                 }
                 MouseEvent::Hold(term_x, term_y) => {
-                    let square = self.screen_to_world(&(term_x, term_y));
-                    //game.place_line_of_blocks(self.prev_mouse_pos, (x, y), game.selected_block);
-                    game.try_set_player_position(square).unwrap_or_default();
-                    self.prev_mouse_square = square;
+                    if let Some(square) = game.world_square_at_terminal_cell(term_x, term_y) {
+                        //game.place_line_of_blocks(self.prev_mouse_pos, (x, y), game.selected_block);
+                        game.try_set_player_position(square).unwrap_or_default();
+                        self.prev_mouse_square = square;
+                    }
                 }
                 _ => {}
             },

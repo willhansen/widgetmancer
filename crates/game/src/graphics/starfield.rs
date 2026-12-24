@@ -123,10 +123,8 @@ impl Starfield {
     ) {
         let time_secs = time.as_secs_f32();
         let center = screen.screen_center_as_screen_buffer_character_square();
-        let char_half = vec2(
-            screen.terminal_width() as f32 / 2.0,
-            screen.terminal_height() as f32 / 2.0,
-        );
+        let viewport = screen.viewport();
+        let char_half = vec2(viewport.width as f32 / 2.0, viewport.height as f32 / 2.0);
 
         // Paint once per view frame: the primary view plus every frame reached
         // through a portal. Each frame's stars are anchored at that frame's own
@@ -177,11 +175,8 @@ impl Starfield {
 
                         let pos_x = center.x + char_off.x.round() as i32;
                         let pos_y = center.y + char_off.y.round() as i32;
-                        if pos_x < 0
-                            || pos_y < 0
-                            || pos_x >= screen.terminal_width()
-                            || pos_y >= screen.terminal_height()
-                        {
+                        let char_pos = ScreenBufferCharacterSquare::new(pos_x, pos_y);
+                        if !screen.is_inside_viewport(char_pos) {
                             continue;
                         }
 

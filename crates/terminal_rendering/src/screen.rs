@@ -27,6 +27,33 @@ pub type ScreenBufferStep = Vector2D<i32, SquareGridInScreenBufferFrame>;
 
 pub type ScreenBufferGlyphMap = HashMap<ScreenBufferCharacterSquare, Glyph>;
 
+/// A rectangle in terminal character cells (origin top-left, 0-indexed).
+/// Used for the world viewport and HUD panels; never tied to camera rotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl ScreenRect {
+    pub fn contains(&self, pos: ScreenBufferCharacterSquare) -> bool {
+        pos.x >= self.x
+            && pos.x < self.x + self.width
+            && pos.y >= self.y
+            && pos.y < self.y + self.height
+    }
+
+    pub fn right(&self) -> i32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.height
+    }
+}
+
 // Flipped y axis from the world step constants
 pub const SCREEN_STEP_ZERO: ScreenBufferStep = vec2(0, 0);
 pub const SCREEN_STEP_UP: ScreenBufferStep = vec2(0, -1);
@@ -58,6 +85,10 @@ pub struct Screen {
     // (x,y), left to right, top to bottom
     pub terminal_width: u16,
     pub terminal_height: u16,
+    /// The part of the terminal buffer that renders the world. Defaults to
+    /// the whole terminal; HUD layouts shrink it to make room for panels while
+    /// keeping its camera centred in the viewport.
+    viewport: ScreenRect,
 }
 
 impl Screen {
@@ -77,6 +108,12 @@ impl Screen {
             force_redraw: false,
             terminal_width,
             terminal_height,
+            viewport: ScreenRect {
+                x: 0,
+                y: 0,
+                width: terminal_width as i32,
+                height: terminal_height as i32,
+            },
         }
     }
     pub fn new_by_square_dimensions(width: u16, height: u16) -> Self {
@@ -125,18 +162,55 @@ impl Screen {
     fn world_step_from_origin_to_center(&self) -> WorldStep {
         self.world_step_from_origin_to_max() / 2
     }
-    fn screen_buffer_character_step_from_origin_to_max(&self) -> ScreenBufferCharacterStep {
-        vec2(self.terminal_width() - 1, self.terminal_height() - 1)
-    }
     fn screen_step_from_origin_to_max(&self) -> ScreenBufferStep {
-        vec2(self.terminal_width() / 2 - 1, self.terminal_height() - 1)
+        vec2(
+            self.viewport.width / 2 - 1,
+            self.viewport.height.saturating_sub(1),
+        )
     }
 
-    fn screen_buffer_character_step_from_origin_to_center(&self) -> ScreenBufferCharacterStep {
-        self.screen_buffer_character_step_from_origin_to_max() / 2
-    }
     fn screen_buffer_step_from_origin_to_center(&self) -> ScreenBufferStep {
-        self.screen_step_from_origin_to_max() / 2
+        vec2(
+            self.viewport.x / 2 + (self.viewport.width / 2 - 1) / 2,
+            self.viewport.y + (self.viewport.height.saturating_sub(1)) / 2,
+        )
+    }
+
+    pub fn viewport(&self) -> ScreenRect {
+        self.viewport
+    }
+
+    /// Set the world viewport (terminal character cells). Clamped to the
+    /// terminal; callers keep `x` and `width` even so squares stay aligned.
+    pub fn set_viewport(&mut self, viewport: ScreenRect) {
+        let x = viewport.x.clamp(0, self.terminal_width() - 1);
+        let y = viewport.y.clamp(0, self.terminal_height() - 1);
+        let width = viewport.width.clamp(1, self.terminal_width() - x);
+        let height = viewport.height.clamp(1, self.terminal_height() - y);
+        self.viewport = ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
+    }
+
+    pub fn reset_viewport(&mut self) {
+        self.viewport = ScreenRect {
+            x: 0,
+            y: 0,
+            width: self.terminal_width(),
+            height: self.terminal_height(),
+        };
+    }
+
+    pub fn is_inside_viewport(&self, pos: ScreenBufferCharacterSquare) -> bool {
+        self.viewport.contains(pos)
+    }
+
+    /// Largest square-ring half-extent that still fits in the viewport.
+    pub fn viewport_half_extent_squares(&self) -> i32 {
+        (self.viewport.height.min(self.viewport.width / 2).saturating_sub(1)) / 2
     }
 
     pub fn screen_center_as_world_square(&self) -> WorldSquare {
@@ -147,8 +221,10 @@ impl Screen {
     }
 
     pub fn screen_center_as_screen_buffer_character_square(&self) -> ScreenBufferCharacterSquare {
-        self.screen_buffer_character_step_from_origin_to_center()
-            .to_point()
+        point2(
+            self.viewport.x + (self.viewport.width - 1) / 2,
+            self.viewport.y + (self.viewport.height - 1) / 2,
+        )
     }
 
     pub fn screen_center_as_screen_buffer_square(&self) -> ScreenBufferSquare {
@@ -212,10 +288,7 @@ impl Screen {
         &self,
         buffer_char_pos: Point2D<i32, CharacterGridInScreenBufferFrame>,
     ) -> bool {
-        return buffer_char_pos.x >= 0
-            && buffer_char_pos.x < self.terminal_width as i32
-            && buffer_char_pos.y >= 0
-            && buffer_char_pos.y < self.terminal_height as i32;
+        self.viewport.contains(buffer_char_pos)
     }
 
     pub fn rotate(&mut self, rotation: QuarterTurnsAnticlockwise) {
@@ -378,8 +451,8 @@ impl Screen {
 
     pub fn all_screen_squares(&self) -> Vec<ScreenBufferSquare> {
         let mut the_squares = vec![];
-        for buffer_x in 0..self.terminal_width() {
-            for buffer_y in 0..self.terminal_height() {
+        for buffer_x in self.viewport.x..self.viewport.right() {
+            for buffer_y in self.viewport.y..self.viewport.bottom() {
                 let screen_buffer_character_square: ScreenBufferCharacterSquare =
                     point2(buffer_x, buffer_y);
                 if !self.screen_buffer_character_square_is_left_glyph_of_screen_square(

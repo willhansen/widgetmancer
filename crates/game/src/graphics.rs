@@ -41,6 +41,9 @@ use starfield::Starfield;
 pub mod fov_border;
 use fov_border::FovBorder;
 
+pub mod hud;
+pub use hud::{compute_hud_layout, draw_controls_legend, HudLayout, LegendPlacement};
+
 pub mod game_colors {
     use super::*;
 

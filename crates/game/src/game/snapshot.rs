@@ -275,6 +275,10 @@ fn game_state_json(game: &Game, map_name: Option<&str>) -> String {
         ("screen", screen_state_json(game)),
     ];
 
+    if game.hud_enabled() {
+        fields.push(("hud_enabled", "true".to_string()));
+    }
+
     let ramps: Vec<(WorldSquare, i32)> = game.terrain.ramps().collect();
     if !ramps.is_empty() {
         fields.push((
@@ -619,6 +623,9 @@ struct SnapshotData {
     /// back to `PLAYER_SIGHT_RADIUS`. Maps can override it (e.g. `cubes`).
     #[serde(default)]
     sight_radius: Option<u32>,
+    /// Whether the capture was drawn with the controls legend/HUD layout.
+    #[serde(default)]
+    hud_enabled: bool,
     #[serde(default)]
     pieces: Vec<PieceDto>,
     /// Legacy single-height block squares, from snapshots before terrain
@@ -870,6 +877,7 @@ impl Game {
         if let Some(radius) = data.sight_radius {
             game.set_player_sight_radius(radius);
         }
+        game.set_hud_enabled(data.hud_enabled);
 
         if let Some(player) = data.player {
             game.player_optional = Some(Player {
@@ -1185,6 +1193,19 @@ mod tests {
             game.graphics().current_time(),
             "the draw clock must survive the round-trip"
         );
+    }
+
+    #[test]
+    fn snapshot_round_trips_hud_enabled() {
+        let mut game = set_up_game_with_player();
+        game.set_hud_enabled(true);
+        game.world_time = game.world_start_time;
+        let json = game_state_json(&game, Some("test"));
+        assert!(json.contains("\"hud_enabled\": true"));
+        let data: SnapshotData = serde_json::from_str(&json).expect("parse snapshot");
+        let loaded = Game::from_snapshot(data, game.graphics().start_time());
+        assert!(loaded.hud_enabled());
+        assert_eq!(game_state_json(&loaded, Some("test")), json);
     }
 
     #[test]

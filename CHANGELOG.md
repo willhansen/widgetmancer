@@ -9,6 +9,33 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Controls legend and terminal-fitting viewport
+
+### ui: add controls legend and shrink the view window to fit the terminal
+
+- Added a `Game` HUD flag (enabled by the live driver; preserved in snapshots
+  only when enabled) with a new `graphics::hud` layout module.
+- The world viewport is now an explicit `Screen` rectangle separate from the
+  terminal buffer. The layout starts from the FOV window size
+  (`2 * (sight_radius + 1) + 1` world squares) and clamps it into the terminal,
+  preferring the right/below placement that leaves more of the view visible;
+  clamping only crops the viewport and leaves `player_sight_radius` untouched.
+- Added a controls legend panel (move, blink, rotate, attacks, report, quit,
+  mouse) placed to the right or below the viewport, with opaque background and
+  clipping when the terminal is tight. The FOV border is clamped to the viewport
+  edge when the viewport shrinks.
+- Screen projection/centering, world clipping, starfield bounds, and mouse
+  mapping now respect the viewport; clicks on the legend are ignored.
+- Tests cover layout choice/shrink fallback, legend drawing, viewport-centered
+  player rendering, unchanged sight radius under clipping, below-placement
+  rendering, mouse rejection outside the viewport, and snapshot round-trip of
+  the HUD flag. New tests fail against the parent revision (HUD/viewport APIs
+  absent).
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Ramps and the giant-staircase portal loop
 
 ### game: add ramp terrain tiles and the giant-staircase portal loop

@@ -263,6 +263,7 @@ pub fn do_everything(
     if let Some(radius) = fov_toggles.radius {
         game.set_player_sight_radius(radius);
     }
+    game.set_hud_enabled(true);
     let mut input_map = InputMap::new(width, height);
     //let mut game = init_platformer_test_world(width, height);
 
