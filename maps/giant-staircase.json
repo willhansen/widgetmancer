@@ -1,0 +1,16 @@
+{
+  "board": [57, 21],
+  "clear_floor": true,
+  "sight_radius": 24,
+  "facing": "down",
+  "ops": [
+    { "op": "cuboid", "x": 46, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 1, "tint": [96, 104, 128] },
+    { "op": "cuboid", "x": 39, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 2, "tint": [96, 104, 128] },
+    { "op": "cuboid", "x": 32, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 3, "tint": [96, 104, 128] },
+    { "op": "cuboid", "x": 25, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 4, "tint": [96, 104, 128] },
+    { "op": "cuboid", "x": 18, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 5, "tint": [96, 104, 128] },
+    { "op": "cuboid", "x": 11, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 6, "tint": [96, 104, 128] },
+    { "op": "cuboid", "x": 4, "y": 7, "z": 0, "width": 7, "depth": 7, "height": 7, "tint": [96, 104, 128] }
+  ],
+  "player": [35, 10]
+}

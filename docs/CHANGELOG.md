@@ -9,6 +9,20 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Add the `giant-staircase` map
+
+### game: add `giant-staircase` map and map-file player facing
+
+- New `maps/giant-staircase.json` recipe: seven solid 7×7 steps ascending to
+  the left, each one voxel higher than the last (bottom step one voxel thick),
+  real void around, player on the center of the third step, facing screen-down.
+- Map files accept an optional `facing` direction applied with `player`.
+- Added `maps/giant-staircase.sh`, registered the map in usage/diagram strings,
+  and added layout plus frame-reproducibility coverage. The regression test was
+  shown to fail against the parent revision (player facing defaulted to left).
+
+---
+
 ## 2026-10-20 — Issue triage: archive 0025, consolidate 0020/0022/0024, roadmap cleanup
 
 ### docs(issues): archive 0025 (portal tint outside the portal)

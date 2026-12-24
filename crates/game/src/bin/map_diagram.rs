@@ -1,7 +1,7 @@
 //! Print a colorless ASCII diagram of a map's placement. See
 //! `game::game::map_diagram`.
 //!
-//! Usage: cargo run -p game --bin map_diagram -- [cubes|space-cubes|racetrack|hallways|numbered-boxes|portals-and-death-cubes-demo]
+//! Usage: cargo run -p game --bin map_diagram -- [cubes|space-cubes|giant-staircase|racetrack|hallways|numbered-boxes|portals-and-death-cubes-demo]
 
 use std::env;
 use game::LogicalTime;

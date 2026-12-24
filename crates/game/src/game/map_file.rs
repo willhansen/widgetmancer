@@ -59,6 +59,8 @@ pub struct MapFile {
     pub sight_radius: Option<u32>,
     /// Player start square; applied after `ops` so it sees the built terrain.
     pub player: Option<[i32; 2]>,
+    /// Optional player facing; defaults to the usual left-facing start.
+    pub facing: Option<MapDir>,
 }
 
 /// One setup operation. `{"op": "cuboid", ...}`.
@@ -143,7 +145,12 @@ impl Game {
             self.apply_map_op(op);
         }
         if let Some([x, y]) = map.player {
-            self.place_player(point2(x, y));
+            match map.facing {
+                Some(facing) => {
+                    self.place_player_with_direction(point2(x, y), facing.to_step())
+                }
+                None => self.place_player(point2(x, y)),
+            }
         }
     }
 

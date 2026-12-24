@@ -3173,6 +3173,12 @@
         game
     }
 
+    fn set_up_giant_staircase_game() -> Game {
+        let mut game = Game::new(96, 26, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game
+    }
+
     // Lane centers relative to the player at (24,13): one-way at y=19,
     // two-way single-sided at y=13, two-way double-sided at y=7. Every cube
     // spawns on its lane's left portal square (x=26).
@@ -3257,11 +3263,12 @@
         // to break ties only by portal depth. Equal-depth visibilities then
         // picked glyphs in HashMap order, so frames flashed. The draw order
         // must be a total order.
-        for map in ["racetrack", "hallways", "space-cubes"] {
+        for map in ["racetrack", "hallways", "space-cubes", "giant-staircase"] {
             let mut game = match map {
                 "racetrack" => set_up_racetrack_game(),
                 "hallways" => set_up_hallways_game(),
-                _ => set_up_space_cubes_game(),
+                "space-cubes" => set_up_space_cubes_game(),
+                _ => set_up_giant_staircase_game(),
             };
             for tick in 0..4 {
                 game.tick_realtime_effects(Duration::from_secs_f32(0.021));
@@ -3716,6 +3723,46 @@
         assert_eq!(game.surface_at(point2(14, 6)), Some(7));
         // Player starts on the first cube top.
         assert_eq!(game.player_square(), point2(9, 9));
+        game.draw_headless_now();
+    }
+
+    #[test]
+    fn giant_staircase_map_matches_requested_layout() {
+        let mut game = set_up_giant_staircase_game();
+
+        assert_eq!(game.grid_extent(), GridExtent::new(57, 21));
+        for step in 1..=7 {
+            let x_start = 4 + (7 - step) * 7;
+            for y in 7..14 {
+                for x in x_start..x_start + 7 {
+                    assert_eq!(
+                        game.surface_at(point2(x, y)),
+                        Some(step),
+                        "step {step} at ({x}, {y})"
+                    );
+                }
+            }
+            let (center_x, center_y) = (x_start + 3, 10);
+            for z in 0..step {
+                assert!(
+                    game.is_solid_at(center_x, center_y, z),
+                    "step {step} must be solid down to z=0"
+                );
+            }
+            assert!(!game.is_solid_at(center_x, center_y, step));
+        }
+
+        // Bottom step is one voxel thick; surrounding space is real void.
+        assert!(game.is_solid_at(49, 10, 0));
+        assert!(!game.is_solid_at(49, 10, 1));
+        assert_eq!(game.surface_at(point2(3, 10)), None);
+        assert_eq!(game.surface_at(point2(53, 10)), None);
+        assert_eq!(game.surface_at(point2(35, 14)), None);
+
+        // Player starts at the center of the third step, facing screen-down.
+        assert_eq!(game.player_square(), point2(35, 10));
+        assert_eq!(game.surface_at(point2(35, 10)), Some(3));
+        assert_eq!(game.player_faced_direction(), STEP_DOWN.into());
         game.draw_headless_now();
     }
 

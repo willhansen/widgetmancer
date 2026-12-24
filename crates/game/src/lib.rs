@@ -210,7 +210,7 @@ pub fn set_up_map_by_name(game: &mut Game, map_name: Option<&str>) {
         "hallways" => game.set_up_portal_pair_hallways_map(),
         "numbered-boxes" => game.set_up_numbered_boxes_map(),
         unknown => {
-            panic!("Unknown map '{unknown}'. Known maps: cubes, space-cubes, racetrack, hallways, numbered-boxes, portals-and-death-cubes-demo.")
+            panic!("Unknown map '{unknown}'. Known maps: cubes, space-cubes, giant-staircase, racetrack, hallways, numbered-boxes, portals-and-death-cubes-demo.")
         }
     }
 }
