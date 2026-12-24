@@ -423,23 +423,26 @@ pub fn do_everything(
         // description and flags in.
         #[cfg(feature = "report")]
         if file_requested {
-            if let Some(session) = report.take() {
-                match report::finish_issue(&game, &input_history, map_name.as_deref(), &session) {
-                    Ok(dir) => {
-                        report_draft = None;
-                        let name = dir
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("?");
-                        game.set_status_message(format!("Filed issue {name}"));
-                    }
-                    Err(error) => {
-                        eprintln!("{error}");
-                        report_draft = Some(session.into_draft());
-                        game.set_status_message(format!("Report failed: {error}"));
+            let result = report
+                .as_ref()
+                .map(|session| report::finish_issue(&game, &input_history, map_name.as_deref(), session));
+            match result {
+                Some(Ok(dir)) => {
+                    report = None;
+                    report_draft = None;
+                    let name = dir
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("?");
+                    game.set_status_message(format!("Filed issue {name}"));
+                    game.borrow_graphics_mut().screen.force_redraw();
+                }
+                Some(Err(error)) => {
+                    if let Some(session) = report.as_mut() {
+                        session.set_status_message(format!("Submit failed: {error}"));
                     }
                 }
-                game.borrow_graphics_mut().screen.force_redraw();
+                None => {}
             }
         }
 

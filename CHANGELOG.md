@@ -9,6 +9,61 @@ Newest first.
 
 ---
 
+## 2026-12-24 — Report UI: always-active editor, mouse regions, clickable buttons
+
+### ui: make the report editor always active with mouse region editing and buttons
+
+- Removed report focus modes/Tab switching: the description editor is always
+  active, accepts all printable keys, and clicking inside it places the text
+  cursor using wrapped visual layout. Chosen remove-selected hotkey: `Ctrl-D`
+  (plus `Ctrl-F` for clear flags).
+- Regions are mouse-edited: click empty to create 1x1, drag empty to create a
+  rectangle, click a region to select/highlight it, drag interior to move,
+  drag edges to resize (1x1 right-half grip resizes), right-click deletes the
+  clicked region, and `Ctrl-D` deletes the selected region. Deleting the
+  highlighted region clears selection without auto-highlighting another.
+- Added clickable `HudWidget` action rows rendered with button background and
+  hit-testing; report legend now exposes buttons for Submit, Delete selected,
+  Clear flags, Clear draft, and Cancel, plus clickable Yes/No prompt buttons.
+  Legend rows show the global chords too (`Ctrl-S`, `Ctrl-D`, `Ctrl-F`,
+  `Ctrl-X`, cancel).
+- Report legend title now shows `Report: N flags`; restored drafts keep the
+  `Saved draft restored` row, and submit failures still stay in-overlay.
+- Updated tests for mouse region create/select/move/resize, right-click delete
+  and selection invariants, Ctrl-D selected delete, clickable legend buttons
+  and confirm prompts, always-active typing, editor click caret placement, and
+  updated legend text.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
+## 2026-12-24 — Report UI polish and safer controls
+
+### ui: polish report focus, navigation, prompts, and error handling
+
+- Removed hidden marking-mode Enter submit; `Ctrl-S` is the single documented
+  submit action in both modes.
+- Editor focus is now visible (highlighted border + cursor only when focused);
+  clicking the viewport returns focus to marking, while clicking the editor
+  focuses it.
+- Editor Up/Down/Home/End navigate soft-wrapped visual rows; legend now lists
+  Backspace/Delete and cursor keys; `issue_review` uses the same wrapped
+  navigation.
+- Flag clearing (`c`) now requires confirmation like Clear Draft; confirm
+  prompts are modal (`y` confirms, `n`/`Esc` cancels only the prompt,
+  `Ctrl-C`/`Ctrl-P` close the overlay), with clearer legend wording and region
+  counts.
+- Restored drafts show a `Saved draft restored` legend line; submit failures
+  keep the report overlay open with an inline status toast instead of closing.
+- Added tests for flag-clear and draft prompts, viewport mouse focus switching,
+  wrapped vertical navigation, editor focus cursor visibility, restored-draft
+  indicator, and error status toast.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Report editor wrapping, drafts, and submit feedback
 
 ### ui: wrap report editor text, preserve report drafts, and show submit feedback

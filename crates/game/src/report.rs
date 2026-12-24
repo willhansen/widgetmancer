@@ -31,7 +31,10 @@ use terminal_rendering::*;
 
 use crate::game::snapshot::{create_issue_dir, write_snapshot_to, InputRecord};
 use crate::game::Game;
-use crate::graphics::hud::{compute_report_layout, report_legend_widget, ReportLayout};
+use crate::graphics::hud::{
+    compute_report_layout, draw_status_toast, report_legend_widget, HudWidget, ReportLayout,
+    ReportPrompt,
+};
 use crate::review_ui::{self, EditorColors, Rect, TextBuffer};
 use crate::LogicalTime;
 pub use crate::review_ui::Region;
@@ -42,12 +45,14 @@ const FLAG_TINT_STRENGTH: f32 = 0.45;
 /// Cyan tint for the live drag preview.
 const DRAG_TINT: RGB8 = RGB8::new(0, 255, 255);
 const DRAG_TINT_STRENGTH: f32 = 0.45;
-/// Yellow tint for the keyboard marking cursor.
-const CURSOR_TINT: RGB8 = RGB8::new(255, 255, 0);
-const CURSOR_TINT_STRENGTH: f32 = 0.5;
+/// Highlight tint for the selected/last-interacted region.
+const SELECTED_TINT: RGB8 = RGB8::new(255, 220, 80);
+const SELECTED_TINT_STRENGTH: f32 = 0.35;
 /// Colors of the numbered region labels.
 const LABEL_FG: RGB8 = RGB8::new(255, 255, 255);
 const LABEL_BG: RGB8 = RGB8::new(160, 0, 160);
+const SELECTED_LABEL_FG: RGB8 = RGB8::new(0, 0, 0);
+const SELECTED_LABEL_BG: RGB8 = RGB8::new(230, 190, 20);
 /// Editor pane colors.
 const EDITOR_BG: RGB8 = RGB8::new(10, 12, 22);
 const EDITOR_FG: RGB8 = RGB8::new(214, 218, 232);
@@ -62,20 +67,12 @@ const EDITOR_COLORS: EditorColors = EditorColors {
     cursor_bg: EDITOR_CURSOR_BG,
 };
 
-/// Which pane owns keyboard/mouse input.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Focus {
-    Marking,
-    Editor,
-}
-
 /// Work in progress that survives closing and reopening the report overlay.
 /// Cleared only by explicit confirmed Clear Draft or a successful submit.
 #[derive(Clone, Debug)]
 pub struct ReportDraft {
     regions: Vec<Region>,
     buffer: TextBuffer,
-    focus: Focus,
 }
 
 /// What the driver should do after handling an event.
@@ -85,15 +82,35 @@ pub enum ReportAction {
     File,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum RegionDrag {
+    Create {
+        anchor: WorldSquare,
+        current: WorldSquare,
+    },
+    Move {
+        index: usize,
+        grab: WorldSquare,
+        original_min: WorldSquare,
+        original_max: WorldSquare,
+    },
+    Resize {
+        index: usize,
+        min_x: bool,
+        max_x: bool,
+        min_y: bool,
+        max_y: bool,
+        original_min: WorldSquare,
+        original_max: WorldSquare,
+    },
+}
+
 /// A live report overlay. Owns the flagged regions, the description buffer,
 /// the frozen frame, and the terminal-direct drawing state.
 pub struct ReportSession {
     regions: Vec<Region>,
-    cursor: ScreenBufferSquare,
-    focus: Focus,
-    /// Mouse drag anchor/current (world square) while the left button is held.
-    drag_anchor: Option<WorldSquare>,
-    drag_current: Option<WorldSquare>,
+    selected_region: Option<usize>,
+    drag: Option<RegionDrag>,
     /// The frozen frame captured on open (`screen_buffer` clone, indexed `[x][y]`).
     frame: Vec<Vec<Glyph>>,
     /// Logical time the frozen frame was drawn at, so a resize can re-render
@@ -108,8 +125,12 @@ pub struct ReportSession {
     /// overlay emits nothing and a keystroke touches only a few cells.
     last: HashMap<(u16, u16), Glyph>,
     dirty: bool,
-    /// Two-step guard for the dangerous "discard all work" command.
-    confirming_clear: bool,
+    /// Two-step guard for dangerous clear commands.
+    pending_prompt: Option<ReportPrompt>,
+    /// Whether this session restored an existing draft on open.
+    draft_restored: bool,
+    /// In-overlay message (e.g. submit failure) kept visible until next input.
+    status_message: Option<String>,
 }
 
 impl ReportSession {
@@ -138,17 +159,17 @@ impl ReportSession {
                 width: 0,
                 height: 0,
             });
-        let cursor = screen.world_square_to_screen_buffer_square(game.player_square());
-        let (regions, buffer, focus) = match draft {
-            Some(draft) => (draft.regions, draft.buffer, draft.focus),
-            None => (Vec::new(), TextBuffer::new(), Focus::Marking),
+        let draft_restored = draft
+            .as_ref()
+            .is_some_and(|draft| !draft.regions.is_empty() || !draft.buffer.text().is_empty());
+        let (regions, buffer) = match draft {
+            Some(draft) => (draft.regions, draft.buffer),
+            None => (Vec::new(), TextBuffer::new()),
         };
         ReportSession {
             regions,
-            cursor,
-            focus,
-            drag_anchor: None,
-            drag_current: None,
+            selected_region: None,
+            drag: None,
             frame: screen.screen_buffer.clone(),
             draw_time: game.graphics().current_time(),
             terminal_width,
@@ -158,15 +179,21 @@ impl ReportSession {
             buffer,
             last: HashMap::new(),
             dirty: true,
-            confirming_clear: false,
+            pending_prompt: None,
+            draft_restored,
+            status_message: None,
         }
+    }
+
+    pub fn set_status_message(&mut self, message: impl Into<String>) {
+        self.status_message = Some(message.into());
+        self.dirty = true;
     }
 
     pub fn into_draft(self) -> ReportDraft {
         ReportDraft {
             regions: self.regions,
             buffer: self.buffer,
-            focus: self.focus,
         }
     }
 
@@ -180,6 +207,10 @@ impl ReportSession {
 
     pub fn editor_rect(&self) -> Rect {
         self.editor_rect
+    }
+
+    pub fn selected_region(&self) -> Option<usize> {
+        self.selected_region
     }
 
     /// Recompute the overlay around the resized screen/frame. The caller must
@@ -207,12 +238,9 @@ impl ReportSession {
             });
         self.frame = screen.screen_buffer.clone();
         self.draw_time = game.graphics().current_time();
-        self.cursor = screen.world_square_to_screen_buffer_square(game.player_square());
+        self.drag = None;
         for region in &mut self.regions {
-            let a = screen.world_square_to_screen_buffer_square(region.world_min);
-            let b = screen.world_square_to_screen_buffer_square(region.world_max);
-            region.screen_min = ScreenBufferSquare::new(a.x.min(b.x), a.y.min(b.y));
-            region.screen_max = ScreenBufferSquare::new(a.x.max(b.x), a.y.max(b.y));
+            refresh_region_screen_bounds(region, screen);
         }
         self.last.clear();
         self.dirty = true;
@@ -222,180 +250,412 @@ impl ReportSession {
         &self.regions
     }
 
-    pub fn focus(&self) -> Focus {
-        self.focus
-    }
-
     /// The description the reporter typed.
     pub fn description(&self) -> String {
         self.buffer.text()
+    }
+
+    fn legend_widget(&self) -> Option<HudWidget> {
+        self.layout.legend.map(|rect| {
+            report_legend_widget(
+                rect,
+                self.regions.len(),
+                self.pending_prompt,
+                self.draft_restored,
+            )
+        })
+    }
+
+    fn legend_action_at(&self, pos: ScreenBufferCharacterSquare) -> Option<String> {
+        self.legend_widget()
+            .and_then(|widget| widget.action_at(pos).map(str::to_owned))
     }
 
     /// Handle one terminal event. `game` is frozen while the session is open,
     /// so it is only read (for summaries and screen mapping).
     pub fn handle_event(&mut self, game: &Game, event: Event) -> ReportAction {
         self.dirty = true;
-        // Global cancel keys work from either focus; `Tab` swaps focus.
-        if matches!(
-            event,
-            Event::Key(Key::Ctrl('p'))
-                | Event::Key(Key::Ctrl('c'))
-                | Event::Key(Key::Esc)
-        ) {
-            self.confirming_clear = false;
-            return ReportAction::Cancel;
-        }
-        if matches!(event, Event::Key(Key::Ctrl('s'))) {
-            self.confirming_clear = false;
-            return ReportAction::File;
-        }
-        if self.confirming_clear {
-            self.confirming_clear = false;
-            if matches!(event, Event::Key(Key::Char('y'))) {
-                self.regions.clear();
-                self.buffer = TextBuffer::new();
-                self.focus = Focus::Marking;
+        self.status_message = None;
+        if let Some(prompt) = self.pending_prompt {
+            match event {
+                Event::Key(Key::Char('y')) => {
+                    self.perform_prompt(prompt);
+                    self.pending_prompt = None;
+                }
+                Event::Key(Key::Char('n')) | Event::Key(Key::Esc) => {
+                    self.pending_prompt = None;
+                }
+                Event::Key(Key::Ctrl('c')) | Event::Key(Key::Ctrl('p')) => {
+                    self.pending_prompt = None;
+                    return ReportAction::Cancel;
+                }
+                Event::Mouse(me) => return self.handle_prompt_mouse(me),
+                _ => {}
             }
             return ReportAction::None;
         }
-        if matches!(event, Event::Key(Key::Ctrl('x'))) {
-            self.confirming_clear = true;
-            return ReportAction::None;
-        }
-        if let Event::Key(Key::Char('\t')) = event {
-            self.focus = match self.focus {
-                Focus::Marking => Focus::Editor,
-                Focus::Editor => Focus::Marking,
-            };
-            return ReportAction::None;
-        }
-        match self.focus {
-            Focus::Marking => self.handle_marking(game, event),
-            Focus::Editor => self.handle_editor(event),
+        match event {
+            Event::Key(Key::Ctrl('p'))
+            | Event::Key(Key::Ctrl('c'))
+            | Event::Key(Key::Esc) => return ReportAction::Cancel,
+            Event::Key(Key::Ctrl('s')) => return ReportAction::File,
+            Event::Key(Key::Ctrl('x')) => {
+                self.pending_prompt = Some(ReportPrompt::ClearDraft);
+                return ReportAction::None;
+            }
+            Event::Key(Key::Ctrl('f')) => {
+                if !self.regions.is_empty() {
+                    self.pending_prompt = Some(ReportPrompt::ClearFlags);
+                }
+                return ReportAction::None;
+            }
+            Event::Key(Key::Ctrl('d')) => {
+                self.delete_selected_region();
+                return ReportAction::None;
+            }
+            Event::Mouse(me) => return self.handle_mouse(game, me),
+            other => {
+                self.handle_editor_key(other);
+                return ReportAction::None;
+            }
         }
     }
 
-    fn handle_editor(&mut self, event: Event) -> ReportAction {
-        review_ui::edit_buffer(&mut self.buffer, &event);
+    fn handle_prompt_mouse(&mut self, me: MouseEvent) -> ReportAction {
+        if let MouseEvent::Press(MouseButton::Left, term_x, term_y) = me {
+            let pos = ScreenBufferCharacterSquare::new(
+                term_x.saturating_sub(1) as i32,
+                term_y.saturating_sub(1) as i32,
+            );
+            if let Some(action) = self.legend_action_at(pos) {
+                return self.handle_legend_action(&action);
+            }
+        }
         ReportAction::None
     }
 
-    fn handle_marking(&mut self, game: &Game, event: Event) -> ReportAction {
-        match event {
-            Event::Key(key) => self.handle_marking_key(game, key),
-            Event::Mouse(me) => self.handle_marking_mouse(game, me),
+    fn handle_legend_action(&mut self, action: &str) -> ReportAction {
+        match action {
+            "submit" => return ReportAction::File,
+            "cancel" => return ReportAction::Cancel,
+            "delete_selected" => self.delete_selected_region(),
+            "clear_flags" => {
+                if !self.regions.is_empty() {
+                    self.pending_prompt = Some(ReportPrompt::ClearFlags);
+                }
+            }
+            "clear_draft" => self.pending_prompt = Some(ReportPrompt::ClearDraft),
+            "confirm_yes" => {
+                if let Some(prompt) = self.pending_prompt.take() {
+                    self.perform_prompt(prompt);
+                }
+            }
+            "confirm_no" => self.pending_prompt = None,
+            _ => {}
+        }
+        ReportAction::None
+    }
+
+    fn perform_prompt(&mut self, prompt: ReportPrompt) {
+        match prompt {
+            ReportPrompt::ClearDraft => {
+                self.clear_regions();
+                self.buffer = TextBuffer::new();
+                self.draft_restored = false;
+            }
+            ReportPrompt::ClearFlags => self.clear_regions(),
+        }
+    }
+
+    fn clear_regions(&mut self) {
+        self.regions.clear();
+        self.selected_region = None;
+        self.drag = None;
+    }
+
+    fn handle_editor_key(&mut self, event: Event) {
+        let inner_width = self.editor_rect.width.saturating_sub(2) as usize;
+        review_ui::edit_buffer_with_width(&mut self.buffer, &event, Some(inner_width));
+    }
+
+    fn handle_editor_click(&mut self, pos: ScreenBufferCharacterSquare) {
+        let inner = self.editor_rect.inner();
+        if pos.x < inner.x as i32
+            || pos.x >= (inner.x + inner.width) as i32
+            || pos.y < inner.y as i32
+            || pos.y >= (inner.y + inner.height) as i32
+        {
+            return;
+        }
+        let col = (pos.x - inner.x as i32) as usize;
+        let row = (pos.y - inner.y as i32) as usize;
+        review_ui::editor_click_cursor(
+            &mut self.buffer,
+            inner.width as usize,
+            inner.height as usize,
+            col,
+            row,
+        );
+    }
+
+    fn handle_mouse(&mut self, game: &Game, me: MouseEvent) -> ReportAction {
+        let term_pos = |term_x: u16, term_y: u16| {
+            ScreenBufferCharacterSquare::new(
+                term_x.saturating_sub(1) as i32,
+                term_y.saturating_sub(1) as i32,
+            )
+        };
+        match me {
+            MouseEvent::Press(MouseButton::Left, term_x, term_y) => {
+                let pos = term_pos(term_x, term_y);
+                if self.layout.legend.is_some_and(|rect| rect.contains(pos)) {
+                    if let Some(action) = self.legend_action_at(pos) {
+                        return self.handle_legend_action(&action);
+                    }
+                    return ReportAction::None;
+                }
+                if self.editor_rect.contains(pos.x as u16, pos.y as u16) {
+                    self.handle_editor_click(pos);
+                    return ReportAction::None;
+                }
+                if self.layout.viewport.contains(pos) {
+                    self.handle_viewport_press(game, pos);
+                }
+                ReportAction::None
+            }
+            MouseEvent::Press(MouseButton::Right, term_x, term_y) => {
+                let pos = term_pos(term_x, term_y);
+                if self.layout.viewport.contains(pos) {
+                    let world = world_at_term_pos(game, term_x, term_y, self.layout.viewport);
+                    if let Some(world) = world {
+                        self.delete_region_at_world(world);
+                    }
+                }
+                ReportAction::None
+            }
+            MouseEvent::Hold(term_x, term_y) => {
+                self.update_drag(game, term_x, term_y);
+                ReportAction::None
+            }
+            MouseEvent::Release(term_x, term_y) => {
+                self.finish_drag(game, term_x, term_y);
+                ReportAction::None
+            }
             _ => ReportAction::None,
         }
     }
 
-    fn handle_marking_key(&mut self, game: &Game, key: Key) -> ReportAction {
-        match key {
-            Key::Up | Key::Char('k') => self.move_cursor(0, -1),
-            Key::Down | Key::Char('j') => self.move_cursor(0, 1),
-            Key::Left | Key::Char('h') => self.move_cursor(-1, 0),
-            Key::Right | Key::Char('l') => self.move_cursor(1, 0),
-            Key::Char(' ') => self.toggle_flag_at_cursor(game),
-            Key::Char('c') => self.regions.clear(),
-            Key::Char('\n') | Key::Char('\r') => return ReportAction::File,
-            _ => {}
-        }
-        ReportAction::None
-    }
-
-    fn handle_marking_mouse(&mut self, game: &Game, me: MouseEvent) -> ReportAction {
-        match me {
-            MouseEvent::Press(MouseButton::Left, term_x, term_y) => {
-                let pos = ScreenBufferCharacterSquare::new(term_x.saturating_sub(1) as i32, term_y.saturating_sub(1) as i32);
-                if self.editor_rect.contains(pos.x as u16, pos.y as u16) {
-                    self.focus = Focus::Editor;
-                    return ReportAction::None;
-                }
-                if !self.term_in_game_region(term_x, term_y) {
-                    return ReportAction::None;
-                }
-                let world = self.term_to_world(game, term_x, term_y);
-                self.cursor = self.term_to_screen_square(term_x, term_y);
-                self.drag_anchor = Some(world);
-                self.drag_current = Some(world);
-            }
-            MouseEvent::Hold(term_x, term_y) => {
-                if self.drag_anchor.is_none() || !self.term_in_game_region(term_x, term_y) {
-                    return ReportAction::None;
-                }
-                self.drag_current = Some(self.term_to_world(game, term_x, term_y));
-            }
-            MouseEvent::Release(term_x, term_y) => {
-                let end = if self.term_in_game_region(term_x, term_y) {
-                    self.term_to_world(game, term_x, term_y)
+    fn handle_viewport_press(&mut self, game: &Game, pos: ScreenBufferCharacterSquare) {
+        let Some(world) = world_at_term_pos(
+            game,
+            (pos.x + 1) as u16,
+            (pos.y + 1) as u16,
+            self.layout.viewport,
+        ) else {
+            return;
+        };
+        if let Some(index) = self
+            .regions
+            .iter()
+            .rposition(|region| region.contains(world))
+        {
+            self.selected_region = Some(index);
+            let (original_min, original_max) = {
+                let region = &self.regions[index];
+                (region.world_min, region.world_max)
+            };
+            let width = original_max.x - original_min.x + 1;
+            let height = original_max.y - original_min.y + 1;
+            let right_char = pos.x.rem_euclid(2) == 1;
+            if width == 1 && height == 1 {
+                if right_char {
+                    self.drag = Some(RegionDrag::Resize {
+                        index,
+                        min_x: false,
+                        max_x: true,
+                        min_y: false,
+                        max_y: true,
+                        original_min,
+                        original_max,
+                    });
                 } else {
-                    self.drag_current.unwrap_or_else(|| self.drag_anchor.unwrap_or(game.player_square()))
-                };
-                if let Some(start) = self.drag_anchor.take() {
-                    if start == end {
-                        self.toggle_square(game, start);
-                    } else {
-                        self.add_region(game, start, end);
-                    }
+                    self.drag = Some(RegionDrag::Move {
+                        index,
+                        grab: world,
+                        original_min,
+                        original_max,
+                    });
                 }
-                self.drag_current = None;
+                return;
             }
-            _ => {}
+            let mut min_x = world.x == original_min.x && width >= 2;
+            let mut max_x = world.x == original_max.x && width >= 2;
+            if width == 1 {
+                min_x = !right_char;
+                max_x = right_char;
+            }
+            let mut min_y = world.y == original_min.y && height >= 2;
+            let mut max_y = world.y == original_max.y && height >= 2;
+            if height == 1 && width >= 2 && (min_x || max_x) {
+                // Keep x-edge resizing; vertical edges are indistinguishable in
+                // a one-row region, so leave y alone unless it has height.
+                min_y = false;
+                max_y = false;
+            }
+            if min_x || max_x || min_y || max_y {
+                self.drag = Some(RegionDrag::Resize {
+                    index,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                    original_min,
+                    original_max,
+                });
+            } else {
+                self.drag = Some(RegionDrag::Move {
+                    index,
+                    grab: world,
+                    original_min,
+                    original_max,
+                });
+            }
+        } else {
+            self.selected_region = None;
+            self.drag = Some(RegionDrag::Create {
+                anchor: world,
+                current: world,
+            });
         }
-        ReportAction::None
     }
 
-    fn move_cursor(&mut self, dx: i32, dy: i32) {
-        let vp = self.layout.viewport;
-        let min_x = vp.x.div_euclid(2);
-        let max_x = (vp.right() - 1).div_euclid(2).max(min_x);
-        let min_y = vp.y;
-        let max_y = (vp.bottom() - 1).max(min_y);
-        self.cursor = ScreenBufferSquare::new(
-            (self.cursor.x + dx).clamp(min_x, max_x),
-            (self.cursor.y + dy).clamp(min_y, max_y),
+    fn update_drag(&mut self, game: &Game, term_x: u16, term_y: u16) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let pos = ScreenBufferCharacterSquare::new(
+            term_x.saturating_sub(1) as i32,
+            term_y.saturating_sub(1) as i32,
         );
+        if drag_is_create(self.drag)
+            && !self.layout.viewport.contains(pos)
+        {
+            return;
+        }
+        let Some(world) = world_at_term_pos(game, term_x, term_y, self.layout.viewport) else {
+            return;
+        };
+        let screen = &game.graphics().screen;
+        match drag {
+            RegionDrag::Create { anchor, .. } => {
+                self.drag = Some(RegionDrag::Create {
+                    anchor,
+                    current: world,
+                });
+            }
+            RegionDrag::Move {
+                index,
+                grab,
+                original_min,
+                original_max,
+            } => {
+                let delta = world - grab;
+                let new_min = WorldSquare::new(
+                    original_min.x + delta.x,
+                    original_min.y + delta.y,
+                );
+                let new_max = WorldSquare::new(
+                    original_max.x + delta.x,
+                    original_max.y + delta.y,
+                );
+                if let Some(region) = self.regions.get_mut(index) {
+                    region.world_min = new_min;
+                    region.world_max = new_max;
+                    refresh_region_screen_bounds(region, screen);
+                }
+            }
+            RegionDrag::Resize {
+                index,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                original_min,
+                original_max,
+            } => {
+                let mut new_min = original_min;
+                let mut new_max = original_max;
+                if min_x {
+                    new_min.x = world.x.min(original_max.x);
+                }
+                if max_x {
+                    new_max.x = world.x.max(original_min.x);
+                }
+                if min_y {
+                    new_min.y = world.y.min(original_max.y);
+                }
+                if max_y {
+                    new_max.y = world.y.max(original_min.y);
+                }
+                if let Some(region) = self.regions.get_mut(index) {
+                    region.world_min = new_min;
+                    region.world_max = new_max;
+                    refresh_region_screen_bounds(region, screen);
+                }
+            }
+        }
+    }
+
+    fn finish_drag(&mut self, game: &Game, term_x: u16, term_y: u16) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        if matches!(drag, RegionDrag::Create { .. }) {
+            self.update_drag(game, term_x, term_y);
+            if let Some(RegionDrag::Create { anchor, current }) = self.drag.take() {
+                self.drag = None;
+                self.add_region(game, anchor, current);
+                self.selected_region = Some(self.regions.len() - 1);
+            }
+        } else {
+            // Apply the release coordinates too (some terminals report the
+            // final movement on Release without a preceding Hold).
+            self.update_drag(game, term_x, term_y);
+            self.drag = None;
+        }
+    }
+
+    fn delete_selected_region(&mut self) {
+        if let Some(index) = self.selected_region.take() {
+            if index < self.regions.len() {
+                self.regions.remove(index);
+            }
+        }
+        // User explicitly asked the highlighted region not to auto-advance.
+        self.selected_region = None;
+        self.drag = None;
+    }
+
+    fn delete_region_at_world(&mut self, world_square: WorldSquare) {
+        let Some(index) = self
+            .regions
+            .iter()
+            .rposition(|region| region.contains(world_square))
+        else {
+            return;
+        };
+        match self.selected_region {
+            Some(selected) if selected == index => self.selected_region = None,
+            Some(selected) if selected > index => self.selected_region = Some(selected - 1),
+            _ => {}
+        }
+        self.regions.remove(index);
+        self.drag = None;
     }
 
     /// A terminal character cell (0-indexed) from a frame screen square.
     fn screen_square_to_term(&self, square: ScreenBufferSquare) -> (i32, i32) {
         (square.x * 2, square.y)
-    }
-
-    /// The frame screen square under a terminal cell, clamped to the viewport.
-    fn term_to_screen_square(&self, term_x: u16, term_y: u16) -> ScreenBufferSquare {
-        let vp = self.layout.viewport;
-        let cx = (term_x.saturating_sub(1) as i32).clamp(vp.x, vp.right() - 1);
-        let cy = (term_y.saturating_sub(1) as i32).clamp(vp.y, vp.bottom() - 1);
-        ScreenBufferSquare::new(cx.div_euclid(2), cy)
-    }
-
-    fn term_to_world(&self, game: &Game, term_x: u16, term_y: u16) -> WorldSquare {
-        game.graphics()
-            .screen
-            .screen_buffer_square_to_world_square(self.term_to_screen_square(term_x, term_y))
-    }
-
-    fn term_in_game_region(&self, term_x: u16, term_y: u16) -> bool {
-        let pos = point2(term_x.saturating_sub(1) as i32, term_y.saturating_sub(1) as i32);
-        self.layout.viewport.contains(pos)
-    }
-
-    fn toggle_flag_at_cursor(&mut self, game: &Game) {
-        let square = game
-            .graphics()
-            .screen
-            .screen_buffer_square_to_world_square(self.cursor);
-        self.toggle_square(game, square);
-    }
-
-    /// A click toggles the region containing `world_square`: remove it if it is
-    /// already marked, otherwise add a 1x1 region.
-    fn toggle_square(&mut self, game: &Game, world_square: WorldSquare) {
-        if let Some(index) = self.regions.iter().position(|region| region.contains(world_square)) {
-            self.regions.remove(index);
-            return;
-        }
-        self.add_region(game, world_square, world_square);
     }
 
     /// Add one region spanning the inclusive world-square box `a`..`b`. Only
@@ -460,67 +720,59 @@ impl ReportSession {
             }
         }
 
-        // Committed regions, tinted so the glyph shows through.
-        for region in &self.regions {
-            for sy in region.screen_min.y..=region.screen_max.y {
-                for sx in region.screen_min.x..=region.screen_max.x {
-                    self.tint_square(
-                        &mut cells,
-                        ScreenBufferSquare::new(sx, sy),
-                        FLAG_TINT,
-                        FLAG_TINT_STRENGTH,
-                    );
-                }
-            }
+        // Committed regions, tinted so the glyph shows through; the selected
+        // region gets a distinct highlight and label.
+        for (index, region) in self.regions.iter().enumerate() {
+            let selected = self.selected_region == Some(index);
+            let (color, strength) = if selected {
+                (SELECTED_TINT, SELECTED_TINT_STRENGTH)
+            } else {
+                (FLAG_TINT, FLAG_TINT_STRENGTH)
+            };
+            self.tint_region(&mut cells, region, color, strength);
+            self.draw_label(&mut cells, region.screen_min, index + 1, selected);
         }
 
-        // Live drag: tentatively tint the box and label it as the next region.
-        if let (Some(anchor), Some(current)) = (self.drag_anchor, self.drag_current) {
+        // Live creation drag preview.
+        if let Some(RegionDrag::Create { anchor, current }) = self.drag {
             let screen = &game.graphics().screen;
             for screen_square in review_ui::world_box_screen_squares(screen, anchor, current) {
-                self.tint_square(
-                    &mut cells,
-                    screen_square,
-                    DRAG_TINT,
-                    DRAG_TINT_STRENGTH,
-                );
+                self.tint_square(&mut cells, screen_square, DRAG_TINT, DRAG_TINT_STRENGTH);
             }
-        }
-
-        // Keyboard cursor (marking focus only).
-        if self.focus == Focus::Marking {
-            self.tint_square(&mut cells, self.cursor, CURSOR_TINT, CURSOR_TINT_STRENGTH);
-        }
-
-        // Numbered labels, one per region; the drag preview is numbered next.
-        for (index, region) in self.regions.iter().enumerate() {
-            self.draw_label(&mut cells, region.screen_min, index + 1);
-        }
-        if let (Some(anchor), Some(current)) = (self.drag_anchor, self.drag_current) {
             if anchor != current {
-                let screen = &game.graphics().screen;
                 let a = screen.world_square_to_screen_buffer_square(anchor);
                 let b = screen.world_square_to_screen_buffer_square(current);
                 let top_left = ScreenBufferSquare::new(a.x.min(b.x), a.y.min(b.y));
-                self.draw_label(&mut cells, top_left, self.regions.len() + 1);
+                self.draw_label(&mut cells, top_left, self.regions.len() + 1, false);
             }
         }
 
         // High-level HUD widget replaces the frozen gameplay legend in place;
         // its opaque background clears the old legend contents.
-        if let Some(legend_rect) = self.layout.legend {
-            report_legend_widget(
-                legend_rect,
-                self.focus == Focus::Editor,
-                self.regions.len(),
-                self.confirming_clear,
-            )
-            .draw(&mut cells);
+        if let Some(widget) = self.legend_widget() {
+            widget.draw(&mut cells);
         }
         // Editor last, placed in free space outside viewport and legend.
         self.editor_cells(&mut cells);
+        if let Some(message) = &self.status_message {
+            draw_status_toast(&mut cells, self.terminal_width, self.terminal_height, message);
+        }
 
         cells
+    }
+
+    fn tint_region(
+        &self,
+        cells: &mut HashMap<(u16, u16), Glyph>,
+        region: &Region,
+        color: RGB8,
+        strength: f32,
+    ) {
+        for sy in region.screen_min.y..=region.screen_max.y {
+            for sx in region.screen_min.x..=region.screen_max.x {
+                self.tint_square(cells, ScreenBufferSquare::new(sx, sy), color, strength);
+            }
+        }
     }
 
     /// The frozen-frame glyph at a terminal cell, if the frame covers it.
@@ -548,12 +800,13 @@ impl ReportSession {
     }
 
     /// Draw a region's 1-based number one row above its top-left corner,
-    /// clamped to the top edge and clipped out of the editor.
+    /// clamped to the viewport.
     fn draw_label(
         &self,
         cells: &mut HashMap<(u16, u16), Glyph>,
         top_left: ScreenBufferSquare,
         index: usize,
+        selected: bool,
     ) {
         let (tx, ty) = self.screen_square_to_term(top_left);
         let vp = self.layout.viewport;
@@ -561,13 +814,18 @@ impl ReportSession {
         if row < vp.y || row >= vp.bottom() {
             return;
         }
+        let (fg, bg) = if selected {
+            (SELECTED_LABEL_FG, SELECTED_LABEL_BG)
+        } else {
+            (LABEL_FG, LABEL_BG)
+        };
         let mut x = tx;
         for character in index.to_string().chars() {
             let pos = point2(x, row);
             if !vp.contains(pos) {
                 break;
             }
-            cells.insert((x as u16, row as u16), Glyph::new(character, LABEL_FG, LABEL_BG));
+            cells.insert((x as u16, row as u16), Glyph::new(character, fg, bg));
             x += 1;
         }
     }
@@ -576,19 +834,42 @@ impl ReportSession {
         if self.editor_rect.width < 2 || self.editor_rect.height < 2 {
             return;
         }
-        let title = if self.focus == Focus::Editor {
-            " description (^S submit) "
-        } else {
-            " description "
-        };
-        review_ui::draw_editor_pane(
+        review_ui::draw_editor_pane_with_focus(
             cells,
             self.editor_rect,
             &self.buffer,
-            title,
+            " description (^S submit) ",
             EDITOR_COLORS,
+            true,
         );
     }
+}
+
+fn drag_is_create(drag: Option<RegionDrag>) -> bool {
+    matches!(drag, Some(RegionDrag::Create { .. }))
+}
+
+fn world_at_term_pos(
+    game: &Game,
+    term_x: u16,
+    term_y: u16,
+    viewport: ScreenRect,
+) -> Option<WorldSquare> {
+    let cx = (term_x.saturating_sub(1) as i32).clamp(viewport.x, viewport.right() - 1);
+    let cy = (term_y.saturating_sub(1) as i32).clamp(viewport.y, viewport.bottom() - 1);
+    let screen_square = ScreenBufferSquare::new(cx.div_euclid(2), cy);
+    Some(
+        game.graphics()
+            .screen
+            .screen_buffer_square_to_world_square(screen_square),
+    )
+}
+
+fn refresh_region_screen_bounds(region: &mut Region, screen: &Screen) {
+    let a = screen.world_square_to_screen_buffer_square(region.world_min);
+    let b = screen.world_square_to_screen_buffer_square(region.world_max);
+    region.screen_min = ScreenBufferSquare::new(a.x.min(b.x), a.y.min(b.y));
+    region.screen_max = ScreenBufferSquare::new(a.x.max(b.x), a.y.max(b.y));
 }
 
 fn screen_rect_to_review_rect(rect: ScreenRect) -> Rect {
@@ -709,6 +990,75 @@ mod tests {
         }
     }
 
+    fn report_game() -> Game {
+        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
+        game.place_player(euclid::point2(15, 10));
+        game.set_hud_enabled(true);
+        game.draw_headless_now();
+        game
+    }
+
+    fn term_cell_for_world(game: &Game, world: WorldSquare, right_half: bool) -> (u16, u16) {
+        let screen = &game.graphics().screen;
+        let square = screen.world_square_to_screen_buffer_square(world);
+        let x = square.x * 2 + if right_half { 1 } else { 0 };
+        let y = square.y;
+        ((x + 1) as u16, (y + 1) as u16)
+    }
+
+    fn mouse_left_press(world: WorldSquare, right_half: bool, game: &Game) -> Event {
+        let (x, y) = term_cell_for_world(game, world, right_half);
+        Event::Mouse(MouseEvent::Press(MouseButton::Left, x, y))
+    }
+
+    fn mouse_left_hold(world: WorldSquare, right_half: bool, game: &Game) -> Event {
+        let (x, y) = term_cell_for_world(game, world, right_half);
+        Event::Mouse(MouseEvent::Hold(x, y))
+    }
+
+    fn mouse_left_release(world: WorldSquare, right_half: bool, game: &Game) -> Event {
+        let (x, y) = term_cell_for_world(game, world, right_half);
+        Event::Mouse(MouseEvent::Release(x, y))
+    }
+
+    fn mouse_right_press(world: WorldSquare, game: &Game) -> Event {
+        let (x, y) = term_cell_for_world(game, world, false);
+        Event::Mouse(MouseEvent::Press(MouseButton::Right, x, y))
+    }
+
+    fn click_world(session: &mut ReportSession, game: &Game, world: WorldSquare) {
+        session.handle_event(game, mouse_left_press(world, false, game));
+        session.handle_event(game, mouse_left_release(world, false, game));
+    }
+
+    fn drag_world(
+        session: &mut ReportSession,
+        game: &Game,
+        from: WorldSquare,
+        to: WorldSquare,
+    ) {
+        session.handle_event(game, mouse_left_press(from, false, game));
+        session.handle_event(game, mouse_left_hold(to, false, game));
+        session.handle_event(game, mouse_left_release(to, false, game));
+    }
+
+    fn legend_text(session: &ReportSession, game: &Game) -> String {
+        let cells = session.build_overlay(game);
+        let rect = session.layout().legend.unwrap();
+        (rect.y..rect.bottom())
+            .flat_map(|y| {
+                (rect.x..rect.right())
+                    .map(|x| {
+                        cells
+                            .get(&(x as u16, y as u16))
+                            .map(|g| g.character)
+                            .unwrap_or(' ')
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     #[test]
     fn markdown_lists_regions_without_explain_detail() {
         let note = render_issue_markdown(42, "cubes", "the tint is wrong", &[region((4, 8), (5, 9))]);
@@ -754,88 +1104,193 @@ mod tests {
     }
 
     #[test]
-    fn session_flags_and_unflags_the_cursor_square() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
-        let mut session = ReportSession::open(&game);
-        assert_eq!(session.focus(), Focus::Marking);
-        assert!(session.regions().is_empty());
-
-        session.handle_event(&game, Event::Key(Key::Char(' ')));
-        assert_eq!(session.regions().len(), 1, "space marks the cursor square");
-        let marked = &session.regions()[0];
-        assert_eq!(
-            marked.world_min, marked.world_max,
-            "a click is a 1x1 region"
-        );
-
-        session.handle_event(&game, Event::Key(Key::Char(' ')));
-        assert!(session.regions().is_empty(), "space again unmarks it");
-    }
-
-    #[test]
-    fn editor_focus_types_into_the_description() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+    fn typing_is_always_in_the_description_even_for_letter_hotkeys() {
+        let game = report_game();
         let mut session = ReportSession::open(&game);
         session.handle_event(&game, Event::Key(Key::Char('\t')));
-        assert_eq!(session.focus(), Focus::Editor);
-        for character in "tint".chars() {
-            session.handle_event(&game, Event::Key(Key::Char(character)));
+        for c in "hjkl cfd".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(c)));
         }
-        assert_eq!(session.description(), "tint");
+        assert_eq!(session.description(), "hjkl cfd");
+        assert!(session.regions().is_empty());
     }
 
     #[test]
-    fn ctrl_s_submits_from_either_focus_and_legend_mentions_submit() {
-        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
-        game.place_player(euclid::point2(15, 10));
-        game.set_hud_enabled(true);
-        game.draw_headless_now();
+    fn mouse_click_creates_selects_and_moves_and_resizes_regions() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        let player = game.player_square();
+
+        // Single click on empty viewport creates a 1x1 selected region.
+        click_world(&mut session, &game, player);
+        assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.selected_region(), Some(0));
+        assert_eq!(session.regions()[0].world_min, player);
+        assert_eq!(session.regions()[0].world_max, player);
+
+        // Drag on empty viewport creates a larger rectangle.
+        let a = point2(player.x - 3, player.y - 2);
+        let b = point2(player.x - 1, player.y);
+        session.handle_event(&game, mouse_left_press(a, false, &game));
+        session.handle_event(&game, mouse_left_hold(b, false, &game));
+        session.handle_event(&game, mouse_left_release(b, false, &game));
+        assert_eq!(session.regions().len(), 2);
+        assert_eq!(session.selected_region(), Some(1));
+        let min = WorldSquare::new(a.x.min(b.x), a.y.min(b.y));
+        let max = WorldSquare::new(a.x.max(b.x), a.y.max(b.y));
+        assert_eq!(session.regions()[1].world_min, min);
+        assert_eq!(session.regions()[1].world_max, max);
+
+        // Clicking inside selects; dragging the interior moves it.
+        click_world(&mut session, &game, point2(min.x + 1, min.y + 1));
+        assert_eq!(session.selected_region(), Some(1));
+        drag_world(
+            &mut session,
+            &game,
+            point2(min.x + 1, min.y + 1),
+            point2(min.x + 2, min.y + 2),
+        );
+        assert_eq!(session.regions()[1].world_min, WorldSquare::new(min.x + 1, min.y + 1));
+        assert_eq!(session.regions()[1].world_max, WorldSquare::new(max.x + 1, max.y + 1));
+
+        // Dragging the right edge resizes it.
+        let moved_min = session.regions()[1].world_min;
+        let moved_max = session.regions()[1].world_max;
+        let right_edge = WorldSquare::new(moved_max.x, moved_min.y + 1);
+        let target = WorldSquare::new(moved_max.x + 2, moved_min.y + 1);
+        drag_world(&mut session, &game, right_edge, target);
+        assert_eq!(session.regions()[1].world_max.x, moved_max.x + 2);
+        assert_eq!(session.regions()[1].world_min, moved_min);
+    }
+
+    #[test]
+    fn right_click_deletes_clicked_region_and_selected_does_not_auto_advance() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        let a_min = WorldSquare::new(10, 8);
+        let a_max = WorldSquare::new(11, 9);
+        let b_min = WorldSquare::new(16, 8);
+        let b_max = WorldSquare::new(17, 9);
+        session.add_region(&game, a_min, a_max);
+        session.add_region(&game, b_min, b_max);
+
+        click_world(&mut session, &game, b_min);
+        assert_eq!(session.selected_region(), Some(1));
+        session.handle_event(&game, mouse_right_press(b_min, &game));
+        assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.selected_region(), None, "deleting selected does not highlight another");
+        assert_eq!(session.regions()[0].world_min, a_min);
+
+        // Deleting a non-selected region keeps the selected one selected (index shifts).
+        session.add_region(&game, b_min, b_max);
+        click_world(&mut session, &game, b_min);
+        assert_eq!(session.selected_region(), Some(1));
+        session.handle_event(&game, mouse_right_press(a_min, &game));
+        assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.regions()[0].world_min, b_min);
+        assert_eq!(session.selected_region(), Some(0));
+    }
+
+    #[test]
+    fn ctrl_d_deletes_selected_region_without_auto_highlighting_another() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
+        session.add_region(&game, WorldSquare::new(16, 8), WorldSquare::new(17, 9));
+        click_world(&mut session, &game, WorldSquare::new(16, 8));
+        assert_eq!(session.selected_region(), Some(1));
+        session.handle_event(&game, Event::Key(Key::Ctrl('d')));
+        assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.selected_region(), None);
+    }
+
+    #[test]
+    fn ctrl_s_and_legend_submit_button_submit_and_legend_shows_controls() {
+        let game = report_game();
         let mut session = ReportSession::open(&game);
         assert!(matches!(
             session.handle_event(&game, Event::Key(Key::Ctrl('s'))),
             ReportAction::File
         ));
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
-        assert_eq!(session.focus(), Focus::Editor);
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Ctrl('s'))),
-            ReportAction::File
-        ));
+        let text = legend_text(&session, &game);
+        for expected in [
+            "[Submit]",
+            "Ctrl-S",
+            "[Del sel]",
+            "Ctrl-D",
+            "[Clear flags]",
+            "Ctrl-F",
+            "[Clear draft]",
+            "Ctrl-X",
+            "[Cancel]",
+            "Esc/Ctrl-C",
+        ] {
+            assert!(text.contains(expected), "legend missing {expected}: {text}");
+        }
+
         let rect = session.layout().legend.unwrap();
-        let rows: Vec<String> = (rect.y..rect.bottom())
-            .map(|y| {
-                (rect.x..rect.right())
-                    .map(|x| {
-                        session
-                            .build_overlay(&game)
-                            .get(&(x as u16, y as u16))
-                            .map(|g| g.character)
-                            .unwrap_or(' ')
-                    })
-                    .collect()
-            })
-            .collect();
-        let all = rows.join("\n");
-        assert!(all.contains("Submit"), "submit hint missing: {all}");
-        assert!(all.contains("Ctrl-S"));
+        let submit_term = (
+            (rect.x + 2) as u16 + 1,
+            (rect.y + 2 + 4) as u16 + 1,
+        );
+        assert!(matches!(
+            session.handle_event(
+                &game,
+                Event::Mouse(MouseEvent::Press(MouseButton::Left, submit_term.0, submit_term.1))
+            ),
+            ReportAction::File
+        ));
     }
 
     #[test]
-    fn clear_draft_requires_ctrl_x_then_confirmation() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+    fn legend_clear_draft_button_opens_prompt_with_clickable_yes_no() {
+        let game = report_game();
         let mut session = ReportSession::open(&game);
-        session.handle_event(&game, Event::Key(Key::Char(' ')));
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
+        session.handle_event(&game, Event::Key(Key::Char('x')));
+        let rect = session.layout().legend.unwrap();
+        let clear_draft_term = (
+            (rect.x + 2) as u16 + 1,
+            (rect.y + 2 + 7) as u16 + 1,
+        );
+        session.handle_event(
+            &game,
+            Event::Mouse(MouseEvent::Press(MouseButton::Left, clear_draft_term.0, clear_draft_term.1)),
+        );
+        assert!(legend_text(&session, &game).contains("Clear draft?"));
+        assert_eq!(session.regions().len(), 1, "prompt does not clear until yes");
+        let yes_term = ((rect.x + 2) as u16 + 1, (rect.y + 2) as u16 + 1);
+        session.handle_event(
+            &game,
+            Event::Mouse(MouseEvent::Press(MouseButton::Left, yes_term.0, yes_term.1)),
+        );
+        assert!(session.regions().is_empty());
+        assert_eq!(session.description(), "");
+    }
+
+    #[test]
+    fn clear_draft_requires_ctrl_x_then_confirmation_and_esc_cancels_prompt_only() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
         for c in "keep".chars() {
             session.handle_event(&game, Event::Key(Key::Char(c)));
         }
         assert_eq!(session.regions().len(), 1);
         assert_eq!(session.description(), "keep");
 
-        // First Ctrl-X arms the guard; any non-y key cancels it.
+        // Ctrl-X arms prompt; n cancels prompt.
         session.handle_event(&game, Event::Key(Key::Ctrl('x')));
         session.handle_event(&game, Event::Key(Key::Char('n')));
         assert_eq!(session.regions().len(), 1);
+        assert_eq!(session.description(), "keep");
+
+        // Esc while prompt is open cancels only the prompt, not the overlay.
+        session.handle_event(&game, Event::Key(Key::Ctrl('x')));
+        assert!(matches!(
+            session.handle_event(&game, Event::Key(Key::Esc)),
+            ReportAction::None
+        ));
         assert_eq!(session.description(), "keep");
 
         session.handle_event(&game, Event::Key(Key::Ctrl('x')));
@@ -845,14 +1300,66 @@ mod tests {
     }
 
     #[test]
-    fn draft_round_trips_through_close_and_reopen() {
-        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
-        game.place_player(euclid::point2(15, 10));
-        game.set_hud_enabled(true);
-        game.draw_headless_now();
+    fn clearing_flags_requires_ctrl_f_and_confirmation() {
+        let game = report_game();
         let mut session = ReportSession::open(&game);
-        session.handle_event(&game, Event::Key(Key::Char(' ')));
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
+        for c in "note".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(c)));
+        }
+        session.handle_event(&game, Event::Key(Key::Ctrl('f')));
+        assert_eq!(session.regions().len(), 1);
+        session.handle_event(&game, Event::Key(Key::Char('n')));
+        assert_eq!(session.regions().len(), 1);
+        session.handle_event(&game, Event::Key(Key::Ctrl('f')));
+        session.handle_event(&game, Event::Key(Key::Char('y')));
+        assert!(session.regions().is_empty());
+        assert_eq!(session.description(), "note", "flags clear keeps text");
+    }
+
+    #[test]
+    fn clicking_the_editor_places_the_text_cursor() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        for c in "abcdefghijklmnopqrstuvwxyz".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(c)));
+        }
+        let inner = session.editor_rect().inner();
+        // Click the first inner cell: cursor moves to the start of the text.
+        let term_x = (inner.x + 0) as u16 + 1;
+        let term_y = (inner.y + 0) as u16 + 1;
+        session.handle_event(
+            &game,
+            Event::Mouse(MouseEvent::Press(MouseButton::Left, term_x, term_y)),
+        );
+        assert_eq!(session.buffer.cursor_position(), (0, 0));
+    }
+
+    #[test]
+    fn draft_restored_indicator_and_error_status_show_in_overlay() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        for c in "draft".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(c)));
+        }
+        let draft = session.into_draft();
+        let mut reopened = ReportSession::open_with_draft(&game, Some(draft));
+        let legend = legend_text(&reopened, &game);
+        assert!(legend.contains("draft restored"), "legend: {legend}");
+        reopened.set_status_message("Submit failed: disk full");
+        let cells = reopened.build_overlay(&game);
+        let row = game.graphics().screen.terminal_height as usize - 1;
+        let toast: String = (0..game.graphics().screen.terminal_width as usize)
+            .map(|x| cells.get(&(x as u16, row as u16)).map(|g| g.character).unwrap_or(' '))
+            .collect();
+        assert!(toast.contains("Submit failed: disk full"));
+    }
+
+    #[test]
+    fn draft_round_trips_through_close_and_reopen() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
         for c in "still here".chars() {
             session.handle_event(&game, Event::Key(Key::Char(c)));
         }
@@ -860,66 +1367,29 @@ mod tests {
         let reopened = ReportSession::open_with_draft(&game, Some(draft));
         assert_eq!(reopened.description(), "still here");
         assert_eq!(reopened.regions().len(), 1);
-        assert_eq!(reopened.focus(), Focus::Editor);
     }
 
     #[test]
-    fn tab_swaps_focus_and_ctrl_p_cancels() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
-        let mut session = ReportSession::open(&game);
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
-        assert_eq!(session.focus(), Focus::Editor);
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
-        assert_eq!(session.focus(), Focus::Marking);
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Ctrl('p'))),
-            ReportAction::Cancel
-        ));
-    }
-
-    #[test]
-    fn session_reports_cancel_and_file_actions() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
-        let mut session = ReportSession::open(&game);
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Ctrl('p'))),
-            ReportAction::Cancel
-        ));
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Char('\n'))),
-            ReportAction::File
-        ));
-    }
-
-    #[test]
-    fn escape_and_ctrl_c_cancel_from_either_focus() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
-        let mut session = ReportSession::open(&game);
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Esc)),
-            ReportAction::Cancel
-        ));
-
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
-        assert_eq!(session.focus(), Focus::Editor);
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Esc)),
-            ReportAction::Cancel
-        ));
-        assert!(matches!(
-            session.handle_event(&game, Event::Key(Key::Ctrl('c'))),
-            ReportAction::Cancel
-        ));
+    fn escape_ctrl_c_and_ctrl_p_cancel_the_overlay() {
+        let game = report_game();
+        for event in [
+            Event::Key(Key::Esc),
+            Event::Key(Key::Ctrl('c')),
+            Event::Key(Key::Ctrl('p')),
+        ] {
+            let mut session = ReportSession::open(&game);
+            assert!(matches!(
+                session.handle_event(&game, event),
+                ReportAction::Cancel
+            ));
+        }
     }
 
     #[test]
     fn report_relayouts_after_terminal_resize_and_keeps_regions() {
-        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
-        game.place_player(euclid::point2(15, 10));
-        game.set_hud_enabled(true);
-        game.draw_headless_now();
+        let mut game = report_game();
         let mut session = ReportSession::open(&game);
-        session.handle_event(&game, Event::Key(Key::Char(' ')));
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
         assert_eq!(session.regions().len(), 1);
 
         game.resize_terminal(80, 50);
@@ -939,7 +1409,7 @@ mod tests {
 
     #[test]
     fn session_draw_is_dirty_gated() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+        let game = report_game();
         let mut session = ReportSession::open(&game);
         let mut first: Vec<u8> = Vec::new();
         session.draw(&game, &mut first);
@@ -952,10 +1422,8 @@ mod tests {
 
     #[test]
     fn report_layout_preserves_the_game_viewport_and_fits_the_editor_outside() {
-        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
-        game.place_player(euclid::point2(15, 10));
+        let mut game = report_game();
         game.set_player_sight_radius(24);
-        game.set_hud_enabled(true);
         game.draw_headless_now();
         let before = game.hud_layout();
         let session = ReportSession::open(&game);
@@ -967,34 +1435,12 @@ mod tests {
         assert_eq!(editor_u16.x as i32, editor.x);
         assert_eq!(editor_u16.y as i32, editor.y);
         assert!(editor.width >= 20 && editor.height >= 4);
-        // The editor is outside both the viewport and legend.
         assert!(editor.x >= layout.viewport.right() || editor.right() <= layout.viewport.x
             || editor.y >= layout.viewport.bottom() || editor.bottom() <= layout.viewport.y);
         if let Some(legend) = layout.legend {
             assert!(editor.x >= legend.right() || editor.right() <= legend.x
                 || editor.y >= legend.bottom() || editor.bottom() <= legend.y);
         }
-    }
-
-    #[test]
-    fn report_legend_updates_hotkeys_with_focus() {
-        let mut game = Game::new(120, 41, crate::LogicalTime::ZERO);
-        game.place_player(euclid::point2(15, 10));
-        game.set_hud_enabled(true);
-        game.draw_headless_now();
-        let mut session = ReportSession::open(&game);
-        let rect = session.layout().legend.unwrap();
-        let text_for = |session: &ReportSession| -> String {
-            let cells = session.build_overlay(&game);
-            (rect.x..rect.right())
-                .map(|x| cells[&(x as u16, (rect.y + 1) as u16)].character)
-                .collect()
-        };
-        let marking = text_for(&session);
-        assert!(marking.contains("Report [MARK]"));
-        session.handle_event(&game, Event::Key(Key::Char('\t')));
-        let editing = text_for(&session);
-        assert!(editing.contains("Report [EDIT]"));
     }
 
     #[test]
@@ -1007,8 +1453,8 @@ mod tests {
     }
 
     #[test]
-    fn mouse_maps_back_through_the_frame_offset() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+    fn mouse_maps_back_to_the_screen_square() {
+        let mut game = report_game();
         let session = ReportSession::open(&game);
         let player_square = game.player_square();
         let screen_square = game
@@ -1016,14 +1462,20 @@ mod tests {
             .screen
             .world_square_to_screen_buffer_square(player_square);
         let (tx, ty) = session.screen_square_to_term(screen_square);
-        // Terminal coordinates are 1-indexed.
-        let world = session.term_to_world(&game, (tx + 1) as u16, (ty + 1) as u16);
-        assert_eq!(world, player_square, "the offset round-trips mouse input");
+        let world = world_at_term_pos(
+            &game,
+            (tx + 1) as u16,
+            (ty + 1) as u16,
+            session.layout().viewport,
+        )
+        .unwrap();
+        assert_eq!(world, player_square);
+        let _ = &mut game;
     }
 
     #[test]
     fn drag_creates_one_region_with_world_bounds() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+        let game = report_game();
         let mut session = ReportSession::open(&game);
         session.add_region(&game, WorldSquare::new(0, 0), WorldSquare::new(2, 1));
         assert_eq!(session.regions().len(), 1, "a drag is a single region");
@@ -1034,32 +1486,30 @@ mod tests {
 
     #[test]
     fn diff_draw_only_writes_changed_cells() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+        let game = report_game();
         let mut session = ReportSession::open(&game);
         let mut opening: Vec<u8> = Vec::new();
         session.draw(&game, &mut opening);
 
-        // Marking the cursor square changes only its two cells; the diff must
-        // emit far less than the opening full-screen draw.
-        session.handle_event(&game, Event::Key(Key::Char(' ')));
-        let mut marked: Vec<u8> = Vec::new();
-        session.draw(&game, &mut marked);
-        assert!(!marked.is_empty());
+        session.handle_event(&game, Event::Key(Key::Char('a')));
+        let mut changed: Vec<u8> = Vec::new();
+        session.draw(&game, &mut changed);
+        assert!(!changed.is_empty());
         assert!(
-            marked.len() < opening.len(),
-            "a mark diff ({}) should be smaller than the full draw ({})",
-            marked.len(),
+            changed.len() < opening.len(),
+            "a typing diff ({}) should be smaller than the full draw ({})",
+            changed.len(),
             opening.len()
         );
     }
 
     #[test]
     fn labels_sit_one_row_above_a_region() {
-        let game = crate::utils_for_tests::set_up_game_with_player();
+        let game = report_game();
         let session = ReportSession::open(&game);
         let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
         let top_left = ScreenBufferSquare::new(4, 4);
-        session.draw_label(&mut cells, top_left, 3);
+        session.draw_label(&mut cells, top_left, 3, false);
         let (tx, ty) = session.screen_square_to_term(top_left);
         let label = cells.get(&(tx as u16, (ty - 1) as u16));
         assert_eq!(label.map(|glyph| glyph.character), Some('3'));

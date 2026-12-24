@@ -605,7 +605,8 @@ impl ReviewApp {
                 Action::Redraw
             }
             other => {
-                if review_ui::edit_buffer(&mut self.editor, &other) {
+                let inner_width = self.editor_rect().inner().width as usize;
+                if review_ui::edit_buffer_with_width(&mut self.editor, &other, Some(inner_width)) {
                     Action::Redraw
                 } else {
                     Action::None
@@ -684,13 +685,13 @@ impl ReviewApp {
             &mut cells,
             editor_rect,
             &self.editor,
-            " note (^S save & next, ^P cancel) ",
+            " note (^S save & next, ^P/Esc/^C cancel) ",
             EDITOR_COLORS,
         );
         self.put_line(
             &mut cells,
             self.term_height - 1,
-            " magenta: flagged regions   pgup/pgdn: scroll doc   ^S: save note & next   ^P: cancel",
+            " magenta: flagged regions   pgup/pgdn: scroll doc   ^S: save & next   ^P/Esc/^C: cancel",
             HELP_FG,
             HELP_BG,
         );

@@ -16,6 +16,8 @@ pub const LEGEND_BG: RGB8 = RGB8::new(16, 18, 26);
 pub const LEGEND_FG: RGB8 = RGB8::new(214, 218, 232);
 pub const LEGEND_TITLE_FG: RGB8 = RGB8::new(255, 220, 120);
 pub const LEGEND_BORDER: RGB8 = RGB8::new(110, 120, 150);
+pub const LEGEND_BUTTON_FG: RGB8 = RGB8::new(235, 245, 255);
+pub const LEGEND_BUTTON_BG: RGB8 = RGB8::new(42, 66, 104);
 
 pub const HUD_GAP: i32 = 1;
 
@@ -67,16 +69,42 @@ pub struct HudWidget {
     pub title: String,
     pub lines: Vec<String>,
     pub colors: HudColors,
+    /// Optional click action per content line. Action rows are drawn with a
+    /// button background and expose hit-testing via `action_at`.
+    pub line_actions: Vec<Option<String>>,
 }
 
 impl HudWidget {
     pub fn new(rect: ScreenRect, title: String, lines: Vec<String>, colors: HudColors) -> Self {
+        let line_actions = vec![None; lines.len()];
         HudWidget {
             rect,
             title,
             lines,
             colors,
+            line_actions,
         }
+    }
+
+    pub fn with_line_action(mut self, line_index: usize, action: impl Into<String>) -> Self {
+        if let Some(slot) = self.line_actions.get_mut(line_index) {
+            *slot = Some(action.into());
+        }
+        self
+    }
+
+    /// The clickable action on the widget row containing `pos`, if any.
+    pub fn action_at(&self, pos: ScreenBufferCharacterSquare) -> Option<&str> {
+        if pos.x <= self.rect.x || pos.x >= self.rect.right() - 1 {
+            return None;
+        }
+        if pos.y < self.rect.y + 2 || pos.y >= self.rect.bottom() - 1 {
+            return None;
+        }
+        let line_index = (pos.y - (self.rect.y + 2)) as usize;
+        self.line_actions
+            .get(line_index)
+            .and_then(|action| action.as_deref())
     }
 
     /// Natural bordered-panel size for `title` + `lines`: two border columns,
@@ -156,15 +184,24 @@ impl HudWidget {
             if y >= rect.bottom() - 1 {
                 break;
             }
-            self.draw_clipped_line(
-                canvas,
-                text_x,
-                y,
-                line,
-                text_width,
-                self.colors.fg,
-                self.colors.bg,
-            );
+            let is_button = self
+                .line_actions
+                .get(index)
+                .is_some_and(|action| action.is_some());
+            let (fg, bg) = if is_button {
+                (LEGEND_BUTTON_FG, LEGEND_BUTTON_BG)
+            } else {
+                (self.colors.fg, self.colors.bg)
+            };
+            if is_button {
+                for x in rect.x + 1..rect.right() - 1 {
+                    canvas.put_glyph(
+                        ScreenBufferCharacterSquare::new(x, y),
+                        Glyph::new(' ', fg, bg),
+                    );
+                }
+            }
+            self.draw_clipped_line(canvas, text_x, y, line, text_width, fg, bg);
         }
     }
 
@@ -216,36 +253,6 @@ pub fn gameplay_legend_lines() -> Vec<String> {
     ])
 }
 
-pub fn report_marking_legend_lines() -> Vec<String> {
-    control_lines(&[
-        ("Move", "hjkl/arrows"),
-        ("Flag", "space/click/drag"),
-        ("Clear", "c flags"),
-        ("Editor", "tab"),
-        ("Submit", "Ctrl-S"),
-        ("Cancel", "Esc/Ctrl-C"),
-        ("Draft", "^X clear all"),
-    ])
-}
-
-pub fn report_editor_legend_lines() -> Vec<String> {
-    control_lines(&[
-        ("Type", "text"),
-        ("New line", "enter"),
-        ("Submit", "Ctrl-S"),
-        ("Marking", "tab"),
-        ("Cancel", "Esc/Ctrl-C"),
-        ("Draft", "^X clear all"),
-    ])
-}
-
-pub fn report_clear_confirm_lines() -> Vec<String> {
-    control_lines(&[
-        ("y", "yes, clear draft"),
-        ("other", "keep working"),
-    ])
-}
-
 pub fn gameplay_legend_widget(rect: ScreenRect) -> HudWidget {
     HudWidget::new(
         rect,
@@ -255,32 +262,87 @@ pub fn gameplay_legend_widget(rect: ScreenRect) -> HudWidget {
     )
 }
 
+pub fn report_legend_lines() -> Vec<String> {
+    vec![
+        control_line("Edit", "click/arrows"),
+        control_line("Mouse", "flag / select"),
+        control_line("Drag", "move/resize"),
+        control_line("R-clk", "delete region"),
+        "[Submit]  Ctrl-S".to_string(),
+        "[Del sel] Ctrl-D".to_string(),
+        "[Clear flags] Ctrl-F".to_string(),
+        "[Clear draft] Ctrl-X".to_string(),
+        "[Cancel] Esc/Ctrl-C".to_string(),
+    ]
+}
+
+pub fn report_confirm_lines(prompt: ReportPrompt) -> Vec<String> {
+    let question = match prompt {
+        ReportPrompt::ClearDraft => "[Yes]  clear draft",
+        ReportPrompt::ClearFlags => "[Yes]  clear flags",
+    };
+    vec![question.to_string(), "[No]   keep working".to_string()]
+}
+
+fn control_line(key: &str, action: &str) -> String {
+    format!("{key:<KEY_COLUMN_WIDTH$} {action}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportPrompt {
+    ClearDraft,
+    ClearFlags,
+}
+
 pub fn report_legend_widget(
     rect: ScreenRect,
-    editing: bool,
     regions: usize,
-    confirming_clear: bool,
+    prompt: Option<ReportPrompt>,
+    draft_restored: bool,
 ) -> HudWidget {
-    let (title, lines) = if confirming_clear {
-        ("Clear draft?".to_string(), report_clear_confirm_lines())
-    } else if editing {
-        (
-            format!("Report [EDIT] {regions}"),
-            report_editor_legend_lines(),
-        )
-    } else {
-        (
-            format!("Report [MARK] {regions}"),
-            report_marking_legend_lines(),
-        )
+    let (title, mut lines, actions) = match prompt {
+        Some(ReportPrompt::ClearDraft) => (
+            "Clear draft?".to_string(),
+            report_confirm_lines(ReportPrompt::ClearDraft),
+            vec!["confirm_yes", "confirm_no"],
+        ),
+        Some(ReportPrompt::ClearFlags) => (
+            "Clear flags?".to_string(),
+            report_confirm_lines(ReportPrompt::ClearFlags),
+            vec!["confirm_yes", "confirm_no"],
+        ),
+        None => (
+            format!("Report: {regions} flags"),
+            report_legend_lines(),
+            vec![
+                "",
+                "",
+                "",
+                "",
+                "submit",
+                "delete_selected",
+                "clear_flags",
+                "clear_draft",
+                "cancel",
+            ],
+        ),
     };
-    HudWidget::new(rect, title, lines, LEGEND_COLORS)
+    if draft_restored {
+        lines.extend(control_lines(&[("Saved", "draft restored")]));
+    }
+    let mut widget = HudWidget::new(rect, title, lines, LEGEND_COLORS);
+    for (index, action) in actions.iter().enumerate() {
+        if !action.is_empty() {
+            widget = widget.with_line_action(index, *action);
+        }
+    }
+    widget
 }
 
 /// Draw a one-line status toast across the bottom terminal row. Used for
 /// transient confirmations such as "Filed issue 0031".
 pub fn draw_status_toast(
-    ui: &mut UiLayer,
+    canvas: &mut impl HudCanvas,
     terminal_width: u16,
     terminal_height: u16,
     message: &str,
@@ -295,7 +357,7 @@ pub fn draw_status_toast(
     let text: Vec<char> = format!(" {message}").chars().take(width as usize).collect();
     for x in 0..width {
         let character = text.get(x as usize).copied().unwrap_or(' ');
-        ui.draw_glyph(
+        canvas.put_glyph(
             ScreenBufferCharacterSquare::new(x, y),
             Glyph::new(character, fg, bg),
         );
@@ -592,7 +654,7 @@ mod tests {
             width: 20,
             height: 8,
         };
-        report_legend_widget(rect, false, 2, false).draw(&mut cells);
+        report_legend_widget(rect, 2, None, false).draw(&mut cells);
         let inside = cells.get(&(5, 4)).copied().unwrap();
         assert_ne!(inside.character, 'x', "widget content should replace old pixels");
         assert_eq!(cells.get(&(2, 2)).unwrap().character, '+');

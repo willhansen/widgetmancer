@@ -153,6 +153,10 @@ impl TextBuffer {
         self.col = self.lines[self.row].len();
     }
 
+    pub fn cursor_position(&self) -> (usize, usize) {
+        (self.row, self.col)
+    }
+
     pub fn text(&self) -> String {
         self.lines
             .iter()
@@ -167,6 +171,16 @@ impl TextBuffer {
 /// cancel, focus) around this, so the editing behaviour is shared between the
 /// in-game report overlay and the standalone issue review tool.
 pub fn edit_buffer(buffer: &mut TextBuffer, event: &Event) -> bool {
+    edit_buffer_with_width(buffer, event, None)
+}
+
+/// Like [`edit_buffer`], but when `width` is provided Up/Down/Home/End navigate
+/// visual soft-wrapped rows instead of logical lines.
+pub fn edit_buffer_with_width(
+    buffer: &mut TextBuffer,
+    event: &Event,
+    width: Option<usize>,
+) -> bool {
     match event {
         Event::Key(Key::Char('\n')) | Event::Key(Key::Char('\r')) => buffer.insert_newline(),
         Event::Key(Key::Char(character)) if !character.is_control() => {
@@ -176,13 +190,85 @@ pub fn edit_buffer(buffer: &mut TextBuffer, event: &Event) -> bool {
         Event::Key(Key::Delete) => buffer.delete(),
         Event::Key(Key::Left) => buffer.move_left(),
         Event::Key(Key::Right) => buffer.move_right(),
-        Event::Key(Key::Up) => buffer.move_up(),
-        Event::Key(Key::Down) => buffer.move_down(),
-        Event::Key(Key::Home) => buffer.home(),
-        Event::Key(Key::End) => buffer.end(),
+        Event::Key(Key::Up) => match width {
+            Some(width) => move_visual_vertical(buffer, width, -1),
+            None => buffer.move_up(),
+        },
+        Event::Key(Key::Down) => match width {
+            Some(width) => move_visual_vertical(buffer, width, 1),
+            None => buffer.move_down(),
+        },
+        Event::Key(Key::Home) => match width {
+            Some(width) => move_visual_home(buffer, width),
+            None => buffer.home(),
+        },
+        Event::Key(Key::End) => match width {
+            Some(width) => move_visual_end(buffer, width),
+            None => buffer.end(),
+        },
         _ => return false,
     }
     true
+}
+
+/// Move the text cursor to the wrapped visual cell clicked inside an editor
+/// pane. `click_col`/`click_row` are zero-based offsets inside the pane's inner
+/// area; `width`/`height` are that area's dimensions.
+pub fn editor_click_cursor(
+    buffer: &mut TextBuffer,
+    width: usize,
+    height: usize,
+    click_col: usize,
+    click_row: usize,
+) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let (_rows, origins, cursor_row, _cursor_col) = wrap_editor_rows(buffer, width);
+    let scroll = if cursor_row < height {
+        0
+    } else {
+        cursor_row + 1 - height
+    };
+    let target_visual_row =
+        (scroll + click_row).min(origins.len().saturating_sub(1));
+    let (line_index, chunk_start) = origins[target_visual_row];
+    let line_len = buffer.lines[line_index].len();
+    buffer.row = line_index;
+    buffer.col = (chunk_start + click_col).min(line_len);
+}
+
+fn move_visual_vertical(buffer: &mut TextBuffer, width: usize, delta: i32) {
+    let width = width.max(1);
+    let (_rows, origins, cursor_row, cursor_col) = wrap_editor_rows(buffer, width);
+    let target_row = (cursor_row as i32 + delta)
+        .clamp(0, origins.len().saturating_sub(1) as i32) as usize;
+    let (line_index, chunk_start) = origins[target_row];
+    let line_len = buffer.lines[line_index].len();
+    buffer.row = line_index;
+    buffer.col = (chunk_start + cursor_col).min(line_len);
+}
+
+fn move_visual_home(buffer: &mut TextBuffer, width: usize) {
+    let width = width.max(1);
+    let (_rows, origins, cursor_row, _cursor_col) = wrap_editor_rows(buffer, width);
+    let (line_index, chunk_start) = origins[cursor_row];
+    let line_len = buffer.lines[line_index].len();
+    buffer.row = line_index;
+    buffer.col = chunk_start.min(line_len);
+}
+
+fn move_visual_end(buffer: &mut TextBuffer, width: usize) {
+    let width = width.max(1);
+    let (_rows, origins, cursor_row, _cursor_col) = wrap_editor_rows(buffer, width);
+    let (line_index, chunk_start) = origins[cursor_row];
+    let line_len = buffer.lines[line_index].len();
+    buffer.row = line_index;
+    let end_col = if chunk_start + width >= line_len {
+        line_len
+    } else {
+        chunk_start + width - 1
+    };
+    buffer.col = end_col;
 }
 
 /// A blank cell for parts of a region a translated frame does not cover.
@@ -248,6 +334,24 @@ pub fn draw_editor_pane(
     title: &str,
     colors: EditorColors,
 ) {
+    draw_editor_pane_with_focus(cells, rect, buffer, title, colors, true);
+}
+
+/// Draw the editor pane, optionally hiding the cursor when another pane owns
+/// input. `focus_border` tints the border when focused.
+pub fn draw_editor_pane_with_focus(
+    cells: &mut HashMap<(u16, u16), Glyph>,
+    rect: Rect,
+    buffer: &TextBuffer,
+    title: &str,
+    colors: EditorColors,
+    focused: bool,
+) {
+    let border_color = if focused {
+        RGB8::new(255, 220, 120)
+    } else {
+        colors.border
+    };
     if rect.width < 4 || rect.height < 3 {
         return;
     }
@@ -267,7 +371,7 @@ pub fn draw_editor_pane(
             } else {
                 ' '
             };
-            let fg = if character == ' ' { colors.fg } else { colors.border };
+            let fg = if character == ' ' { colors.fg } else { border_color };
             cells.insert((cx, cy), Glyph::new(character, fg, colors.bg));
         }
     }
@@ -277,7 +381,7 @@ pub fn draw_editor_pane(
         if cx >= rect.x + rect.width - 1 {
             break;
         }
-        cells.insert((cx, rect.y), Glyph::new(character, colors.border, colors.bg));
+        cells.insert((cx, rect.y), Glyph::new(character, border_color, colors.bg));
     }
 
     let inner_width = inner.width as usize;
@@ -285,7 +389,7 @@ pub fn draw_editor_pane(
     if inner_width == 0 || inner_height == 0 {
         return;
     }
-    let (visual_rows, cursor_visual_row, cursor_visual_col) =
+    let (visual_rows, _origins, cursor_visual_row, cursor_visual_col) =
         wrap_editor_rows(buffer, inner_width);
     let scroll = if cursor_visual_row < inner_height {
         0
@@ -308,17 +412,19 @@ pub fn draw_editor_pane(
         }
     }
 
-    let cursor_row = inner.y + (cursor_visual_row - scroll) as u16;
-    let cursor_col = inner.x + cursor_visual_col.min(inner_width - 1) as u16;
-    let character = visual_rows
-        .get(cursor_visual_row)
-        .and_then(|row| row.get(cursor_visual_col))
-        .map(|&(character, _)| character)
-        .unwrap_or(' ');
-    cells.insert(
-        (cursor_col, cursor_row),
-        Glyph::new(character, colors.bg, colors.cursor_bg),
-    );
+    if focused {
+        let cursor_row = inner.y + (cursor_visual_row - scroll) as u16;
+        let cursor_col = inner.x + cursor_visual_col.min(inner_width - 1) as u16;
+        let character = visual_rows
+            .get(cursor_visual_row)
+            .and_then(|row| row.get(cursor_visual_col))
+            .map(|&(character, _)| character)
+            .unwrap_or(' ');
+        cells.insert(
+            (cursor_col, cursor_row),
+            Glyph::new(character, colors.bg, colors.cursor_bg),
+        );
+    }
 }
 
 fn blend_rgb(a: RGB8, b: RGB8, t: f32) -> RGB8 {
@@ -330,9 +436,13 @@ fn blend_rgb(a: RGB8, b: RGB8, t: f32) -> RGB8 {
 /// Soft-wrap logical lines into visual rows of `width` cells. A faint newline
 /// marker occupies one cell at the end of every non-final logical line.
 /// Returns `(rows, cursor_row, cursor_col)`.
-fn wrap_editor_rows(buffer: &TextBuffer, width: usize) -> (Vec<Vec<(char, bool)>>, usize, usize) {
+fn wrap_editor_rows(
+    buffer: &TextBuffer,
+    width: usize,
+) -> (Vec<Vec<(char, bool)>>, Vec<(usize, usize)>, usize, usize) {
     let width = width.max(1);
     let mut rows: Vec<Vec<(char, bool)>> = Vec::new();
+    let mut origins: Vec<(usize, usize)> = Vec::new();
     let mut cursor_visual_row = 0;
     let mut cursor_visual_col = 0;
     for (line_index, line) in buffer.lines.iter().enumerate() {
@@ -344,13 +454,16 @@ fn wrap_editor_rows(buffer: &TextBuffer, width: usize) -> (Vec<Vec<(char, bool)>
         let line_start_row = rows.len();
         if cells.is_empty() {
             rows.push(Vec::new());
+            origins.push((line_index, 0));
         } else {
-            for chunk in cells.chunks(width) {
+            for (chunk_index, chunk) in cells.chunks(width).enumerate() {
                 rows.push(chunk.to_vec());
+                origins.push((line_index, (chunk_index * width).min(line.len())));
             }
             // A cursor at the end of a full final line needs a virtual next row.
             if is_last_line && cells.len() % width == 0 {
                 rows.push(Vec::new());
+                origins.push((line_index, line.len()));
             }
         }
         if line_index == buffer.row {
@@ -360,12 +473,13 @@ fn wrap_editor_rows(buffer: &TextBuffer, width: usize) -> (Vec<Vec<(char, bool)>
     }
     if rows.is_empty() {
         rows.push(Vec::new());
+        origins.push((buffer.row, 0));
     }
     if cursor_visual_row >= rows.len() {
         cursor_visual_row = rows.len() - 1;
         cursor_visual_col = rows[cursor_visual_row].len();
     }
-    (rows, cursor_visual_row, cursor_visual_col)
+    (rows, origins, cursor_visual_row, cursor_visual_col)
 }
 
 #[cfg(test)]
@@ -450,6 +564,58 @@ mod tests {
         let cursor = cells.get(&(3, 2)).copied().unwrap();
         assert_eq!(cursor.character, 'i');
         assert_eq!(cursor.bg_color, colors.cursor_bg);
+    }
+
+    #[test]
+    fn wrapped_vertical_navigation_moves_by_visual_row() {
+        let mut buffer = TextBuffer::new();
+        for c in "abcdefghij".chars() {
+            buffer.insert_char(c);
+        }
+        // Width 6 wraps as "abcdef" / "ghij"; cursor at row 0 col 3.
+        buffer.col = 3;
+        edit_buffer_with_width(&mut buffer, &Event::Key(Key::Down), Some(6));
+        assert_eq!((buffer.row, buffer.col), (0, 9), "down moves to same column next visual row");
+        edit_buffer_with_width(&mut buffer, &Event::Key(Key::Up), Some(6));
+        assert_eq!((buffer.row, buffer.col), (0, 3));
+        edit_buffer_with_width(&mut buffer, &Event::Key(Key::Down), Some(6));
+        edit_buffer_with_width(&mut buffer, &Event::Key(Key::End), Some(6));
+        assert_eq!(buffer.col, 10);
+        edit_buffer_with_width(&mut buffer, &Event::Key(Key::Home), Some(6));
+        assert_eq!(buffer.col, 6);
+    }
+
+    #[test]
+    fn clicking_the_editor_maps_to_a_wrapped_line_and_column() {
+        let mut buffer = TextBuffer::new();
+        for c in "abcdefghij".chars() {
+            buffer.insert_char(c);
+        }
+        editor_click_cursor(&mut buffer, 6, 4, 2, 1);
+        assert_eq!((buffer.row, buffer.col), (0, 8));
+        editor_click_cursor(&mut buffer, 6, 4, 4, 0);
+        assert_eq!((buffer.row, buffer.col), (0, 4));
+        // Clicking beyond the text clamps to the end of the logical line.
+        editor_click_cursor(&mut buffer, 6, 4, 5, 1);
+        assert_eq!((buffer.row, buffer.col), (0, 10));
+    }
+
+    #[test]
+    fn unfocused_editor_hides_cursor_but_focused_editor_shows_it() {
+        let buffer = TextBuffer::new();
+        let colors = EditorColors {
+            fg: RGB8::new(220, 220, 220),
+            bg: RGB8::new(10, 10, 10),
+            border: RGB8::new(100, 100, 100),
+            cursor_bg: RGB8::new(80, 80, 20),
+        };
+        let rect = Rect { x: 0, y: 0, width: 8, height: 5 };
+        let mut unfocused: HashMap<(u16, u16), Glyph> = HashMap::new();
+        draw_editor_pane_with_focus(&mut unfocused, rect, &buffer, "edit", colors, false);
+        assert_ne!(unfocused.get(&(1, 1)).unwrap().bg_color, colors.cursor_bg);
+        let mut focused: HashMap<(u16, u16), Glyph> = HashMap::new();
+        draw_editor_pane_with_focus(&mut focused, rect, &buffer, "edit", colors, true);
+        assert_eq!(focused.get(&(1, 1)).unwrap().bg_color, colors.cursor_bg);
     }
 
     #[test]
