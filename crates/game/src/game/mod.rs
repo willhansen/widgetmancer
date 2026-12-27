@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
+use std::rc::Rc;
 use std::time::Duration;
 
 use euclid::*;
@@ -199,7 +201,7 @@ pub struct Game {
     // function of the player square plus the static map. Grid/portals are
     // immutable after map setup, but the placement methods invalidate the
     // cache so mid-game map mutation can't render a stale view.
-    fov_cache: Option<(WorldSquare, FieldOfViewResult)>,
+    fov_cache: Option<(WorldSquare, Rc<FieldOfViewResult>)>,
 }
 
 /// Fixed seed for the gameplay RNG. Bump only with a snapshot-format note;
@@ -212,12 +214,30 @@ pub const GAME_RNG_SEED: u64 = 5;
 struct FrameFovBlockers<'a> {
     terrain: &'a VoxelGrid,
     player_altitude: i32,
+    /// One blocker set per distinct view-frame altitude. The recursive FOV
+    /// asks for the same offsets many times across portal paths; rebuilding
+    /// the terrain scan each time dominated raised-map FOVs.
+    cache: RefCell<HashMap<i32, Rc<SquareSet>>>,
+}
+
+impl<'a> FrameFovBlockers<'a> {
+    fn new(terrain: &'a VoxelGrid, player_altitude: i32) -> Self {
+        FrameFovBlockers {
+            terrain,
+            player_altitude,
+            cache: RefCell::new(HashMap::new()),
+        }
+    }
 }
 
 impl crate::fov_stuff::FovBlockerSource for FrameFovBlockers<'_> {
-    fn blockers_for_offset(&self, frame_altitude_offset: i32) -> SquareSet {
+    fn blockers_for_offset(&self, frame_altitude_offset: i32) -> Rc<SquareSet> {
+        if let Some(cached) = self.cache.borrow().get(&frame_altitude_offset) {
+            return Rc::clone(cached);
+        }
         let altitude = self.player_altitude + frame_altitude_offset;
-        self.terrain
+        let blockers: SquareSet = self
+            .terrain
             .solid_squares_at_altitude(FLOOR_TOP)
             .into_iter()
             .filter(|&square| self.terrain.ramp_at(square).is_none())
@@ -226,7 +246,12 @@ impl crate::fov_stuff::FovBlockerSource for FrameFovBlockers<'_> {
                     .surface_at(square)
                     .is_some_and(|top| top > altitude)
             })
-            .collect()
+            .collect();
+        let blockers = Rc::new(blockers);
+        self.cache
+            .borrow_mut()
+            .insert(frame_altitude_offset, Rc::clone(&blockers));
+        blockers
     }
 }
 
@@ -943,13 +968,20 @@ impl Game {
             (None, std::collections::HashSet::new())
         };
 
-        if let Some(fov) = player_fov.as_ref() {
+        if let Some(fov) = player_fov.as_deref() {
             self.graphics
                 .draw_portal_void_background(fov, &self.terrain, &drawn);
         }
         let occupied = self.terrain.occupied_squares();
         self.graphics
-            .draw_starfield(&occupied, player_fov.as_ref(), &drawn);
+            .draw_starfield(&occupied, player_fov.as_deref(), &drawn);
+        if self.graphics.apply_pending_terrain_layers() {
+            if let Some(fov) = player_fov.as_deref() {
+                self.graphics.overlay_floating_entities_at_altitude(fov);
+                let faced_direction = self.player_faced_direction();
+                self.graphics.draw_player_at_screen_center(faced_direction);
+            }
+        }
         self.graphics.clear_ui();
         if self.player_is_alive() {
             // Keep the border inside a viewport that had to shrink; the sight
@@ -1896,10 +1928,7 @@ impl Game {
         let start_square = self.player_square();
         let block_squares = self.fov_blockers();
         let portal_altitude_deltas = self.portal_altitude_deltas();
-        let blockers = FrameFovBlockers {
-            terrain: &self.terrain,
-            player_altitude: self.player_altitude(),
-        };
+        let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
         crate::fov_stuff::portal_aware_field_of_view_from_square_with_altitude(
             start_square,
             self.player_sight_radius,
@@ -2009,17 +2038,17 @@ impl Game {
     /// The player FOV for the draw pass, optionally served from the cache. The
     /// FOV is a pure function of the player square plus the static map, so it
     /// only needs recomputing when the player changes square.
-    fn player_fov_for_draw(&mut self) -> FieldOfViewResult {
+    fn player_fov_for_draw(&mut self) -> Rc<FieldOfViewResult> {
         if !self.fov_cache_enabled {
-            return self.player_field_of_view();
+            return Rc::new(self.player_field_of_view());
         }
         let square = self.player_square();
         let stale = self.fov_cache.as_ref().map(|(cached, _)| *cached) != Some(square);
         if stale {
             let fov = self.player_field_of_view();
-            self.fov_cache = Some((square, fov));
+            self.fov_cache = Some((square, Rc::new(fov)));
         }
-        self.fov_cache.as_ref().unwrap().1.clone()
+        Rc::clone(&self.fov_cache.as_ref().unwrap().1)
     }
 
     /// The player's FOV plus the flat portal-recursion trace (roadmap W.C).
@@ -2030,10 +2059,7 @@ impl Game {
         let start_square = self.player_square();
         let block_squares = self.fov_blockers();
         let portal_altitude_deltas = self.portal_altitude_deltas();
-        let blockers = FrameFovBlockers {
-            terrain: &self.terrain,
-            player_altitude: self.player_altitude(),
-        };
+        let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
         crate::fov_stuff::portal_aware_field_of_view_from_square_traced_with_altitude(
             start_square,
             self.player_sight_radius,

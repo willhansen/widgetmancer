@@ -128,6 +128,12 @@ impl QuarterTurnsAnticlockwise {
         // needs to be quarter turn, no eighths
         assert_eq!(is_diagonal(start), is_diagonal(end));
 
+        // Orthogonal directions are by far the common case (portal and screen
+        // frames). Mapping them directly avoids atan2/roundf in hot FOV queries.
+        if is_orthogonal(start) && is_orthogonal(end) {
+            return Self::from_vector(end) - Self::from_vector(start);
+        }
+
         let d_angle = start.to_f32().angle_to(end.to_f32());
         let quarter_turns = (d_angle.to_degrees() / 90.0).round() as i32;
         Self::new(quarter_turns)
@@ -1094,7 +1100,7 @@ pub struct SquareWithOrthogonalDir {
 
 impl SquareWithOrthogonalDir {
     pub fn direction_in_quarter_turns(&self) -> QuarterTurnsAnticlockwise {
-        QuarterTurnsAnticlockwise::from_start_and_end_directions(STEP_RIGHT, self.step.into())
+        QuarterTurnsAnticlockwise::from_vector(self.step.into())
     }
     pub fn from_square_and_step(square: WorldSquare, direction: WorldStep) -> Self {
         SquareWithOrthogonalDir {

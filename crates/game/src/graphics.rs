@@ -9,7 +9,7 @@ use rgb::RGB8;
 
 use glyph::glyph_constants::*;
 
-use crate::fov_stuff::{FieldOfViewResult, PositionedSquareVisibilityInFov};
+use crate::fov_stuff::{FieldOfViewResult, PositionedSquareVisibilityInFov, SquareVisibility};
 use crate::game::{
     ConveyorBelt, DeathCube, FloatingEntityId, FloatingEntityTrait, FloatingHunterDrone, VoxelGrid,
     VoxelMaterial, FLOOR_LAYER_Z,
@@ -141,6 +141,15 @@ impl FloorColorEnum {
     }
 }
 
+/// One projected terrain wall waiting to be composited into a target screen
+/// square. `mask` is already in screen orientation.
+struct TerrainLayer {
+    cell: ScreenBufferSquare,
+    face_glyphs: DoubleGlyph,
+    face_color: RGB8,
+    mask: SquareVisibility,
+}
+
 pub struct Graphics {
     pub screen: Screen,
     draw_buffer: HashMap<WorldSquare, DrawableEnum>,
@@ -178,6 +187,9 @@ pub struct Graphics {
     starfield: Starfield,
     /// Static border around the player's FOV. Stateless; see `fov_border`.
     fov_border: FovBorder,
+    /// Supplemental terrain walls queued for target cells the base pass could
+    /// not paint (hidden source columns and mixed direct/portal void edges).
+    pending_terrain_layers: Vec<TerrainLayer>,
     /// Screen-space overlay for UI content. Composited over the world pass and
     /// under the debug overlays; see `terminal_rendering::ui_layer`.
     ui: UiLayer,
@@ -213,6 +225,7 @@ impl Graphics {
             debug_overlay: DebugOverlayFlags::default(),
             starfield: Starfield::new(),
             fov_border: FovBorder::new(),
+            pending_terrain_layers: vec![],
             ui: UiLayer::new(terminal_width, terminal_height),
         };
         g.screen.fill_screen_buffer(BLACK);
@@ -388,6 +401,7 @@ impl Graphics {
         &mut self,
         field_of_view: &FieldOfViewResult,
     ) -> HashSet<ScreenBufferSquare> {
+        self.pending_terrain_layers.clear();
         let mut drawn: HashSet<ScreenBufferSquare> = HashSet::new();
         for screen_square in self.screen.all_screen_squares() {
             let world_square = self
@@ -473,6 +487,23 @@ impl Graphics {
                 Some((square, top_voxel, visibility))
             })
             .collect();
+        let frame_column_key = |square: WorldSquare, visibility: &PositionedSquareVisibilityInFov| {
+            let center = visibility.absolute_fov_center_square();
+            (
+                square.x,
+                square.y,
+                center[0],
+                center[1],
+                visibility
+                    .portal_rotation_from_relative_to_absolute
+                    .quarter_turns(),
+                visibility.frame_altitude_offset(),
+            )
+        };
+        let processed_frame_columns: HashSet<_> = columns
+            .iter()
+            .map(|(square, _, visibility)| frame_column_key(*square, visibility))
+            .collect();
         // Painter's order: far (small screen row) first, near (large) last, so a
         // nearer column overwrites the wall it stands in front of.
         columns.sort_by_key(|&(square, _, visibility)| {
@@ -542,31 +573,28 @@ impl Graphics {
                     // walls the frame gate had already dropped.
                     let resolved = field_of_view.resolved_visibility(wall_relative);
                     let base_frame_matches = resolved
-                        .map(|topmost| {
-                            topmost.absolute_fov_center_square()
-                                == visibility.absolute_fov_center_square()
-                        })
+                        .map(|topmost| topmost.same_view_frame(&visibility))
                         .unwrap_or(true);
                     let deepest_is_void = resolved
                         .map(|topmost| {
                             !self.draw_buffer.contains_key(&topmost.absolute_square())
                         })
                         .unwrap_or(false);
-                    let painted_frame_differs = FieldOfViewResult::sorted_by_draw_order(
-                        field_of_view.visibilities_of_relative_square(wall_relative),
-                    )
-                    .into_iter()
-                    .filter(|candidate| {
-                        self.draw_buffer.contains_key(&candidate.absolute_square())
-                    })
-                    .last()
-                    .map(|painted| {
-                        painted.absolute_fov_center_square()
-                            != visibility.absolute_fov_center_square()
-                    })
-                    .unwrap_or(false);
-                    let wall_frame_matches =
-                        base_frame_matches && !(deepest_is_void && painted_frame_differs);
+                    let wall_frame_matches = if base_frame_matches && deepest_is_void {
+                        let painted_frame_differs = FieldOfViewResult::sorted_by_draw_order(
+                            field_of_view.visibilities_of_relative_square(wall_relative),
+                        )
+                        .into_iter()
+                        .filter(|candidate| {
+                            self.draw_buffer.contains_key(&candidate.absolute_square())
+                        })
+                        .last()
+                        .map(|painted| !painted.same_view_frame(&visibility))
+                        .unwrap_or(false);
+                        !painted_frame_differs
+                    } else {
+                        base_frame_matches
+                    };
                     if wall_frame_matches && within_frame(wall_square) {
                         let color = tint_color(
                             lerp_rgb(
@@ -595,6 +623,18 @@ impl Graphics {
                     };
                     let top_square = apparent_cell + vec2(0, -(top_altitude - frame_altitude));
                     if !within_frame(top_square) {
+                        continue;
+                    }
+                    // A raised top shifts up into a row belonging to another
+                    // relative square; it may only paint there if that target
+                    // cell is owned by the same view frame (issue 0009/0033).
+                    let top_target_relative = visibility.relative_square()
+                        - toward_camera * (top_altitude - frame_altitude);
+                    let top_frame_matches = field_of_view
+                        .resolved_visibility(top_target_relative)
+                        .map(|target| target.same_view_frame(&visibility))
+                        .unwrap_or(true);
+                    if !top_frame_matches {
                         continue;
                     }
                     let maybe_top = field_of_view.drawable_at_relative_square(
@@ -664,7 +704,190 @@ impl Graphics {
                 }
             }
         }
+
+        // Supplemental walls for source columns/frames the base pass skipped:
+        // a column hidden behind a portal in its apparent cell can still have
+        // an exposed side projecting onto a direct-owned cell below the
+        // aperture (issue 0033 region 2). Only add cells the base pass did not
+        // paint; mixed direct/portal edges are limited to void-on-void cases
+        // so painted portal views keep their existing priority (issue 0018).
+        let root_frame = field_of_view.root_square();
+        for (frame_root, frame_rotation, frame_altitude_offset, frame_depth) in
+            field_of_view.view_frames_with_altitude()
+        {
+            if frame_root != root_frame
+                || frame_rotation.quarter_turns() != 0
+                || frame_altitude_offset != 0
+            {
+                continue;
+            }
+            for (&square, &top_voxel) in &surface_heights {
+                let relative_square = rotated_n_quarter_turns_counter_clockwise(
+                    square - frame_root,
+                    -frame_rotation.quarter_turns(),
+                );
+                let mut visibility = PositionedSquareVisibilityInFov::new_in_top_view(
+                    SquareVisibility::new_fully_visible(),
+                    square,
+                    relative_square,
+                );
+                visibility.portal_depth = frame_depth;
+                visibility.portal_rotation_from_relative_to_absolute = frame_rotation;
+                visibility.frame_altitude_offset = frame_altitude_offset;
+                if processed_frame_columns.contains(&frame_column_key(square, &visibility)) {
+                    continue;
+                }
+                let source_visibilities =
+                    field_of_view.visibilities_of_relative_square(relative_square);
+                if !source_visibilities
+                    .iter()
+                    .any(|v| v.frame_altitude_offset() != 0)
+                {
+                    continue;
+                }
+                let apparent_cell = self.screen.world_square_to_screen_buffer_square(
+                    field_of_view.root_square() + relative_square,
+                );
+                let frame_altitude = camera_altitude + frame_altitude_offset;
+                let toward_camera_abs = frame_rotation.rotate_vector(toward_camera);
+                let material = terrain.material_at(square);
+                let ramp_from_below = terrain
+                    .ramp_at(square)
+                    .is_some_and(|z| frame_altitude <= z);
+                for z in (FLOOR_LAYER_Z..=top_voxel).rev() {
+                    if !terrain.is_solid_at(square.x, square.y, z) {
+                        continue;
+                    }
+                    let neighbor = square + toward_camera_abs;
+                    if ramp_from_below || terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                        continue;
+                    }
+                    let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
+                    let wall_relative =
+                        relative_square + toward_camera * (frame_altitude - z);
+                    let Some(target_visibility) = field_of_view
+                        .matching_target_visibility(wall_relative, &visibility)
+                    else {
+                        continue;
+                    };
+                    if let Some(resolved) = field_of_view.resolved_visibility(wall_relative) {
+                        if !resolved.same_view_frame(&visibility) {
+                            let both_void_partial = resolved
+                                .square_visibility_in_absolute_frame()
+                                .is_partially_visible()
+                                && target_visibility
+                                    .square_visibility_in_absolute_frame()
+                                    .is_partially_visible()
+                                && !self
+                                    .draw_buffer
+                                    .contains_key(&resolved.absolute_square())
+                                && !self
+                                    .draw_buffer
+                                    .contains_key(&target_visibility.absolute_square());
+                            if !both_void_partial {
+                                continue;
+                            }
+                        }
+                    }
+                    if !within_frame(wall_square) || drawn.contains(&wall_square) {
+                        continue;
+                    }
+                    let tint_strength = if self.tint_portals {
+                        (0.1 * target_visibility.portal_depth() as f32).min(1.0)
+                    } else {
+                        0.0
+                    };
+                    let color = tint_color(
+                        lerp_rgb(
+                            TERRAIN_WALL_BASE,
+                            terrain_tint(material),
+                            wall_gradient_t(z, top_voxel),
+                        ),
+                        RED,
+                        tint_strength,
+                    );
+                    let wall = [
+                        Glyph::new(TERRAIN_WALL_CHAR, color, color),
+                        Glyph::new(TERRAIN_WALL_CHAR, color, color),
+                    ];
+                    let mask = target_visibility
+                        .square_visibility_in_relative_frame()
+                        .rotated(-rotation);
+                    if mask.is_fully_visible() {
+                        drawn.insert(wall_square);
+                    }
+                    self.pending_terrain_layers.push(TerrainLayer {
+                        cell: wall_square,
+                        face_glyphs: wall,
+                        face_color: color,
+                        mask,
+                    });
+                }
+            }
+        }
         drawn
+    }
+
+    /// Composite queued terrain walls over the already-painted base (portal
+    /// void tint/starfield). Full-cell faces overwrite; partial faces split
+    /// per character half using the angled-block vocabulary.
+    pub fn apply_pending_terrain_layers(&mut self) -> bool {
+        let layers = std::mem::take(&mut self.pending_terrain_layers);
+        let had_layers = !layers.is_empty();
+        for layer in layers {
+            if layer.mask.is_fully_visible() {
+                self.screen
+                    .draw_glyphs_straight_to_screen_square(layer.face_glyphs, layer.cell);
+                continue;
+            }
+            let buffer_squares = self
+                .screen
+                .screen_buffer_square_to_both_screen_buffer_character_squares(layer.cell);
+            let width = self.screen.terminal_width();
+            let height = self.screen.terminal_height();
+            let existing = buffer_squares.map(|pos| {
+                if pos.x >= 0 && pos.y >= 0 && pos.x < width && pos.y < height {
+                    self.screen.screen_buffer[pos.x as usize][pos.y as usize]
+                } else {
+                    Glyph::new(' ', WHITE, BLACK)
+                }
+            });
+            let bias_direction = layer
+                .mask
+                .visible_portion()
+                .expect("partial visibility has a half-plane")
+                .direction_away_from_plane();
+            let character_portions = layer.mask.split_into_character_visibilities();
+            let mut glyphs = existing;
+            for i in 0..2 {
+                match character_portions[i] {
+                    None => {
+                        glyphs[i] = Glyph::solid_fg(layer.face_color);
+                    }
+                    Some(character_visible_portion) => {
+                        if character_visible_portion.at_least_partially_covers_unit_square() {
+                            let character = half_plane_to_angled_block_character(
+                                character_visible_portion,
+                                bias_direction,
+                            );
+                            let base_color = existing[i]
+                                .get_solid_color()
+                                .unwrap_or(existing[i].bg_color);
+                            let base_color = if base_color == BLACK {
+                                OUT_OF_SIGHT_COLOR
+                            } else {
+                                base_color
+                            };
+                            glyphs[i] =
+                                Glyph::new(character, layer.face_color, base_color);
+                        }
+                    }
+                }
+            }
+            self.screen
+                .draw_glyphs_straight_to_screen_square(glyphs, layer.cell);
+        }
+        had_layers
     }
 
     /// The background color of a fully-visible top face: the floor pattern's existing

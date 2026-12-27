@@ -2,6 +2,28 @@
 
 ## Racetrack frame-time hotspots
 
+## Current status (2026-12-24)
+
+The player-FOV query path was flattened and cached, portal-frame rotation no
+longer uses `atan2` for orthogonal directions, and per-frame sight blockers are
+memoized per altitude offset. Release measurements on the sandbox host:
+
+| map | cache on | cache off |
+|-----|---------:|----------:|
+| cubes | 4.4 ms/frame | 11.3 ms/frame |
+| space-cubes | 1.6 ms/frame | 6.8 ms/frame |
+| giant-staircase | 1.3 ms/frame | 6.8 ms/frame |
+| racetrack | 3.8 ms/frame | 11.7 ms/frame |
+| hallways | 1.8 ms/frame | 6.8 ms/frame |
+| portals-and-death-cubes-demo | — | 5.6 ms/frame |
+
+All maps are now inside the ~21 ms frame budget even without the FOV cache.
+A single racetrack player-FOV computation is still ~8.3 ms (moving reuses no
+cache), so the portal-recursive construction and dominance-pruning approach
+below remain the next speed lever.
+
+The historical profile and prototypes below predate these changes.
+
 The racetrack map renders far over budget. Reproduce with the headless
 harness `crates/game/examples/profile_racetrack.rs`, which replays the real
 loop (`tick_realtime_effects` + a full headless draw per frame):

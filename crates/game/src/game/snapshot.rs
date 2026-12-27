@@ -167,7 +167,7 @@ fn write_file(path: &std::path::Path, contents: &str) {
 
 /// The rendered character grid as ANSI-colored text, one line per terminal
 /// row — the same encoding the blessed rendering tests use.
-fn screen_text(game: &Game) -> String {
+pub(crate) fn screen_text(game: &Game) -> String {
     let screen = &game.graphics.screen;
     let width = screen.terminal_width as usize;
     let height = screen.terminal_height as usize;

@@ -19,6 +19,8 @@
 //!   explain <dir> X Y     explain how screen cell (X,Y) got its glyph
 //!   invariants <dir>      FOV visibility-consistency violations
 //!   visibility-pairs <dir>  per-cell multi-visibility complementarity
+//!   serve <dir> [--socket <path>]  serve JSON-line headless session (stdio or Unix socket)
+//!   query <socket> <json>  send one JSON request to a live/headless Unix socket
 //!   minimize <dir> X Y [out]
 //!       Writes minimized JSON to `out` (default <dir>/minimized.json) and,
 //!       for a `*.json` out, a loadable `<out-dir>/game_state.json` plus
@@ -38,7 +40,7 @@ use game::game::snapshot::debug;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|simulate|verify-issues|minimize> <dir> [args]\n\
+        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|simulate|verify-issues|serve|query|minimize> <dir> [args]\n\
          \n\
          Prefer the repo-root wrapper, which rebuilds from source:\n\
          ./snapshot-tool <args>\n\
@@ -49,6 +51,8 @@ fn usage() -> ExitCode {
          render-at <dir> [--player X Y] [--rotate N]\n\
          simulate  <dir> --keys <chars> [--render-each]\n\
          verify-issues [<dir>...]         render must match screen.txt and differ from screen.pre-fix.txt\n\
+         serve <dir> [--socket <path>]   JSON-line headless session (stdio or Unix socket)\n\
+         query <socket> <json>           send one JSON request to a Unix socket server\n\
          \n\
          Requires the `debug-tools` feature:\n\
          cargo run -p game --features debug-tools --bin snapshot_tool -- <args>"
@@ -71,6 +75,29 @@ fn main() -> ExitCode {
             }
             Err(error) => {
                 eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if command == "query" {
+        let Some(path) = args.get(1) else {
+            return usage();
+        };
+        let json_text = args.get(2).cloned().unwrap_or_else(|| "{\"cmd\":\"state\"}".to_string());
+        let request: serde_json::Value = match serde_json::from_str(&json_text) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("invalid JSON: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match game::headless::send_unix_request(Path::new(path), &request) {
+            Ok(response) => {
+                println!("{}", response);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -197,6 +224,39 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "serve" => {
+            let mut socket = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--socket" {
+                    socket = args.get(i + 1).map(PathBuf::from);
+                    i += 2;
+                } else if let Some(path) = args[i].strip_prefix("--socket=") {
+                    socket = Some(PathBuf::from(path));
+                    i += 1;
+                } else {
+                    return usage();
+                }
+            }
+            let mut session = match game::headless::HeadlessSession::from_snapshot_dir(&dir) {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let result = match socket {
+                Some(path) => game::headless::serve_unix_session(&mut session, &path),
+                None => game::headless::serve_stdio(&mut session),
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "minimize" => {
             let mut positionals: Vec<&String> = Vec::new();
             let mut options = debug::MinimizeOptions::default();

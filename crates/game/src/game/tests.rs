@@ -3574,6 +3574,103 @@
     }
 
     #[test]
+    fn mixed_portal_edge_cells_composite_direct_wall_over_portal_view() {
+        // Issue 0033 region 2: on the giant staircase, the top step's south
+        // wall projects down into rows where the portal view overlays some
+        // cells. Direct-only cells were missing their voxel sides, while mixed
+        // edge cells must keep the direct wall half over the portal half.
+        let mut game = set_up_giant_staircase_game();
+        game.place_player(point2(7, 10));
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let fov = game.player_field_of_view();
+        let cell = |rel: WorldStep| {
+            screen.world_square_to_screen_buffer_square(fov.root_square() + rel)
+        };
+
+        // Direct-owned wall cells outside the aperture now show the wall.
+        for rel in [WorldStep::new(-1, -6), WorldStep::new(-2, -8)] {
+            let glyphs = screen.get_glyphs_at_screen_square(cell(rel));
+            assert_eq!(
+                glyphs[0].character, '▒',
+                "direct-owned target {rel:?} should show the staircase wall"
+            );
+        }
+
+        // Mixed edge cell: direct partial visibility + portal partial
+        // visibility. It shows the wall color on the direct portion over the
+        // portal background, not a blank/whole-cell portal view.
+        let mixed = screen.get_glyphs_at_screen_square(cell(WorldStep::new(-2, -6)));
+        assert_ne!(mixed[0].character, ' ');
+        assert_ne!(
+            mixed[0].fg_color, mixed[0].bg_color,
+            "mixed edge cell should keep both wall and portal portions"
+        );
+
+        // Portal-only cell stays free of the projected direct wall.
+        let portal_only =
+            screen.get_glyphs_at_screen_square(cell(WorldStep::new(-3, -7)));
+        assert_ne!(portal_only[0].character, '▒');
+    }
+
+    #[test]
+    fn raised_top_does_not_paint_into_a_portal_owned_target_cell() {
+        // A raised column's top shifts upward into a different relative cell.
+        // If that target cell belongs to another portal frame, the top face
+        // must not overwrite it (line-of-sight doc: projection grants no
+        // ownership). Place a portal on the player's north face so the cell
+        // the raised top projects into is portal-owned, while the column
+        // itself is visible directly to the east.
+        let mut game = set_up_nxn_game(20);
+        let player = point2(5, 7);
+        let column = point2(7, 7);
+        game.place_player(player);
+        game.fill_column(column, 3);
+        let entrance = SquareWithOrthogonalDir::from_square_and_step(player, STEP_UP.into());
+        let exit = SquareWithOrthogonalDir::from_square_and_step(point2(10, 10), STEP_UP.into());
+        game.place_single_sided_one_way_portal(entrance, exit);
+        game.draw_headless_now();
+
+        let fov = game.player_field_of_view();
+        let source_relative = column - player;
+        let source_visibility = fov
+            .resolved_visibility(source_relative)
+            .expect("source column visible directly");
+        assert_eq!(source_visibility.portal_depth(), 0);
+
+        let toward_camera = game
+            .graphics
+            .screen
+            .screen_step_to_world_step(SCREEN_STEP_DOWN);
+        let top_altitude = 3;
+        let frame_altitude = game.player_altitude() + source_visibility.frame_altitude_offset();
+        let target_relative =
+            source_relative - toward_camera * (top_altitude - frame_altitude);
+        let target_visibility = fov
+            .resolved_visibility(target_relative)
+            .expect("projected top target cell visible through portal");
+        assert!(
+            !source_visibility.same_view_frame(&target_visibility),
+            "test setup: target must be owned by a different view frame"
+        );
+
+        let top_square = game
+            .graphics
+            .screen
+            .world_square_to_screen_buffer_square(fov.root_square() + source_relative)
+            + ScreenBufferStep::new(0, -(top_altitude - frame_altitude));
+        assert_ne!(
+            game.graphics
+                .screen
+                .get_glyphs_at_screen_square(top_square)[0]
+                .character,
+            UPPER_ONE_EIGHTH_BLOCK,
+            "a raised top must not draw over a cell owned by another portal frame"
+        );
+    }
+
+    #[test]
     fn raised_column_seen_only_through_a_portal_is_drawn_at_the_apparent_cell() {
         // Issue 0009: a raised column visible only through a portal must be
         // raised at the portal's apparent cell, not at its absolute projection
@@ -3893,6 +3990,22 @@
         assert_eq!(game.player_square(), point2(35, 10));
         assert_eq!(game.surface_at(point2(35, 10)), Some(3));
         assert_eq!(game.player_faced_direction(), STEP_DOWN.into());
+        game.draw_headless_now();
+    }
+
+    #[test]
+    fn pillars_map_is_a_flat_10x10_board_with_three_pillars() {
+        let mut game = Game::new(20, 10, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut game, Some("pillars"));
+        assert_eq!(game.grid_extent(), GridExtent::new(10, 10));
+        assert_eq!(game.player_square(), point2(5, 1));
+        for square in [point2(2, 5), point2(5, 5), point2(8, 5)] {
+            assert!(game.surface_at(square).is_some());
+        }
+        assert_eq!(game.surface_at(point2(2, 5)), Some(1));
+        assert_eq!(game.surface_at(point2(5, 5)), Some(3));
+        assert_eq!(game.surface_at(point2(8, 5)), Some(5));
+        assert_eq!(game.surface_at(point2(1, 1)), Some(0), "flat floor");
         game.draw_headless_now();
     }
 

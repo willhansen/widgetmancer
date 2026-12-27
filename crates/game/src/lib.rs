@@ -37,7 +37,7 @@ use crate::piece::PieceType;
 pub mod fov_stuff;
 pub mod game;
 pub mod graphics;
-mod inputmap;
+pub(crate) mod inputmap;
 pub mod logical_time;
 pub mod piece;
 pub mod portal_geometry;
@@ -51,6 +51,9 @@ pub mod utils_for_tests;
 /// The complete glyph vocabulary, for font-fallback tooling (debug-tools only).
 #[cfg(feature = "debug-tools")]
 pub mod glyph_vocabulary;
+/// Headless session host + JSON query/control protocol (debug-tools only).
+#[cfg(feature = "debug-tools")]
+pub mod headless;
 
 pub use logical_time::LogicalTime;
 
@@ -210,7 +213,7 @@ pub fn set_up_map_by_name(game: &mut Game, map_name: Option<&str>) {
         "hallways" => game.set_up_portal_pair_hallways_map(),
         "numbered-boxes" => game.set_up_numbered_boxes_map(),
         unknown => {
-            panic!("Unknown map '{unknown}'. Known maps: cubes, space-cubes, giant-staircase, racetrack, hallways, numbered-boxes, portals-and-death-cubes-demo.")
+            panic!("Unknown map '{unknown}'. Known maps: cubes, space-cubes, giant-staircase, pillars, racetrack, hallways, numbered-boxes, portals-and-death-cubes-demo.")
         }
     }
 }
@@ -239,6 +242,7 @@ pub fn do_everything(
     map_name: Option<String>,
     load_path: Option<PathBuf>,
     fov_toggles: FovToggles,
+    debug_socket: Option<PathBuf>,
 ) {
     let (width, height) = termion::terminal_size().unwrap();
 
@@ -284,6 +288,18 @@ pub fn do_everything(
     // editor owns the terminal.
     let (event_receiver, _input_pause) = set_up_input_thread();
 
+    #[cfg(feature = "debug-tools")]
+    let live_requests = match debug_socket.as_ref() {
+        Some(path) => match crate::headless::start_unix_live_server(path.clone()) {
+            Ok(receiver) => Some(receiver),
+            Err(error) => {
+                eprintln!("Could not start live debug socket: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+
     let mut wrapped_terminal: &mut Option<Box<dyn Write>> = &mut Some(Box::new(writable));
 
     //let pawn_pos = game.player_position() + LEFT_I.cast_unit() * 3; game.place_piece(Piece::pawn(), pawn_pos) .expect("Failed to place pawn");
@@ -314,6 +330,7 @@ pub fn do_everything(
     let mut epoch = Instant::now();
     let mut prev_logical_time = LogicalTime::ZERO;
     let mut input_history: Vec<InputRecord> = Vec::new();
+    let mut live_frame_id: u64 = 0;
     // The issue-report overlay, if open. While it is, gameplay is frozen and
     // events are routed to it instead of the input map.
     #[cfg(feature = "report")]
@@ -341,6 +358,20 @@ pub fn do_everything(
         prev_logical_time = logical_now;
         // Stamp animations spawned while handling this iteration's input.
         game.borrow_graphics_mut().set_current_time(logical_now);
+
+        #[cfg(feature = "debug-tools")]
+        if let Some(live_requests) = live_requests.as_ref() {
+            for request in live_requests.try_iter() {
+                let response = crate::headless::handle_live_request(
+                    &mut game,
+                    &mut input_map,
+                    logical_now,
+                    live_frame_id,
+                    request.request,
+                );
+                let _ = request.reply.send(response);
+            }
+        }
 
         #[cfg(feature = "report")]
         let mut file_requested = false;
@@ -417,6 +448,7 @@ pub fn do_everything(
         if !report_open {
             game.tick_realtime_effects(delta);
             game.draw(&mut wrapped_terminal, logical_now);
+            live_frame_id = live_frame_id.wrapping_add(1);
         }
 
         // Filing: create the numbered dir + snapshot, then wrap the typed

@@ -154,12 +154,15 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
   are wrapped in `PartialVisibilityDrawable`, which uses angled block characters
   per character half.
 - `load_screen_buffer_from_terrain` (raised boards) uses `resolved_visibility`
-  for column tops and checks each projected wall's target cell against the
-  source column's frame (`absolute_fov_center_square`), dropping cross-frame
-  walls. Because `resolved_visibility` currently picks the deepest portal
-  visibility last, mixed direct/portal edge cells can lose their direct wall;
-  full partial compositing for those cells is still a follow-up (issue 0033
-  region 2), and the `M` cells above are the target behavior.
+  for column tops and gates projected tops and walls on the target cell's view
+  frame (`same_view_frame`: root square, rotation, and altitude offset),
+  dropping cross-frame projections. A supplementary pass also restores direct
+  walls from source columns hidden in the root visibility by an
+  altitude-shifted portal view: target cells with a matching frame receive the
+  wall, mixed direct/portal void edges split by mask, and existing painted
+  portal views keep priority (issue 0033 region 2). General partial edge
+  compositing remains limited to these cases; the `M` cells above are the
+  target behavior.
 
 ## Code map
 
@@ -169,7 +172,9 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
 - `crates/game/src/fov_stuff.rs` — `FieldOfViewResult`,
   `PositionedSquareVisibilityInFov`, `SquareVisibility`,
   `visibilities_of_relative_square`, `sorted_by_draw_order`,
-  `resolved_visibility`, `drawable_at_relative_square`.
+  `resolved_visibility`, `same_view_frame`, `drawable_at_relative_square`
+  (visibilities are indexed flat on first query; the draw cache shares one
+  `Rc<FieldOfViewResult>`).
 - `crates/game/src/graphics.rs` — `load_screen_buffer_from_fov` (flat path),
   `load_screen_buffer_from_terrain` (oblique forward voxel pass),
   `draw_portal_void_background`.

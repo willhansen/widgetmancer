@@ -9,6 +9,67 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Headless session and live query protocol
+
+### game: add headless session and JSON query protocol
+
+- Added `game::headless::HeadlessSession`, a deterministic headless host owning
+  `Game`, input map, logical clock, and frame counter, with render/step/input
+  methods and structured query APIs (`state`, `explain_cell`, `screen_explain`,
+  `fov_trace`, `invariants`).
+- Added a newline-delimited JSON protocol over stdio and Unix sockets, plus
+  `game --headless [--socket <path>]`, `snapshot_tool serve`, and
+  `snapshot_tool query`.
+- Added `--debug-socket <path>` on the terminal game: a listener thread forwards
+  read/query/input requests to the main game loop, evaluated at frame
+  boundaries against the live terminal-owned state through the same `InputMap`.
+- Added socket/channel round-trip and protocol tests; documented the protocol
+  in `docs/HEADLESS_API.md`.
+- Verified: workspace tests and snapshot fixture checks all pass.
+
+---
+
+## 2026-12-27 — Portal-edge walls and pillars map
+
+### game: fix portal-edge walls and add pillars map
+
+- Added a supplemental terrain wall pass for source columns hidden in the root
+  visibility by an altitude-shifted portal view. Target cells with a matching
+  frame receive the projected wall; mixed direct/portal void edge cells split
+  by coverage mask, while existing painted portal views keep their priority
+  (issue 0033 region 2).
+- Queued supplemental walls are composited after the portal void/starfield
+  base so partial cells overlay the right background, then floating entities
+  and the player arrow are restored on top.
+- Added the `pillars` map: a flat 10x10 board with 1x1 pillars of heights 1, 3,
+  and 5, plus its launch script and CLI map listings.
+- Added regression tests for mixed portal-edge wall compositing (shown to fail
+  pre-fix) and the pillars map layout.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
+## 2026-12-24 — Fast FOV queries and view-frame ownership
+
+### game: speed up FOV queries and gate projected faces by view frame
+
+- Flattened `FieldOfViewResult` visibility queries into a lazy per-relative-square
+  index and shared the cached FOV via `Rc`, removing recursive sub-view traversal
+  per screen cell. Release measurements: racetrack 21.1 -> 3.8 ms/frame with
+  cache (29.2 -> 11.7 ms/frame uncached), cubes 9.4 -> 4.4 ms/frame.
+- Added an orthogonal fast path for quarter-turn direction math, memoized
+  per-altitude FOV blockers, and skipped unnecessary wall frame scans.
+- Added `same_view_frame` (root square + rotation + altitude) and gated raised top
+  faces as well as projected walls on the target cell's owning frame.
+- Added regression tests for mixed target-frame top faces (shown to fail
+  pre-fix) and view-frame identity; updated `docs/LINE_OF_SIGHT.md` status and
+  `docs/PERFORMANCE.md` with current measurements.
+- Verified: `cargo test --workspace --features game/debug-tools`,
+  `./snapshot-tool diff snapshot/`, and `./snapshot-tool verify-issues` all OK.
+
+---
+
 ## 2026-12-24 — Review and tighten line-of-sight guide
 
 ### docs: tighten and correct line-of-sight guide
