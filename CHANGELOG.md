@@ -9,6 +9,50 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Sloped ramp sides and occlusion diagnostics
+
+### game: render sloped ramp side faces and document expected occlusions
+
+- Ramp columns no longer skip all camera-facing walls when viewed from below:
+  lower solid voxels render full wall faces, and the ramp's top voxel layer
+  renders only the half-square on its higher side so the side reads as a slope
+  rather than a regular block or a missing hole (issue 0044 region 2). The
+  player's own lower-level ramp still suppresses its block-like side.
+- Updated `ramp_viewed_from_below_has_no_camera_facing_wall` to
+  `ramp_viewed_from_below_has_sloped_side_not_regular_block`, and added
+  regression `ramp_staircase_side_shows_sloped_top_half_and_lower_walls`
+  (shown to fail pre-fix).
+- Documented expected occlusion behavior with tests: issue 0039's tall pillar
+  is fully hidden behind the middle pillar, and issue 0041's bottom-step portal
+  region is legitimately blocked by the higher step at its frame altitude.
+  Issue 0044 region 3's angled tops are faithful partial-visibility glyphs.
+- Updated `docs/LINE_OF_SIGHT.md`.
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
+## 2026-12-27 — Clip partial portal void and wall layers to visibility masks
+
+### game: clip partial portal void backgrounds and walls to target masks
+
+- Added shared `composite_visibility_clipped_glyphs`: fully covered character
+  halves take the layer fill; partial halves keep the existing background and
+  draw the angled-block edge in the layer color.
+- Portal-void backgrounds now clip to the resolved visibility mask instead of
+  tinting whole partial cells (issue 0042).
+- Base walls now clip to the target cell's owning visibility mask. Partial base
+  walls composite immediately in painter order and are tracked as partial base
+  walls so a complementary direct/portal frame can fill the other side without
+  portal tint leaking across the line (issue 0043).
+- Added regressions `partial_portal_void_background_uses_angled_edge` and
+  `partial_wall_is_clipped_to_portal_mask_without_tinting_direct_side` (both
+  shown to fail pre-fix).
+- Re-blessed portal fixtures 0004–0019 and 0025 for the intentional angled
+  partial-edge rendering; updated `docs/LINE_OF_SIGHT.md`.
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
 ## 2026-12-27 — Dim centered player arrow behind foreground geometry
 
 ### game: dim player arrow when occluded by foreground

@@ -24,3 +24,12 @@ now also checks a rotated *screen* (view rotation 1), which fails against the
 rotation-less mapping.
 
 `screen.pre-fix.txt` keeps the captured (wrong-axis) render.
+
+## Post-fix re-bless (2026-12-27)
+
+Partial visibility layers now clip to their owning half-plane with
+angled-block edges: portal-void background tint no longer washes whole partial
+cells (issue 0042), and projected walls clip to the target cell mask so
+complementary direct/portal sides can share a cell without tint leaking across
+the portal line (issue 0043). `screen.txt` re-blessed; `screen.pre-fix.txt`
+unchanged.

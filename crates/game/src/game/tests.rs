@@ -4010,6 +4010,29 @@
     }
 
     #[test]
+    fn pillars_middle_occludes_tall_pillar_behind_it() {
+        // Issue 0039: from (3, 5), the height-3 pillar at (5, 5) fully hides
+        // the height-5 pillar at (8, 5) along the same row; no FOV visibility
+        // or terrain draw event should reach it.
+        let mut game = Game::new(120, 40, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut game, Some("pillars"));
+        game.place_player_with_direction(point2(3, 5), STEP_RIGHT);
+        game.draw_headless_now();
+        let fov = game.player_field_of_view();
+        assert!(
+            fov.visibilities_of_relative_square(WorldStep::new(5, 0)).is_empty(),
+            "the tall pillar behind the middle pillar should be out of FOV"
+        );
+        let screen = &game.graphics().screen;
+        let tall_cell = screen.world_square_to_screen_buffer_square(point2(8, 5));
+        let tall_glyphs = screen.get_glyphs_at_screen_square(tall_cell);
+        assert!(
+            tall_glyphs[0].bg_color == BLACK && tall_glyphs[1].bg_color == BLACK,
+            "the hidden tall pillar must not paint a top face into its screen cell"
+        );
+    }
+
+    #[test]
     fn shifted_pillar_tops_use_full_target_cell_not_partial_source_glyph() {
         // Issues 0037/0038/0040: a pillar's top projects up into a fully
         // visible target cell, but the source cell's partial visibility glyph
@@ -4062,6 +4085,121 @@
             arrow[0].fg_color, PLAYER_COLOR,
             "occluded player arrow should be dimmed/tinted toward foreground"
         );
+    }
+
+    #[test]
+    fn partial_portal_void_background_uses_angled_edge() {
+        // Issue 0042: portal-void tint on a partially portal-owned cell must
+        // be clipped to the visibility mask with an angled boundary, not fill
+        // the whole cell's background.
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(9, 10));
+        game.draw_headless_now();
+        let cell = game
+            .graphics()
+            .screen
+            .world_square_to_screen_buffer_square(point2(-3, 3));
+        let glyphs = game
+            .graphics()
+            .screen
+            .get_glyphs_at_screen_square(cell);
+        assert_ne!(glyphs[0].character, ' ');
+        assert_ne!(
+            glyphs[0].fg_color, glyphs[0].bg_color,
+            "angled portal-void boundary should separate tinted and direct sides"
+        );
+    }
+
+    #[test]
+    fn partial_wall_is_clipped_to_portal_mask_without_tinting_direct_side() {
+        // Issue 0043: a base wall from a portal frame must not paint the whole
+        // mixed cell with portal tint. It is clipped to the portal half-plane,
+        // and the complementary direct wall fills the direct side untinted.
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(7, 10));
+        game.draw_headless_now();
+        let cell = game
+            .graphics()
+            .screen
+            .world_square_to_screen_buffer_square(point2(6, 6));
+        let glyphs = game
+            .graphics()
+            .screen
+            .get_glyphs_at_screen_square(cell);
+        assert_ne!(glyphs[0].character, ' ');
+        assert!(
+            glyphs[0].fg_color.b > glyphs[0].fg_color.r,
+            "direct wall side should keep untinted blue-grey color, got {:?}",
+            glyphs[0].fg_color
+        );
+        assert!(
+            glyphs[1].fg_color.b > glyphs[1].fg_color.r,
+            "complementary full character should also be untinted, got {:?}",
+            glyphs[1].fg_color
+        );
+    }
+
+    #[test]
+    fn lower_step_portal_view_is_blocked_by_higher_step_at_its_altitude() {
+        // Issue 0041: the clipped-off left region is viewed through the top
+        // portal into the bottom step's altitude (-6 offset => altitude 1).
+        // The next staircase step at (44, 10) is solid above that altitude, so
+        // it occludes the region; leaving it untinted is expected.
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(9, 10));
+        game.draw_headless_now();
+        let fov = game.player_field_of_view();
+        let relative = WorldStep::new(-20, 0);
+        assert!(
+            fov.visibilities_of_relative_square(relative).is_empty(),
+            "portal sub-view at bottom-step altitude is blocked by the higher step"
+        );
+        let screen = &game.graphics().screen;
+        let cell = screen.world_square_to_screen_buffer_square(point2(-11, 10));
+        let glyphs = screen.get_glyphs_at_screen_square(cell);
+        assert_eq!(glyphs[0].bg_color, BLACK);
+        assert_eq!(glyphs[1].bg_color, BLACK);
+    }
+
+    #[test]
+    fn ramp_staircase_side_shows_sloped_top_half_and_lower_walls() {
+        // Issue 0044 region 2: a ramp column at the staircase edge is still a
+        // solid column; only its top voxel layer slopes off on the lower half.
+        // Suppressing all of its walls left a hole in the staircase side.
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(35, 10));
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let ramp_ground = screen.world_square_to_screen_buffer_square(point2(31, 7));
+        let top_side = screen.get_glyphs_at_screen_square(ramp_ground);
+        assert_eq!(
+            top_side[0].character, '▒',
+            "higher half of the ramp top voxel should show a wall face"
+        );
+        assert_ne!(
+            top_side[1].character, '▒',
+            "lower half of the ramp top voxel should slope away"
+        );
+        for row in 1..=3 {
+            let lower =
+                screen.get_glyphs_at_screen_square(ramp_ground + ScreenBufferStep::new(0, row));
+            assert_eq!(
+                lower[0].character, '▒',
+                "solid wall below the ramp should be visible on row offset {row}"
+            );
+            assert_eq!(
+                lower[1].character, '▒',
+                "solid wall below the ramp should fill both halves on row offset {row}"
+            );
+        }
     }
 
     #[test]
@@ -4318,7 +4456,7 @@
     }
 
     #[test]
-    fn ramp_viewed_from_below_has_no_camera_facing_wall() {
+    fn ramp_viewed_from_below_has_sloped_side_not_regular_block() {
         let mut game = set_up_nxn_game(12);
         game.terrain.clear_floor();
         game.fill_column(point2(4, 5), 1);
@@ -4331,13 +4469,20 @@
 
         let screen = &game.graphics().screen;
         let ramp_ground = screen.world_square_to_screen_buffer_square(point2(5, 5));
-        for offset in [ScreenBufferStep::new(0, 0), ScreenBufferStep::new(0, 1)] {
-            assert_ne!(
-                screen.get_glyphs_at_screen_square(ramp_ground + offset)[0].character,
-                '▒',
-                "a ramp viewed from below must not paint a block-like side wall"
-            );
-        }
+        let top_side = screen.get_glyphs_at_screen_square(ramp_ground);
+        assert_ne!(
+            top_side[0].character, '▒',
+            "the ramp's high side must not paint a full block-like top row"
+        );
+        assert_eq!(
+            top_side[1].character, '▒',
+            "the ramp's higher character half should show the sloped side"
+        );
+        let lower_side = screen.get_glyphs_at_screen_square(ramp_ground + ScreenBufferStep::new(0, 1));
+        assert_eq!(
+            lower_side[0].character, '▒',
+            "solid column below the ramp still has a wall face"
+        );
     }
 
     #[test]

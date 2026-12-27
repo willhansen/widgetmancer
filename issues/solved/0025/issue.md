@@ -136,3 +136,12 @@ by the consolidated issue 0029 (and ROADMAP items 15/17), not a tint defect.
 `screen.pre-fix.txt` is the original capture; `screen.txt` is the current render.
 
 Moved to `issues/solved/0025`.
+
+## Post-fix re-bless (2026-12-27)
+
+Partial visibility layers now clip to their owning half-plane with
+angled-block edges: portal-void background tint no longer washes whole partial
+cells (issue 0042), and projected walls clip to the target cell mask so
+complementary direct/portal sides can share a cell without tint leaking across
+the portal line (issue 0043). `screen.txt` re-blessed; `screen.pre-fix.txt`
+unchanged.

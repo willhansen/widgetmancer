@@ -32,3 +32,12 @@ Fixed by giving each occupied square its own material as the draw-buffer base
 Regression test `partial_top_on_a_raised_column_uses_the_material_not_the_floor`
 (fails pre-fix). `screen.pre-fix.txt` is the original capture; `screen.txt` is
 the fixed render.
+
+## Post-fix re-bless (2026-12-27)
+
+Partial visibility layers now clip to their owning half-plane with
+angled-block edges: portal-void background tint no longer washes whole partial
+cells (issue 0042), and projected walls clip to the target cell mask so
+complementary direct/portal sides can share a cell without tint leaking across
+the portal line (issue 0043). `screen.txt` re-blessed; `screen.pre-fix.txt`
+unchanged.

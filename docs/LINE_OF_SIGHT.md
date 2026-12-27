@@ -156,13 +156,36 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
 - `load_screen_buffer_from_terrain` (raised boards) uses `resolved_visibility`
   for column tops and gates projected tops and walls on the target cell's view
   frame (`same_view_frame`: root square, rotation, and altitude offset),
-  dropping cross-frame projections. A supplementary pass also restores direct
-  walls from source columns hidden in the root visibility by an
-  altitude-shifted portal view: target cells with a matching frame receive the
-  wall, mixed direct/portal void edges split by mask, and existing painted
-  portal views keep priority (issue 0033 region 2). General partial edge
-  compositing remains limited to these cases; the `M` cells above are the
-  target behavior.
+  dropping cross-frame projections.
+- Partial cells share `composite_visibility_clipped_glyphs` in `graphics.rs`:
+  fully covered character halves take the layer fill, while partially covered
+  halves draw the angled-block edge in the layer color over the existing cell
+  background. This is used by portal-void backgrounds, base walls, and the
+  queued supplemental-wall layers.
+- Portal-void background tint (`draw_portal_void_background`) clips to the
+  resolved visibility mask; partial portal cells no longer tint the whole cell
+  (issue 0042).
+- Base walls clip to the target cell's owning visibility mask. A partial base
+  wall is composited immediately (preserving painter order) and recorded as a
+  partial base wall so a supplementary frame (direct vs portal edge) can fill
+  the complementary side later (issue 0043).
+- A supplementary pass restores direct walls from source columns hidden in the
+  root visibility by an altitude-shifted portal view: target cells with a
+  matching frame receive the wall, mixed direct/portal void edges split by
+  mask, and existing full-cell painted portal views keep priority (issue 0033
+  region 2).
+- Ramp columns render their vertical side in two parts: lower solid voxels get
+  normal wall faces, while the ramp's top voxel layer covers only the
+  half-square on its higher side (the side facing the higher neighbor), giving a
+  sloped top edge rather than a rectangular block side. The player's own
+  lower-level ramp tile still suppresses its camera-facing wall so the centered
+  player presentation is not covered by a block-like underside (issues
+  0035.2/0044 region 2).
+- Partially visible shifted top faces keep their angled-block representation
+  (issue 0044 region 3): those cells are genuinely partial in FOV because
+  adjacent staircase blockers shadow each other from the player's altitude.
+- The `M` cells above are the target behavior; remaining gaps are height/face
+  visibility (hidden faces behind blockers/apertures) rather than mask splitting.
 
 ## Code map
 

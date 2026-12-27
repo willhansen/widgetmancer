@@ -17,7 +17,7 @@ use crate::game::{
 };
 use crate::graphics::drawable::{
     ArrowDrawable, BrailleDrawable, ConveyorBeltDrawable, Drawable, DrawableEnum,
-    LayeredDrawable, OffsetSquareDrawable, SolidColorDrawable, PartialVisibilityDrawable, TextDrawable,
+    LayeredDrawable, OffsetSquareDrawable, SolidColorDrawable, TextDrawable,
     remap_floating_square_drawables_through_portals,
 };
 use crate::graphics::screen::{
@@ -142,6 +142,87 @@ impl FloorColorEnum {
     }
 }
 
+/// Composite a masked face/background over the glyphs already in a cell.
+/// Fully covered character halves take `full_glyph`; partially covered
+/// halves keep the cell's underlying color and draw the angled-block edge in
+/// `visible_color`. This is the shared vocabulary used by
+/// every partial visibility layer (void background, walls, supplemental).
+fn composite_visibility_clipped_glyphs(
+    existing: DoubleGlyph,
+    mask: SquareVisibility,
+    full_glyph: Glyph,
+    visible_color: RGB8,
+) -> DoubleGlyph {
+    let bias_direction = mask
+        .visible_portion()
+        .expect("partial visibility has a half-plane")
+        .direction_away_from_plane();
+    let character_portions = mask.split_into_character_visibilities();
+    [0, 1].map(|i| match character_portions[i] {
+        None => full_glyph,
+        Some(portion) => {
+            if portion.at_least_partially_covers_unit_square() {
+                let character = half_plane_to_angled_block_character(portion, bias_direction);
+                let base_color = existing[i]
+                    .get_solid_color()
+                    .unwrap_or(existing[i].bg_color);
+                Glyph::new(character, visible_color, base_color)
+            } else {
+                existing[i]
+            }
+        }
+    })
+}
+
+/// Which character halves of a ramp column's top voxel are solid toward the
+/// viewer. A ramp tile's top layer only covers the half-square on its higher
+/// side; the lower side slopes away. Returns `None` if no slope axis can be
+/// determined from the surrounding columns.
+fn ramp_upper_direction(
+    terrain: &VoxelGrid,
+    square: WorldSquare,
+    ramp_z: i32,
+) -> Option<WorldStep> {
+    for dir in [STEP_UP, STEP_DOWN, STEP_LEFT, STEP_RIGHT] {
+        let neighbor = square + dir;
+        if terrain.ramp_at(neighbor) == Some(ramp_z) {
+            continue;
+        }
+        let opposite = square - dir;
+        if terrain.is_solid_at(neighbor.x, neighbor.y, ramp_z)
+            && !terrain.is_solid_at(opposite.x, opposite.y, ramp_z)
+        {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+fn composite_wall_face_glyphs(
+    existing: DoubleGlyph,
+    target_mask: SquareVisibility,
+    face_coverage: [bool; 2],
+    face_color: RGB8,
+    face_glyphs: DoubleGlyph,
+) -> DoubleGlyph {
+    let mut glyphs = if target_mask.is_fully_visible() {
+        face_glyphs
+    } else {
+        composite_visibility_clipped_glyphs(
+            existing,
+            target_mask,
+            Glyph::solid_fg(face_color),
+            face_color,
+        )
+    };
+    for i in 0..2 {
+        if !face_coverage[i] {
+            glyphs[i] = existing[i];
+        }
+    }
+    glyphs
+}
+
 /// One projected terrain wall waiting to be composited into a target screen
 /// square. `mask` is already in screen orientation.
 struct TerrainLayer {
@@ -153,6 +234,7 @@ struct TerrainLayer {
     source_relative: Option<WorldStep>,
     frame: Option<TraceViewFrame>,
     z: Option<i32>,
+    char_coverage: [bool; 2],
 }
 
 fn trace_frame_of(visibility: &PositionedSquareVisibilityInFov) -> TraceViewFrame {
@@ -369,6 +451,54 @@ impl Graphics {
                 glyph_after: Some(after_pair),
             });
         }
+    }
+
+    fn ramp_top_face_character_coverage(
+        &self,
+        square: WorldSquare,
+        ramp_z: i32,
+        visibility: &PositionedSquareVisibilityInFov,
+        terrain: &VoxelGrid,
+        toward_camera_abs: WorldStep,
+    ) -> [bool; 2] {
+        let Some(upper) = ramp_upper_direction(terrain, square, ramp_z) else {
+            return [true, true];
+        };
+        if upper == toward_camera_abs {
+            return [true, true];
+        }
+        if upper == -toward_camera_abs {
+            return [false, false];
+        }
+        let relative_upper = visibility
+            .portal_rotation_from_absolute_to_relative()
+            .rotate_vector(upper);
+        let screen_step = self.screen.world_step_to_screen_step(relative_upper);
+        if screen_step.x > 0 {
+            [false, true]
+        } else if screen_step.x < 0 {
+            [true, false]
+        } else {
+            [true, true]
+        }
+    }
+
+    fn glyphs_at_screen_square_or_black(
+        &self,
+        square: ScreenBufferSquare,
+    ) -> DoubleGlyph {
+        let buffer_squares = self
+            .screen
+            .screen_buffer_square_to_both_screen_buffer_character_squares(square);
+        let width = self.screen.terminal_width();
+        let height = self.screen.terminal_height();
+        buffer_squares.map(|pos| {
+            if pos.x >= 0 && pos.y >= 0 && pos.x < width && pos.y < height {
+                self.screen.screen_buffer[pos.x as usize][pos.y as usize]
+            } else {
+                Glyph::new(' ', WHITE, BLACK)
+            }
+        })
     }
 
     fn note_center_world_writer(
@@ -667,6 +797,9 @@ impl Graphics {
         sight_radius: u32,
     ) -> HashSet<ScreenBufferSquare> {
         let mut drawn: HashSet<ScreenBufferSquare> = HashSet::new();
+        // Cells painted by a masked base wall. Supplemental walls from a
+        // complementary frame are still allowed to fill the other half.
+        let mut partial_base_walls: HashSet<ScreenBufferSquare> = HashSet::new();
         let rotation = self.screen.rotation().quarter_turns();
         let toward_camera = self.screen.screen_step_to_world_step(SCREEN_STEP_DOWN);
         let center = self.screen.screen_center_as_screen_buffer_square();
@@ -754,7 +887,6 @@ impl Graphics {
                 .rotate_vector(toward_camera);
             let material = terrain.material_at(square);
             let ramp_z = terrain.ramp_at(square);
-            let ramp_from_below = ramp_z.is_some_and(|z| frame_altitude <= z);
             // The player's own ramp is drawn at the altitude they are standing
             // on (its lower level), not at the upper surface, so the ramp glyph
             // stays under the centered player arrow. Other ramps viewed from
@@ -768,7 +900,21 @@ impl Graphics {
                     continue;
                 }
                 let neighbor = square + toward_camera_abs;
-                if !ramp_from_below && !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                let neighbor_is_solid = terrain.is_solid_at(neighbor.x, neighbor.y, z);
+                let face_coverage = if neighbor_is_solid || ramp_under_player_lower {
+                    [false, false]
+                } else if ramp_z == Some(z) {
+                    self.ramp_top_face_character_coverage(
+                        square,
+                        z,
+                        &visibility,
+                        terrain,
+                        toward_camera_abs,
+                    )
+                } else {
+                    [true, true]
+                };
+                if !neighbor_is_solid && face_coverage != [false, false] {
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell
@@ -819,7 +965,6 @@ impl Graphics {
                     if !self.terrain_walls {
                         // Debug-only isolation: leave the cell untouched.
                     } else if wall_frame_matches && within_frame(wall_square) {
-                        let glyph_before = self.trace_glyph_snapshot(wall_square);
                         let color = tint_color(
                             lerp_rgb(
                                 TERRAIN_WALL_BASE,
@@ -833,8 +978,35 @@ impl Graphics {
                             Glyph::new(TERRAIN_WALL_CHAR, color, color),
                             Glyph::new(TERRAIN_WALL_CHAR, color, color),
                         ];
+                        // The wall is clipped to the target cell's owning
+                        // visibility mask. A partial target queues a masked
+                        // layer instead of painting the whole cell, so a
+                        // complementary frame (direct vs portal edge) can
+                        // occupy the other side (issue 0043).
+                        let target_mask = resolved
+                            .map(|target| {
+                                target
+                                    .square_visibility_in_relative_frame()
+                                    .rotated(-rotation)
+                            })
+                            .unwrap_or_else(SquareVisibility::new_fully_visible);
+                        let full_face = target_mask.is_fully_visible()
+                            && face_coverage == [true, true];
+                        let glyph_before = self.trace_glyph_snapshot(wall_square);
+                        let glyphs = if full_face {
+                            wall
+                        } else {
+                            let existing = self.glyphs_at_screen_square_or_black(wall_square);
+                            composite_wall_face_glyphs(
+                                existing,
+                                target_mask,
+                                face_coverage,
+                                color,
+                                wall,
+                            )
+                        };
                         self.screen
-                            .draw_glyphs_straight_to_screen_square(wall, wall_square);
+                            .draw_glyphs_straight_to_screen_square(glyphs, wall_square);
                         self.note_center_world_writer(wall_square, Some(square), color);
                         self.record_trace(
                             wall_square,
@@ -846,12 +1018,18 @@ impl Graphics {
                             Some(z),
                             wall_mask_desc,
                             format!(
-                                "target_rel({},{}) painter_order",
-                                wall_relative.x, wall_relative.y
+                                "target_rel({},{}) painter_order partial={} coverage={:?}",
+                                wall_relative.x,
+                                wall_relative.y,
+                                !target_mask.is_fully_visible() || face_coverage != [true, true],
+                                face_coverage
                             ),
                             glyph_before,
                         );
                         drawn.insert(wall_square);
+                        if !target_mask.is_fully_visible() || face_coverage != [true, true] {
+                            partial_base_walls.insert(wall_square);
+                        }
                     } else {
                         let reason = if !within_frame(wall_square) {
                             "out_of_frame"
@@ -1122,15 +1300,27 @@ impl Graphics {
                 let frame_altitude = camera_altitude + frame_altitude_offset;
                 let toward_camera_abs = frame_rotation.rotate_vector(toward_camera);
                 let material = terrain.material_at(square);
-                let ramp_from_below = terrain
-                    .ramp_at(square)
-                    .is_some_and(|z| frame_altitude <= z);
+                let ramp_z = terrain.ramp_at(square);
                 for z in (FLOOR_LAYER_Z..=top_voxel).rev() {
                     if !terrain.is_solid_at(square.x, square.y, z) {
                         continue;
                     }
                     let neighbor = square + toward_camera_abs;
-                    if ramp_from_below || terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                    if terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                        continue;
+                    }
+                    let face_coverage = if ramp_z == Some(z) {
+                        self.ramp_top_face_character_coverage(
+                            square,
+                            z,
+                            &visibility,
+                            terrain,
+                            toward_camera_abs,
+                        )
+                    } else {
+                        [true, true]
+                    };
+                    if face_coverage == [false, false] {
                         continue;
                     }
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
@@ -1164,7 +1354,10 @@ impl Graphics {
                     if rejected_reason.is_none() && !within_frame(wall_square) {
                         rejected_reason = Some("out_of_frame");
                     }
-                    if rejected_reason.is_none() && drawn.contains(&wall_square) {
+                    if rejected_reason.is_none()
+                        && drawn.contains(&wall_square)
+                        && !partial_base_walls.contains(&wall_square)
+                    {
                         rejected_reason = Some("target_already_drawn");
                     }
                     if let Some(reason) = rejected_reason {
@@ -1215,6 +1408,7 @@ impl Graphics {
                         source_relative: Some(relative_square),
                         frame: Some(trace_frame_of(&visibility)),
                         z: Some(z),
+                        char_coverage: face_coverage,
                     });
                 }
             }
@@ -1230,7 +1424,7 @@ impl Graphics {
         let had_layers = !layers.is_empty();
         for layer in layers {
             let glyph_before = self.trace_glyph_snapshot(layer.cell);
-            if layer.mask.is_fully_visible() {
+            if layer.mask.is_fully_visible() && layer.char_coverage == [true, true] {
                 self.screen
                     .draw_glyphs_straight_to_screen_square(layer.face_glyphs, layer.cell);
                 self.note_center_world_writer(layer.cell, layer.source_square, layer.face_color);
@@ -1248,63 +1442,36 @@ impl Graphics {
                 );
                 continue;
             }
-            let buffer_squares = self
-                .screen
-                .screen_buffer_square_to_both_screen_buffer_character_squares(layer.cell);
-            let width = self.screen.terminal_width();
-            let height = self.screen.terminal_height();
-            let existing = buffer_squares.map(|pos| {
-                if pos.x >= 0 && pos.y >= 0 && pos.x < width && pos.y < height {
-                    self.screen.screen_buffer[pos.x as usize][pos.y as usize]
-                } else {
-                    Glyph::new(' ', WHITE, BLACK)
-                }
-            });
-            let bias_direction = layer
-                .mask
-                .visible_portion()
-                .expect("partial visibility has a half-plane")
-                .direction_away_from_plane();
-            let character_portions = layer.mask.split_into_character_visibilities();
-            let mut glyphs = existing;
-            for i in 0..2 {
-                match character_portions[i] {
-                    None => {
-                        glyphs[i] = Glyph::solid_fg(layer.face_color);
-                    }
-                    Some(character_visible_portion) => {
-                        if character_visible_portion.at_least_partially_covers_unit_square() {
-                            let character = half_plane_to_angled_block_character(
-                                character_visible_portion,
-                                bias_direction,
-                            );
-                            let base_color = existing[i]
-                                .get_solid_color()
-                                .unwrap_or(existing[i].bg_color);
-                            let base_color = if base_color == BLACK {
-                                OUT_OF_SIGHT_COLOR
-                            } else {
-                                base_color
-                            };
-                            glyphs[i] =
-                                Glyph::new(character, layer.face_color, base_color);
-                        }
-                    }
-                }
-            }
+            let existing = self.glyphs_at_screen_square_or_black(layer.cell);
+            let glyphs = composite_wall_face_glyphs(
+                existing,
+                layer.mask,
+                layer.char_coverage,
+                layer.face_color,
+                layer.face_glyphs,
+            );
             self.screen
                 .draw_glyphs_straight_to_screen_square(glyphs, layer.cell);
             self.note_center_world_writer(layer.cell, layer.source_square, layer.face_color);
+            let clipped = !layer.mask.is_fully_visible();
             self.record_trace(
                 layer.cell,
                 LayerKind::SupplementalWall,
-                LayerAction::Clipped,
+                if clipped {
+                    LayerAction::Clipped
+                } else {
+                    LayerAction::Applied
+                },
                 layer.source_square,
                 layer.source_relative,
                 layer.frame,
                 layer.z,
                 trace_mask(&layer.mask),
-                "pending terrain layer clipped to target mask",
+                if clipped {
+                    "pending terrain layer clipped to target mask"
+                } else {
+                    "pending terrain layer clipped to ramp slope"
+                },
                 glyph_before,
             );
         }
@@ -1836,9 +2003,23 @@ impl Graphics {
             let strength = (0.1 * visibility.portal_depth() as f32).min(1.0);
             let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
             let glyph_before = self.trace_glyph_snapshot(screen_square);
-            let glyph = Glyph::new(' ', WHITE, color);
-            self.screen
-                .draw_glyphs_straight_to_screen_square([glyph, glyph], screen_square);
+            let mask = visibility
+                .square_visibility_in_relative_frame()
+                .rotated(-self.screen.rotation().quarter_turns());
+            let fill = Glyph::new(' ', WHITE, color);
+            if mask.is_fully_visible() {
+                self.screen
+                    .draw_glyphs_straight_to_screen_square([fill, fill], screen_square);
+            } else {
+                // Partial portal-void coverage: tint only the portal side and
+                // use an angled-block boundary so tint does not spill past the
+                // portal line (issue 0042).
+                let existing = self.glyphs_at_screen_square_or_black(screen_square);
+                let glyphs =
+                    composite_visibility_clipped_glyphs(existing, mask, fill, color);
+                self.screen
+                    .draw_glyphs_straight_to_screen_square(glyphs, screen_square);
+            }
             self.record_trace(
                 screen_square,
                 LayerKind::PortalVoidBackground,
