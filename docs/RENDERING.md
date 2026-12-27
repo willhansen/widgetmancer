@@ -57,17 +57,29 @@ and transparency (`bg_transparent`) lets lower layers show through.
 `Game::update_screen_from_draw_buffer`:
 
 1. Fill `Screen::screen_buffer` with black.
-2. If the player is alive: center the screen on the player and call
-   `Graphics::load_screen_buffer_from_fov(player_field_of_view())`.
+2. If the player is alive: center the screen on the player, set the camera
+   altitude to the player's surface altitude, and obtain the cached FOV.
+   Raised grids (`max_top_altitude() > 1`) use
+   `Graphics::load_screen_buffer_from_terrain` to paint the whole scene
+   (tops, walls, floor, portal views); flat grids use
+   `Graphics::load_screen_buffer_from_fov` (layered flat drawables). Floating
+   entities at altitude are overlaid, then the centered player arrow is drawn.
    Otherwise fall back to
    `load_screen_buffer_from_absolute_positions_in_draw_buffer` (direct
    world→screen mapping, no visibility shading — used on the death screen).
-3. `Graphics::draw_starfield` paints the off-grid void (see below).
-4. `Graphics::clear_ui`, then draw UI content into the screen-space
+3. `Graphics::draw_portal_void_background` tints portal-depth void cells
+   (and shadows attributed to a visible portal-depth blocker), clipped to the
+   resolved visibility mask.
+4. `Graphics::draw_starfield` paints stars into visible, undrawn void cells
+   and partial visibility halves (see below).
+5. `Graphics::apply_pending_terrain_layers` composites supplemental terrain
+   walls queued by the raised pass; if layers were applied, floating entities
+   and the centered player are re-overlaid.
+6. `Graphics::clear_ui`, then draw UI content into the screen-space
    `UiLayer` (the FOV border among it), then `Graphics::composite_ui` blends
    it over the screen buffer (see [UI layer](#ui-layer-screen-space)).
-5. `Graphics::draw_debug_overlays` (no-op unless enabled).
-6. `Graphics::display(writer)` diffs and writes (see below).
+7. `Graphics::draw_debug_overlays` (no-op unless enabled).
+8. `Graphics::display(writer)` diffs and writes (see below).
 
 Headless variants (`draw_headless_now`, `display_headless`) run the same
 pipeline with `writer = None`; tests inspect the buffers instead of a
@@ -76,9 +88,11 @@ terminal.
 ## Off-grid starfield
 
 The black beyond the grid's extent is filled by a procedural starfield
-(`crates/game/src/graphics/starfield.rs`). It only writes cells whose world
-square is off-grid, so it composes after the FOV pass without touching the
-grid. There are three depth layers; each is anchored at a fraction
+(`crates/game/src/graphics/starfield.rs`). It writes visible void cells that
+the FOV pass did not draw, deciding board-vs-void at the FOV-resolved absolute
+square (so portal views of off-board void get stars and portal views of board
+squares do not); partial visibility halves with angled boundary glyphs are
+skipped. There are three depth layers; each is anchored at a fraction
 (`parallax`) of the **view frame's** motion, so near layers slide further than
 far ones as the player moves, plus a slow linear drift so the field keeps moving
 while standing still. Stars come from an infinite hashed lattice — moving or
@@ -159,9 +173,12 @@ with the flat checkerboard (issue 0013). Writes are clamped to the FOV frame
 
 A wall voxel is written up to `camera_altitude - z` rows below the stack's
 occlusion-checked top cell, so that wall cell is checked separately: it must
-resolve to the *same view frame* as the stack (`absolute_fov_center_square`)
-before the wall is drawn, otherwise a directly visible cube's wall would paint
-into cells a portal resolves to void or another region (issues 0010/0011). A
+resolve to the *same view frame* as the stack (root square, rotation, and
+altitude offset via `same_view_frame`) before the wall is drawn, otherwise a
+directly visible cube's wall would paint into cells a portal resolves to void
+or another region (issues 0010/0011). Partial target cells clip four layers
+(tops, base walls, supplemental walls, portal-void background) to the owning
+visibility half-plane. A
 `ConveyorBelt` top face is composited over the material base rather than
 background-recolored, so its own black background is preserved (issue 0012).
 

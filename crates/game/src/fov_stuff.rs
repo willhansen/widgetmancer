@@ -34,6 +34,13 @@ impl FovBlockerSource for FixedBlockers {
 
 const NARROWEST_VIEW_CONE_ALLOWED_IN_DEGREES: f32 = 0.001;
 
+/// Tint strength added per portal crossing (saturating at 1.0), shared by
+/// drawable tinting, terrain walls/tops, portal void backgrounds, shadows,
+/// and the starfield so every portal-depth layer uses the same ramp.
+pub fn portal_tint_strength(portal_depth: u32) -> f32 {
+    (0.1 * portal_depth as f32).min(1.0)
+}
+
 #[derive(Clone, Copy, Constructor)]
 pub struct SquareVisibility {
     visible_portion: Option<LocalSquareHalfPlane>,
@@ -49,12 +56,6 @@ impl SquareVisibility {
     pub fn is_only_nearly_fully_visible(&self, tolerance: f32) -> bool {
         self.visible_portion
             .is_some_and(|v: LocalSquareHalfPlane| v.fully_covers_expanded_unit_square(-tolerance))
-    }
-    // TODO: does this exclude fully visible?
-    pub fn is_at_least_partially_visible(&self) -> bool {
-        self.visible_portion.is_some_and(|visible_half_plane| {
-            visible_half_plane.at_least_partially_covers_unit_square()
-        })
     }
     pub fn is_nearly_or_fully_visible(&self, tolerance: f32) -> bool {
         self.is_fully_visible() || self.is_only_nearly_fully_visible(tolerance)
@@ -158,15 +159,12 @@ impl SquareVisibility {
         }
     }
     pub fn is_about_complementary_to(&self, other: Self) -> bool {
-        return if self.is_fully_visible() {
-            !other.is_at_least_partially_visible()
-        } else if other.is_fully_visible() {
-            !self.is_at_least_partially_visible()
-        } else {
-            self.visible_portion
-                .unwrap()
-                .is_about_complementary_to(other.visible_portion.unwrap(), 1e-6)
-        };
+        match (self.visible_portion, other.visible_portion) {
+            (Some(mine), Some(theirs)) => mine.is_about_complementary_to(theirs, 1e-6),
+            // A fully visible square's complement is empty, which is not a
+            // representable visibility; it is never complementary to anything.
+            _ => false,
+        }
     }
 
     pub fn is_visually_complementary_to(&self, other: Self) -> bool {
@@ -716,13 +714,6 @@ impl FieldOfViewResult {
             .max_by_key(Self::draw_order_key)
     }
 
-    /// The absolute square actually seen at `relative_square`, chosen in the
-    /// same draw order the renderer uses (topmost visibility last). A portal
-    /// can map an apparent on-board square to off-board void and vice versa,
-    /// so callers that ask "is this cell board or void?" must use this rather
-    /// than the portal-unaware `root + relative_square` projection.
-    ///
-    /// Returns `None` when the relative square is not visible at all.
     /// Topmost visibility at `relative_square` whose view frame matches
     /// `source` (root square, rotation, and altitude).
     pub fn matching_target_visibility(
@@ -791,38 +782,33 @@ impl FieldOfViewResult {
         frames
     }
 
+    /// The absolute square actually seen at `relative_square`, chosen in the
+    /// same draw order the renderer uses (topmost visibility last). A portal
+    /// can map an apparent on-board square to off-board void and vice versa,
+    /// so callers that ask "is this cell board or void?" must use this rather
+    /// than the portal-unaware `root + relative_square` projection.
+    ///
+    /// Returns `None` when the relative square is not visible at all.
     pub fn resolved_absolute_square(&self, relative_square: WorldStep) -> Option<WorldSquare> {
         self.resolved_visibility(relative_square)
             .map(|visibility| visibility.absolute_square())
     }
 
-    /// Every view frame in this result: the root and accumulated rotation of
-    /// this view, then of every (recursively) transformed sub-view. A
-    /// portal-heavy scene can reach the same region at several depths, so the
-    /// result is deduplicated and sorted to keep the starfield's per-frame pass
-    /// deterministic.
-    ///
-    /// The rotation is what maps a frame offset back to a primary offset
-    /// (`primary = rotate_{-rotation}(frame_offset)`); it comes from composing
-    /// `view_transform_to(..).rotation()` down the sub-view tree.
+    /// Every view frame in this result as `(root, rotation)`, derived from the
+    /// same flattened visibilities as [`view_frames_with_altitude`]. A
+    /// portal-heavy scene can reach the same region through several frames or
+    /// depths; deduplicating by root and rotation keeps the starfield's
+    /// per-frame pass deterministic. Altitude is deliberately omitted because
+    /// the starfield's parallax depends only on camera position and rotation.
     pub fn view_frames(&self) -> Vec<(WorldSquare, QuarterTurnsAnticlockwise)> {
-        let mut frames = Vec::new();
-        self.collect_view_frames(QuarterTurnsAnticlockwise::default(), &mut frames);
+        let mut frames: Vec<_> = self
+            .view_frames_with_altitude()
+            .into_iter()
+            .map(|(root, rotation, _altitude, _depth)| (root, rotation))
+            .collect();
         frames.sort_by_key(|(square, rotation)| (square.x, square.y, rotation.quarter_turns()));
         frames.dedup();
         frames
-    }
-
-    fn collect_view_frames(
-        &self,
-        rotation_from_root: QuarterTurnsAnticlockwise,
-        out: &mut Vec<(WorldSquare, QuarterTurnsAnticlockwise)>,
-    ) {
-        out.push((self.root_square(), rotation_from_root));
-        for sub_fov in &self.transformed_sub_fovs {
-            let step = self.view_transform_to(sub_fov).rotation();
-            sub_fov.collect_view_frames(rotation_from_root + step, out);
-        }
     }
 
     pub fn visibilities_of_absolute_square(
@@ -1049,8 +1035,7 @@ impl FieldOfViewResult {
                 if tint_portals {
                     drawable = drawable.tinted(
                         RED,
-                        //number_to_color(positioned_visibility.portal_depth()),
-                        (0.1 * positioned_visibility.portal_depth() as f32).min(1.0),
+                        portal_tint_strength(positioned_visibility.portal_depth()),
                     );
                 }
                 drawable
@@ -2162,6 +2147,17 @@ mod tests {
 
         let combined_partial = partial_1.combined_increasing_visibility(&partial_2);
         assert!(combined_partial.is_fully_visible());
+    }
+
+    #[test]
+    fn fully_visible_square_is_not_complementary_to_anything() {
+        let full = SquareVisibility::new_fully_visible();
+        let top = SquareVisibility::top_half_visible();
+        let bottom = SquareVisibility::bottom_half_visible();
+        assert!(!full.is_about_complementary_to(full));
+        assert!(!full.is_about_complementary_to(top));
+        assert!(!top.is_about_complementary_to(full));
+        assert!(top.is_about_complementary_to(bottom));
     }
 
     #[test]

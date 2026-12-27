@@ -4,7 +4,8 @@
 
 use color_hex::color_from_hex;
 use game::fov_stuff::{
-    FieldOfViewResult, MappedSquare, PositionedSquareVisibilityInFov, SquareVisibility,
+    portal_tint_strength, FieldOfViewResult, MappedSquare, PositionedSquareVisibilityInFov,
+    SquareVisibility,
 };
 use game::set_up_input_thread_given_sender;
 use itertools::Itertools;
@@ -760,7 +761,7 @@ let template:  [[[char;2];5];5] =
     }
     fn default_portal_tint(color: RGB8, depth: u32) -> RGB8 {
         let tint = RED;
-        let strength = (0.1 * depth as f32).min(1.0);
+        let strength = portal_tint_strength(depth);
         tint_color(color, tint, strength)
     }
     fn rainbow_tint(color: RGB8, depth: u32) -> RGB8 {
@@ -769,7 +770,7 @@ let template:  [[[char;2];5];5] =
         }
         let rainbow = [RED, ORANGE, YELLOW, GREEN, CYAN, BLUE, MAGENTA];
         let tint = rainbow[(depth.saturating_sub(1) as usize).rem_euclid(rainbow.len())];
-        let strength = (0.1 * depth as f32).min(1.0);
+        let strength = portal_tint_strength(depth);
         tint_color(color, tint, strength)
     }
     fn rainbow_solid(color: RGB8, depth: u32) -> RGB8 {

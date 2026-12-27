@@ -9,6 +9,58 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Consolidate line-of-sight and portal helpers
+
+### game: consolidate FOV blockers, frames, and portal tint strength
+
+- Added `VoxelGrid::sight_blockers_above(altitude)` as the single definition of
+  a sight-blocking column (solid at the gameplay block layer, not a ramp, top
+  above the viewer). Replaced the duplicate computations in
+  `Game::fov_blockers`, `FrameFovBlockers`, `portal_shadow_blocker`, and
+  `fov_frame_diagnostics`.
+- Unified `FieldOfViewResult::view_frames()` to derive from
+  `view_frames_with_altitude()` instead of a second recursive traversal, and
+  factored the duplicated player-FOV setup behind
+  `Game::compute_player_field_of_view`.
+- Extracted `portal_tint_strength(depth)` for the repeated `0.1 * depth`
+  saturation rule used by flat drawables, terrain walls/tops, portal void
+  tinting, shadows, and the starfield.
+- Fixed `SquareVisibility::is_about_complementary_to` to return false when
+  either side is fully visible (the complement of a full square is empty), and
+  removed the unused/misnamed `is_at_least_partially_visible` helper; added a
+  regression test.
+- Corrected stale doc comments in `Graphics::load_screen_buffer_from_terrain`,
+  `FieldOfViewResult::resolved_absolute_square`, `docs/LINE_OF_SIGHT.md`, and
+  `docs/RENDERING.md` (raised pass order, portal-void/starfield passes, and the
+  per-cell portal-depth ownership caveat).
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
+## 2026-12-27 — Preserve partial portal-edge colors and starfield boundaries
+
+### game: preserve partial-layer colors and keep starfield off portal edges
+
+- Clipped partial visibility layers now use the underlying angled glyph's
+  foreground color as the new background instead of its black fill. A direct
+  wall clipped over a portal wall or portal-void tint therefore shows the
+  portal color on the complementary half rather than black (issues 0051/0052).
+- The starfield now skips character halves that are only partially covered by
+  the cell's visibility mask, so stars no longer overwrite half of an
+  angled-block portal boundary glyph and distort the edge line (issue 0050).
+  Fully covered halves of split cells still receive stars.
+- Added regressions
+  `portal_edge_starfield_does_not_break_partial_boundary_glyphs` and
+  `clipped_wall_preserves_underlying_portal_color_in_partial_cell` (both shown
+  to fail pre-fix).
+- Re-blessed solved portal fixtures 0004, 0006–0019, and 0025, whose
+  `screen.txt` snapshots had baked in stars overwriting partial boundary
+  glyphs; `screen.pre-fix.txt` files are unchanged.
+- Updated `docs/LINE_OF_SIGHT.md`.
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
 ## 2026-12-27 — Ramps as floor tiles and portal shadow tint attribution
 
 ### game: simplify ramps to floor tiles and inherit blocker portal tint in shadows

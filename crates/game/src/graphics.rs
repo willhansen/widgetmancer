@@ -9,7 +9,9 @@ use rgb::RGB8;
 
 use glyph::glyph_constants::*;
 
-use crate::fov_stuff::{FieldOfViewResult, PositionedSquareVisibilityInFov, SquareVisibility};
+use crate::fov_stuff::{
+    portal_tint_strength, FieldOfViewResult, PositionedSquareVisibilityInFov, SquareVisibility,
+};
 use crate::render_trace::{FrameTrace, LayerAction, LayerKind, TraceEvent, TraceViewFrame};
 use crate::game::{
     ConveyorBelt, DeathCube, FloatingEntityId, FloatingEntityTrait, FloatingHunterDrone, VoxelGrid,
@@ -163,9 +165,19 @@ fn composite_visibility_clipped_glyphs(
         Some(portion) => {
             if portion.at_least_partially_covers_unit_square() {
                 let character = half_plane_to_angled_block_character(portion, bias_direction);
-                let base_color = existing[i]
-                    .get_solid_color()
-                    .unwrap_or(existing[i].bg_color);
+                // Existing content may itself be an angled partial glyph
+                // whose visible half is drawn in its foreground color over a
+                // black/underlying background (e.g. a portal wall or portal
+                // void tint). Use that foreground color as the base so the
+                // complementary half of this cell shows the other layer
+                // instead of black (issues 0051/0052).
+                let base_color = existing[i].get_solid_color().unwrap_or_else(|| {
+                    if existing[i].has_fg() {
+                        existing[i].fg_color
+                    } else {
+                        existing[i].bg_color
+                    }
+                });
                 Glyph::new(character, visible_color, base_color)
             } else {
                 existing[i]
@@ -199,17 +211,7 @@ fn portal_shadow_blocker(
         }
         let target = frame_root + local_relative;
         let blockers = blocker_cache.entry(altitude_offset).or_insert_with(|| {
-            let altitude = player_altitude + altitude_offset;
-            terrain
-                .solid_squares_at_altitude(FLOOR_TOP)
-                .into_iter()
-                .filter(|square| terrain.ramp_at(*square).is_none())
-                .filter(|square| {
-                    terrain
-                        .surface_at(*square)
-                        .is_some_and(|top| top > altitude)
-                })
-                .collect()
+            terrain.sight_blockers_above(player_altitude + altitude_offset)
         });
         let mut blocker = None;
         for (bx, by) in
@@ -778,9 +780,9 @@ impl Graphics {
     /// Top faces reuse the FOV/draw-buffer lookup, so visibility, partial
     /// shadows, and entity overlays still apply; the square's material recolors
     /// the *background* only, leaving the glyph (`#`, piece, player) visible.
-    /// Partially-visible top faces are left as-is (their fg/bg encode the
-    /// shadow). The legacy inverse composite still runs underneath, so portal
-    /// views of the floor and entities are preserved.
+    /// Partially-visible top faces keep their angled-block representation.
+    /// The caller fills the screen with black first and does not run the flat
+    /// FOV composite underneath; this pass draws the whole raised scene.
     pub fn load_screen_buffer_from_terrain(
         &mut self,
         field_of_view: &FieldOfViewResult,
@@ -866,7 +868,7 @@ impl Graphics {
                 );
             let frame_altitude = camera_altitude + visibility.frame_altitude_offset();
             let tint_strength = if self.tint_portals {
-                (0.1 * visibility.portal_depth() as f32).min(1.0)
+                portal_tint_strength(visibility.portal_depth())
             } else {
                 0.0
             };
@@ -1099,7 +1101,7 @@ impl Graphics {
                                 let depth = top_target_visibility
                                     .map(|target| target.portal_depth())
                                     .unwrap_or_else(|| visibility.portal_depth());
-                                (0.1 * depth as f32).min(1.0)
+                                portal_tint_strength(depth)
                             } else {
                                 0.0
                             };
@@ -1325,7 +1327,7 @@ impl Graphics {
                         continue;
                     }
                     let tint_strength = if self.tint_portals {
-                        (0.1 * target_visibility.portal_depth() as f32).min(1.0)
+                        portal_tint_strength(target_visibility.portal_depth())
                     } else {
                         0.0
                     };
@@ -1950,7 +1952,7 @@ impl Graphics {
                 ) else {
                     continue;
                 };
-                let strength = (0.1 * depth as f32).min(1.0);
+                let strength = portal_tint_strength(depth);
                 let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
                 let glyph_before = self.trace_glyph_snapshot(screen_square);
                 let fill = Glyph::new(' ', WHITE, color);
@@ -1978,7 +1980,7 @@ impl Graphics {
             {
                 continue;
             }
-            let strength = (0.1 * visibility.portal_depth() as f32).min(1.0);
+            let strength = portal_tint_strength(visibility.portal_depth());
             let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
             let glyph_before = self.trace_glyph_snapshot(screen_square);
             let mask = visibility

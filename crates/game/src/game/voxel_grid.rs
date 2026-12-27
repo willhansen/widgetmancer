@@ -181,6 +181,16 @@ impl VoxelGrid {
             .collect()
     }
 
+    /// Columns that block sight at `altitude`: solid at the gameplay block
+    /// layer, not ramps, and rising strictly above the viewer's altitude.
+    pub fn sight_blockers_above(&self, altitude: i32) -> SquareSet {
+        self.solid_squares_at_altitude(FLOOR_TOP)
+            .into_iter()
+            .filter(|&square| self.ramp_at(square).is_none())
+            .filter(|&square| self.surface_at(square).is_some_and(|top| top > altitude))
+            .collect()
+    }
+
     /// Placed voxels only (`z >= 0`), i.e. everything above the regenerated
     /// floor. This is what gets serialized.
     pub fn placed_voxels(&self) -> impl Iterator<Item = WorldVoxel> + '_ {
@@ -340,6 +350,21 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert!(blocks.contains(&point2(0, 0)));
         assert!(blocks.contains(&point2(3, 2)));
+    }
+
+    #[test]
+    fn sight_blockers_above_keeps_only_columns_taller_than_the_viewer() {
+        let mut grid = grid();
+        grid.fill_column(point2(0, 0), 1);
+        grid.fill_column(point2(1, 1), 3);
+        assert_eq!(
+            grid.sight_blockers_above(0),
+            SquareSet::from([point2(0, 0), point2(1, 1)])
+        );
+        assert_eq!(
+            grid.sight_blockers_above(1),
+            SquareSet::from([point2(1, 1)])
+        );
     }
 
     #[test]

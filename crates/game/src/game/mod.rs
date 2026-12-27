@@ -14,7 +14,7 @@ use rand_chacha::ChaCha8Rng;
 use rgb::RGB8;
 use strum::IntoEnumIterator;
 
-use crate::fov_stuff::{portal_aware_field_of_view_from_square, FieldOfViewResult};
+use crate::fov_stuff::{FieldOfViewResult, FovTrace};
 use crate::graphics::drawable::TextDrawable;
 #[cfg(feature = "debug-tools")]
 use crate::graphics::drawable::DrawableEnum;
@@ -241,18 +241,7 @@ impl crate::fov_stuff::FovBlockerSource for FrameFovBlockers<'_> {
             return Rc::clone(cached);
         }
         let altitude = self.player_altitude + frame_altitude_offset;
-        let blockers: SquareSet = self
-            .terrain
-            .solid_squares_at_altitude(FLOOR_TOP)
-            .into_iter()
-            .filter(|&square| self.terrain.ramp_at(square).is_none())
-            .filter(|&square| {
-                self.terrain
-                    .surface_at(square)
-                    .is_some_and(|top| top > altitude)
-            })
-            .collect();
-        let blockers = Rc::new(blockers);
+        let blockers = Rc::new(self.terrain.sight_blockers_above(altitude));
         self.cache
             .borrow_mut()
             .insert(frame_altitude_offset, Rc::clone(&blockers));
@@ -1907,19 +1896,23 @@ impl Game {
             .collect()
     }
 
-    fn player_field_of_view(&self) -> FieldOfViewResult {
-        let start_square = self.player_square();
+    fn compute_player_field_of_view(&self, trace: Option<&mut FovTrace>) -> FieldOfViewResult {
         let block_squares = self.fov_blockers();
         let portal_altitude_deltas = self.portal_altitude_deltas();
         let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
-        crate::fov_stuff::portal_aware_field_of_view_from_square_with_altitude(
-            start_square,
+        crate::fov_stuff::portal_aware_field_of_view_from_point_traced_with_altitude(
+            self.player_square().to_f32(),
             self.player_sight_radius,
             &block_squares,
             &self.portal_geometry,
             &portal_altitude_deltas,
             &blockers,
+            trace,
         )
+    }
+
+    fn player_field_of_view(&self) -> FieldOfViewResult {
+        self.compute_player_field_of_view(None)
     }
 
     /// Columns that block the player's sight: the gameplay blockers (solid at
@@ -1927,11 +1920,7 @@ impl Game {
     /// stands. On the flat board this is every block/pillar (the old behavior);
     /// on a cube top the cube is underfoot, so the player sees across it.
     fn fov_blockers(&self) -> SquareSet {
-        let altitude = self.player_altitude();
-        self.block_squares()
-            .into_iter()
-            .filter(|&square| self.surface_at(square).is_some_and(|top| top > altitude))
-            .collect()
+        self.terrain.sight_blockers_above(self.player_altitude())
     }
 
     /// Enable/disable the per-player-square FOV cache.
@@ -2036,21 +2025,10 @@ impl Game {
 
     /// The player's FOV plus the flat portal-recursion trace (roadmap W.C).
     #[cfg(feature = "debug-tools")]
-    pub fn player_field_of_view_traced(
-        &self,
-    ) -> (FieldOfViewResult, crate::fov_stuff::FovTrace) {
-        let start_square = self.player_square();
-        let block_squares = self.fov_blockers();
-        let portal_altitude_deltas = self.portal_altitude_deltas();
-        let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
-        crate::fov_stuff::portal_aware_field_of_view_from_square_traced_with_altitude(
-            start_square,
-            self.player_sight_radius,
-            &block_squares,
-            &self.portal_geometry,
-            &portal_altitude_deltas,
-            &blockers,
-        )
+    pub fn player_field_of_view_traced(&self) -> (FieldOfViewResult, FovTrace) {
+        let mut trace = FovTrace::default();
+        let fov = self.compute_player_field_of_view(Some(&mut trace));
+        (fov, trace)
     }
 
     /// Per-view-frame blocker summary for the current player FOV. Each entry
@@ -2072,14 +2050,8 @@ impl Game {
                 let altitude = self.player_altitude() + offset;
                 let mut blockers: Vec<[i32; 2]> = self
                     .terrain
-                    .solid_squares_at_altitude(FLOOR_TOP)
+                    .sight_blockers_above(altitude)
                     .into_iter()
-                    .filter(|square| self.terrain.ramp_at(*square).is_none())
-                    .filter(|square| {
-                        self.terrain
-                            .surface_at(*square)
-                            .is_some_and(|top| top > altitude)
-                    })
                     .map(|square| [square.x, square.y])
                     .collect();
                 blockers.sort();

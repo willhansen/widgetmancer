@@ -4168,6 +4168,84 @@
     }
 
     #[test]
+    fn portal_edge_starfield_does_not_break_partial_boundary_glyphs() {
+        // Issue 0050: the diagonal portal-void edge is a run of partially
+        // visible cells drawn as angled blocks. Stars must not be painted over
+        // either half of those boundary glyphs, which distorted the line.
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player_with_direction(point2(50, 11), STEP_DOWN);
+        game.draw_headless_at_duration_from_start(Duration::from_secs_f32(475.98965));
+        let screen = &game.graphics().screen;
+        for x in 42..=45 {
+            let world_square = point2(x, 61 - x);
+            let cell = screen.world_square_to_screen_buffer_square(world_square);
+            let glyphs = screen.get_glyphs_at_screen_square(cell);
+            for (half, glyph) in glyphs.iter().enumerate() {
+                assert_eq!(
+                    glyph.fg_color,
+                    RGB8::new(26, 0, 0),
+                    "cell {world_square:?} half {half} should keep its tinted angled boundary, got {:?}",
+                    glyph
+                );
+                assert!(
+                    !matches!(glyph.character, ' ' | '·' | '.' | '+' | '*' | '✦'),
+                    "starfield overwrote partial portal edge at {world_square:?} half {half}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_wall_preserves_underlying_portal_color_in_partial_cell() {
+        // Issues 0051/0052: clipping a partial wall over a partial portal
+        // layer must fill the other side with that layer's color instead of
+        // black. Covers both a portal wall (0051, 0052 inner wall edge) and a
+        // portal-void tint (0052 lower inner edge).
+        let mut wall_case = Game::new(212, 58, LogicalTime::ZERO);
+        wall_case.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut wall_case, Some("giant-staircase"));
+        wall_case.place_player_with_direction(point2(50, 10), STEP_UP);
+        wall_case.draw_headless_now();
+        let wall_cell = wall_case
+            .graphics()
+            .screen
+            .world_square_to_screen_buffer_square(point2(49, 6));
+        let wall_glyphs = wall_case
+            .graphics()
+            .screen
+            .get_glyphs_at_screen_square(wall_cell);
+        assert_ne!(
+            wall_glyphs[0].bg_color, BLACK,
+            "clipped direct wall over portal wall left a black half"
+        );
+        assert!(
+            wall_glyphs[0].bg_color.r > wall_glyphs[0].bg_color.b,
+            "underlying portal wall background should keep its red portal tint"
+        );
+
+        let mut void_case = Game::new(212, 58, LogicalTime::ZERO);
+        void_case.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut void_case, Some("giant-staircase"));
+        void_case.place_player_with_direction(point2(6, 9), STEP_LEFT);
+        void_case.draw_headless_at_duration_from_start(Duration::from_secs_f32(485.59912));
+        let void_cell = void_case
+            .graphics()
+            .screen
+            .world_square_to_screen_buffer_square(point2(10, 5));
+        let void_glyphs = void_case
+            .graphics()
+            .screen
+            .get_glyphs_at_screen_square(void_cell);
+        assert_eq!(
+            void_glyphs[0].bg_color,
+            RGB8::new(26, 0, 0),
+            "clipped direct wall over portal void should show the portal tint, not black"
+        );
+    }
+
+    #[test]
     fn ramp_staircase_side_renders_ramp_floor_and_lower_walls() {
         // Issue 0044 region 2: the ramp column is a floor tile at the lower
         // altitude, with its solid lower walls completing the staircase side.

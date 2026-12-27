@@ -27,7 +27,7 @@ use rgb::RGB8;
 use terminal_rendering::glyph::glyph_constants::{BLACK, RED};
 use terminal_rendering::*;
 
-use crate::fov_stuff::FieldOfViewResult;
+use crate::fov_stuff::{portal_tint_strength, FieldOfViewResult};
 use utility::tint_color;
 use crate::LogicalTime;
 
@@ -211,6 +211,22 @@ impl Starfield {
                             if drawn.contains(&screen_square) {
                                 continue;
                             }
+                            // Partial visibility cells carry an angled-block
+                            // boundary glyph in their visible portion; a star
+                            // must not overwrite that half and break the edge
+                            // line (issue 0050). Full halves of a split cell
+                            // can still receive stars.
+                            let screen_mask = visibility
+                                .square_visibility_in_relative_frame()
+                                .rotated(-screen.rotation().quarter_turns());
+                            if screen_mask.is_partially_visible() {
+                                let half_index = (pos_x - screen_square.x * 2) as usize;
+                                let character_visibilities =
+                                    screen_mask.split_into_character_visibilities();
+                                if character_visibilities[half_index].is_some() {
+                                    continue;
+                                }
+                            }
                             // Board-vs-void must be decided at the square
                             // actually seen: a portal can map this apparent board
                             // cell to off-board void (and the reverse), so the
@@ -235,7 +251,7 @@ impl Starfield {
 
                         let fg = scale_color(base_color, brightness);
                         let (fg, bg) = if tint_portals && portal_depth > 0 {
-                            let strength = (0.1 * portal_depth as f32).min(1.0);
+                            let strength = portal_tint_strength(portal_depth);
                             (tint_color(fg, RED, strength), tint_color(BLACK, RED, strength))
                         } else {
                             (fg, BLACK)

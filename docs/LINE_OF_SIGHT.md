@@ -73,11 +73,15 @@ square). Projection alone grants no ownership.
 
 ## Priority rules
 
-1. **Line of sight decides priority, not portal depth.**
+1. **Line of sight decides priority, not portal depth across cells.**
    `portal_depth() > 0` means the ray crossed portals; it does not by itself
-   make a portal view beat a direct surface. The nearest visible thing along the
-   ray wins. Do not use `portal_depth` to compare faces across cells; keep
-   `sorted_by_draw_order` only as the deterministic per-square draw order.
+   make a portal view beat a direct surface at a different relative square. The
+   nearest visible thing along the ray wins. Do not use `portal_depth` to compare
+   faces across cells; keep `sorted_by_draw_order` only as the deterministic
+   per-square draw order. Within one relative square the FOV invariant is that
+   overlapping direct/portal visibilities are complementary half-planes, so the
+   depth-ordered topmost visibility (`resolved_visibility`) owns that cell's
+   portal portion without implying cross-cell occlusion.
 
 2. **Inside an aperture, the portal view replaces what is behind the opening.**
    The destination frame is shown instead of the wall/backdrop the portal is
@@ -156,12 +160,19 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
 - `load_screen_buffer_from_terrain` (raised boards) uses `resolved_visibility`
   for column tops and gates projected tops and walls on the target cell's view
   frame (`same_view_frame`: root square, rotation, and altitude offset),
-  dropping cross-frame projections.
+  dropping cross-frame projections. It draws the whole raised scene after the
+  screen is cleared; the flat path is not composited underneath it.
 - Partial cells share `composite_visibility_clipped_glyphs` in `graphics.rs`:
   fully covered character halves take the layer fill, while partially covered
   halves draw the angled-block edge in the layer color over the existing cell
-  background. This is used by portal-void backgrounds, base walls, and the
+  content. When the existing content is itself an angled partial glyph (portal
+  void tint or portal wall), its foreground color becomes the background so the
+  complementary half shows that tinted layer instead of black (issues
+  0051/0052). This is used by portal-void backgrounds, base walls, and the
   queued supplemental-wall layers.
+- The starfield skips partially covered character halves of a visibility mask
+  so stars never overwrite the angled-block boundary line of a portal edge
+  (issue 0050); fully covered halves of split cells can still receive stars.
 - Portal-void background tint (`draw_portal_void_background`) clips to the
   resolved visibility mask; partial portal cells no longer tint the whole cell
   (issue 0042).
