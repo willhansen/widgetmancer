@@ -45,6 +45,13 @@ rebuilds from source. Only call the binary directly if you have a specific
 reason, and first assert it is newer than `crates/game/src`
 (`ls -la --time-style=full-iso`).
 
+Use `./snapshot-tool --help` for the command and headless-protocol list. For
+headless game-state control/inspection, see **`docs/HEADLESS_API.md`**:
+`./snapshot-tool serve <dir>` speaks JSON-lines (`state`, `render`, `step`,
+`input_key`, `move_player`, `explain_cell`/`trace_cell`, `screen_explain`,
+`fov_probe_cell`, `set_render_toggles`, `script`, `capture`, replay, etc.), and
+`./snapshot-tool query <socket> <json>` sends one request to a Unix socket.
+
 ## Verify changes
 
 Run the workspace tests and solved-golden fixture check before committing:

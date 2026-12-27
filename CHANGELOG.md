@@ -9,6 +9,19 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Improve headless debug tooling discoverability
+
+### docs: make snapshot-tool and headless protocol discoverable
+
+- Added successful `snapshot-tool --help`/`-h`/`help`, listing the current
+  command set, headless JSON protocol commands, a copy-pasteable `serve`
+  example, and a pointer to `docs/HEADLESS_API.md`.
+- Linked `docs/HEADLESS_API.md` and a serve/query example from `README.md` and
+  `AGENTS.md`; updated the stale README command list and added a discoverability
+  section to `docs/HEADLESS_API.md`.
+
+---
+
 ## 2026-12-27 — Make issue-review the golden review front end
 
 ### tooling: add issue-review goldens pager, approval status, approved pane, and re-bless

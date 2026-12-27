@@ -72,39 +72,58 @@ fn glyph_pair_text(value: &serde_json::Value) -> String {
     format!("'{}' fg{} bg{}", chars, color(first), color(first_bg))
 }
 
+fn usage_text() -> &'static str {
+    "Usage: snapshot_tool <render|diff|bless|approve|approvals|review-golden|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
+     \n\
+     Prefer the repo-root wrapper, which rebuilds from source:\n\
+     ./snapshot-tool <args>\n\
+     ./snapshot-tool --help | -h | help   print this help and exit 0\n\
+     \n\
+     bless <dir>          overwrite <dir>/screen.txt with the render\n\
+     approve <dir> [--reviewer NAME] [--note TEXT]\n\
+                          record human approval and archive screen bytes\n\
+     approvals [<dir>...] list approved / changed-since-approval fixtures\n\
+     review-golden        page all solved golden screens plus changed approvals\n\
+     explain <dir> X Y [--char-col] [--layers]   X,Y are screen-buffer squares unless --char-col\n\
+     screen-explain <dir> [--region x0 y0 x1 y1] [--only-visible]\n\
+     render <dir> [--no-terrain-pass] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
+     render-at <dir> [--player X Y] [--rotate N]\n\
+     simulate  <dir> --keys <chars> [--render-each]\n\
+     verify-issues [<dir>...]         render must match screen.txt and differ from screen.pre-fix.txt\n\
+     serve <dir> [--socket <path>]   JSON-line headless session (stdio or Unix socket)\n\
+     query <socket> <json>           send one JSON request to a Unix socket server\n\
+     trace-frame <dir> [x0 y0 x1 y1]  JSON trace events for a region\n\
+     capture-map <map> [--player X Y] [--rotate N] [--out dir] [--width W] [--height H] [--ms N]\n\
+     render-diff-json <dir> [ref]      structured JSON render-vs-reference diff\n\
+     diff-files-json <a> <b>           structured JSON diff of two screen-text files\n\
+     \n\
+     Headless JSON protocol commands accepted by serve/query:\n\
+       state, render, step, input_key, rotate, move_player/place_player,\n\
+       set_paused, resize, set_render_toggles, explain_cell, explain_text,\n\
+       trace_cell, screen_explain, fov_trace, fov_trace_json, fov_probe_cell,\n\
+       fov_diagnostics, invariants, trace_frame, expect_cell, script,\n\
+       load_map, load_snapshot, load_snapshot_replay, capture, replay, quit\n\
+     Example: printf '%s\\n' '{\"id\":1,\"cmd\":\"state\"}' | ./snapshot-tool serve <dir>\n\
+     Full protocol and schemas: docs/HEADLESS_API.md\n\
+     \n\
+     Requires the `debug-tools` feature:\n\
+     cargo run -p game --features debug-tools --bin snapshot_tool -- <args>"
+}
+
 fn usage() -> ExitCode {
-    eprintln!(
-        "Usage: snapshot_tool <render|diff|bless|approve|approvals|review-golden|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
-         \n\
-         Prefer the repo-root wrapper, which rebuilds from source:\n\
-         ./snapshot-tool <args>\n\
-         \n\
-         bless <dir>          overwrite <dir>/screen.txt with the render\n\
-         approve <dir> [--reviewer NAME] [--note TEXT]\n\
-                              record human approval and archive screen bytes\n\
-         approvals [<dir>...] list approved / changed-since-approval fixtures\n\
-         review-golden        page all numbered golden screens plus changed approvals\n\
-         explain <dir> X Y [--char-col] [--layers]   X,Y are screen-buffer squares unless --char-col\n\
-         screen-explain <dir> [--region x0 y0 x1 y1] [--only-visible]\n\
-         render <dir> [--no-terrain-pass] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
-         render-at <dir> [--player X Y] [--rotate N]\n\
-         simulate  <dir> --keys <chars> [--render-each]\n\
-         verify-issues [<dir>...]         render must match screen.txt and differ from screen.pre-fix.txt\n\
-         serve <dir> [--socket <path>]   JSON-line headless session (stdio or Unix socket)\n\
-         query <socket> <json>           send one JSON request to a Unix socket server\n\
-         trace-frame <dir> [x0 y0 x1 y1]  JSON trace events for a region\n\
-         capture-map <map> [--player X Y] [--rotate N] [--out dir] [--width W] [--height H] [--ms N]\n\
-         render-diff-json <dir> [ref]      structured JSON render-vs-reference diff\n\
-         diff-files-json <a> <b>           structured JSON diff of two screen-text files\n\
-         \n\
-         Requires the `debug-tools` feature:\n\
-         cargo run -p game --features debug-tools --bin snapshot_tool -- <args>"
-    );
+    eprintln!("{}", usage_text());
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--help" || arg == "-h" || arg == "help")
+    {
+        println!("{}", usage_text());
+        return ExitCode::SUCCESS;
+    }
     let Some(command) = args.first() else {
         return usage();
     };

@@ -38,8 +38,10 @@ live under `issues/solved/*/snapshot/`.
 Always run it through the repo-root wrapper, which rebuilds from source so the
 binary can't be stale:
 
-    ./snapshot-tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|render-at|simulate|verify-issues|minimize> <dir> [args]
+    ./snapshot-tool --help
+    ./snapshot-tool <render|diff|bless|approve|approvals|review-golden|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]
 
+Run `./snapshot-tool --help` for the current command and headless-protocol list.
 Notable modes: `diff` reports a char/fg/bg category split (fg/bg-only is usually
 time-dependent starfield); `explain X Y [--char-col]` says how a cell was
 resolved; `screen-explain [--region x0 y0 x1 y1] [--only-visible]` prints the
@@ -53,6 +55,18 @@ renders a capture with the player moved (e.g. one step from where it was filed);
 `verify-issues` checks that every `issues/solved/*` render matches its blessed
 `screen.txt` and still differs from `screen.pre-fix.txt` (a fixture that matches
 both proves nothing).
+
+For **headless game state control and inspection**, use `serve`/`query` or the
+`--headless` binary: the JSON-line protocol covers `state`, `render`, `step`,
+`input_key`, `move_player`, `explain_cell`/`trace_cell`, `screen_explain`,
+`fov_probe_cell`, `fov_diagnostics`, `invariants`, `set_render_toggles`,
+`expect_cell`, `script`, `capture`, replay, and more. See
+[`docs/HEADLESS_API.md`](docs/HEADLESS_API.md), including copy-pasteable
+examples and cross-revision diff scripts. Example:
+
+    printf '%s\n' '{"id":1,"cmd":"state"}' \
+      '{"id":2,"cmd":"explain_cell","x":31,"y":27,"layers":true}' |
+      ./snapshot-tool serve issues/0060/snapshot
 
 ### `issue_review` (see a capture, leave a note)
 

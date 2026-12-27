@@ -5,6 +5,16 @@ and frame counter for headless debugging. Debugging is deliberately separate
 from live terminal play: capture a snapshot during play, then inspect/replay it
 in a headless process. The terminal game has no live debug control socket.
 
+## Discoverability
+
+```bash
+./snapshot-tool --help        # command list + JSON protocol command names
+./issue-review --help         # interactive issue/golden review help
+```
+
+The protocol below is implemented by `game::headless::HeadlessSession` and
+exercised through `./snapshot-tool serve` / `query`.
+
 ## Modes
 
 ```bash
