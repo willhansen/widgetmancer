@@ -13,12 +13,15 @@ the note and acts.
 ## CLI
 
 ```
-issue_review [<NNNN|path>] [--all] [--issues-dir DIR]
+issue_review [<NNNN|path>...] [--all] [--issues-dir DIR] [--help]
 ```
 
 - No target (or `--all`) — sweep every open issue (`issues/*` with a
   `snapshot/`, skipping `solved/`), numerically sorted. **This is the default.**
-- A number or path — review just that issue.
+- One or more numbers or paths — review those issues in order. Numbers may
+  omit leading zeros and resolve to `issues/<NNNN>` first, then
+  `issues/solved/<NNNN>`. Explicit solved paths are allowed for review.
+- `--help` / `-h` — print usage and exit successfully.
 - `--issues-dir DIR` — base for discovery and numeric resolution. Defaults to
   `snapshot::issues_dir()`. It also lets the tool review a checkout elsewhere,
   and lets the integration test run against a temporary copy instead of the

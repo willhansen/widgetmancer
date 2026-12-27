@@ -52,28 +52,36 @@ const EDITOR_COLORS: EditorColors = EditorColors {
     cursor_bg: RGB8::new(150, 150, 60),
 };
 
+fn usage_text() -> &'static str {
+    "Usage: issue_review [<NNNN|path>...] [--all] [--issues-dir DIR]\n\n\
+     Shows each capture's before / before-marked / after pictures (cropped to\n\
+     show as much as the window allows) and appends a note to its issue.md.\n\
+     Numeric targets may omit leading zeros and resolve to open issues first,\n\
+     then issues/solved/. With no target (or --all) every open issue is\n\
+     reviewed in turn.\n\
+     \x20 Ctrl+S  save the note (if any) and go to the next issue\n\
+     \x20 Ctrl+P  cancel\n\n\
+     Run via: cargo run -p game --features debug-tools --bin issue_review -- <args>"
+}
+
 fn usage() -> std::process::ExitCode {
-    eprintln!(
-        "Usage: issue_review [<NNNN|path>] [--all] [--issues-dir DIR]\n\n\
-         Shows a capture's before / before-marked / after pictures (cropped to\n\
-         show as much as the window allows) and appends a note to its issue.md.\n\
-         With no issue (or --all) every open issue is reviewed in turn.\n\
-         \x20 Ctrl+S  save the note (if any) and go to the next issue\n\
-         \x20 Ctrl+P  cancel\n\n\
-         Run via: cargo run -p game --features debug-tools --bin issue_review -- <args>"
-    );
+    eprintln!("{}", usage_text());
     std::process::ExitCode::from(2)
 }
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut target: Option<String> = None;
+    let mut targets: Vec<String> = Vec::new();
     let mut all = false;
     let mut issues_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                println!("{}", usage_text());
+                return std::process::ExitCode::SUCCESS;
+            }
             "--all" => all = true,
             "--issues-dir" => {
                 i += 1;
@@ -83,12 +91,15 @@ fn main() -> std::process::ExitCode {
                 }
             }
             other if other.starts_with("--") => return usage(),
-            other => target = Some(other.to_string()),
+            other => targets.push(other.to_string()),
         }
         i += 1;
     }
+    if all && !targets.is_empty() {
+        return usage();
+    }
 
-    match run(target.as_deref(), all, issues_dir) {
+    match run(&targets, all, issues_dir) {
         Ok(outcomes) => {
             if outcomes.is_empty() {
                 println!("cancelled; no notes");
@@ -136,15 +147,18 @@ struct IssueView {
 }
 
 fn run(
-    target: Option<&str>,
+    targets: &[String],
     all: bool,
     issues_dir: Option<PathBuf>,
 ) -> Result<Vec<NoteOutcome>, String> {
     let base = issues_dir.unwrap_or_else(snapshot::issues_dir);
-    let issue_dirs = if all || target.is_none() {
+    let issue_dirs = if all || targets.is_empty() {
         discover_open_issues(&base)?
     } else {
-        vec![resolve_issue_dir(target.unwrap(), &base)?]
+        targets
+            .iter()
+            .map(|target| resolve_issue_dir(target, &base))
+            .collect::<Result<Vec<_>, _>>()?
     };
     if issue_dirs.is_empty() {
         return Err("no open issues to review".to_string());
@@ -163,7 +177,19 @@ fn run(
 
 fn resolve_issue_dir(target: &str, base: &Path) -> Result<PathBuf, String> {
     let path = if target.chars().all(|c| c.is_ascii_digit()) {
-        base.join(format!("{:04}", target.parse::<u32>().map_err(|e| e.to_string())?))
+        let number = format!(
+            "{:04}",
+            target.parse::<u32>().map_err(|e| e.to_string())?
+        );
+        let open = base.join(&number);
+        let solved = base.join("solved").join(&number);
+        if open.join("snapshot").join("game_state.json").exists() {
+            open
+        } else if solved.join("snapshot").join("game_state.json").exists() {
+            solved
+        } else {
+            open
+        }
     } else {
         let candidate = PathBuf::from(target);
         if candidate.is_absolute() {
@@ -180,13 +206,6 @@ fn resolve_issue_dir(target: &str, base: &Path) -> Result<PathBuf, String> {
             "no capture at {} (expected snapshot/game_state.json)",
             path.display()
         ));
-    }
-    let solved = base
-        .canonicalize()
-        .map(|base| base.join("solved"))
-        .unwrap_or_else(|_| base.join("solved"));
-    if path.starts_with(&solved) {
-        return Err(format!("{} is archived under issues/solved/", path.display()));
     }
     Ok(path)
 }
@@ -956,6 +975,29 @@ mod tests {
             app.handle_event(Event::Key(Key::Ctrl('c'))),
             Action::Cancel
         ));
+    }
+
+    #[test]
+    fn numeric_targets_resolve_open_then_solved_and_strip_leading_zeros() {
+        let base = temp_dir("resolve");
+        for rel in ["0053/snapshot", "solved/0030/snapshot", "solved/0044/snapshot"] {
+            let dir = base.join(rel);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("game_state.json"), "{}").unwrap();
+        }
+        assert_eq!(
+            resolve_issue_dir("53", &base).unwrap(),
+            base.join("0053").canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolve_issue_dir("30", &base).unwrap(),
+            base.join("solved/0030").canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolve_issue_dir("0044", &base).unwrap(),
+            base.join("solved/0044").canonicalize().unwrap()
+        );
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

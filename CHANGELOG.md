@@ -9,6 +9,43 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Add issue_review help and multi-target support
+
+### tooling: add issue_review --help, multiple targets, and solved number lookup
+
+- `issue-review` now supports `--help`/`-h`, accepts multiple positional
+  `<NNNN|path>` targets in order, and resolves numeric targets without leading
+  zeros to open issues first then `issues/solved/`; explicit solved paths are
+  reviewable too.
+- Updated `docs/ISSUE_REVIEW_PLAN.md` and added a resolution unit test.
+
+---
+
+## 2026-12-27 — Archive human-confirmed solved golden review candidates
+
+### docs(issues): move 0030, 0044, 0054 into issues/solved
+
+- Archived 0030, 0044, and 0054 after human review confirmed their primary
+  issues are fixed; saved original captures as screen.pre-fix.txt and
+  re-blessed screen.txt from the current render.
+- Left 0053 open after review said the issue remains.
+- verify-issues now covers 45 fixtures, all passing.
+
+---
+
+## 2026-12-27 — Archive confirmed solved giant-staircase and pillar issues
+
+### docs(issues): move confirmed solved captures into issues/solved
+
+- Moved 0031–0038, 0039 (expected occlusion), 0040–0043, 0045–0052 into
+  `issues/solved/`; saved each original capture as `screen.pre-fix.txt`,
+  re-blessed `screen.txt` from the current render, and added resolution notes.
+- These newly archived goldens remain unapproved in the human approval tracker;
+  0044, 0030, 0053, 0054 and the newer captures stay open pending verification.
+- `verify-issues` now covers 42 fixtures, all passing.
+
+---
+
 ## 2026-12-27 — Remove unclear leftover-portal golden
 
 ### docs: remove leftover-portal-rendering-artifact-after-jump fixture
