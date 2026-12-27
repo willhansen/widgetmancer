@@ -52,14 +52,18 @@ continues in the destination frame; a ray hitting the surrounding wall or frame
 sees that solid surface. Character FOV resolves direct versus portal ownership,
 the owning frame, and coverage.
 
-`resolved_visibility(relative_square)` returns the single topmost visibility in
-the renderer's draw order (`sorted_by_draw_order`: ascending portal depth, then a
+`cell_visibility_plan(relative_square)` returns the cell's visibility layers
+sorted bottom-to-top (`sorted_by_draw_order`: ascending portal depth, then a
 deterministic absolute-square/rotation tie-break; highest depth is last/topmost).
-This is a deterministic per-cell ownership choice, not a universal rule that
-portal depth beats line of sight (see below). The terrain pass uses
-`resolved_visibility` to pick the column at a relative square; the flat path
-(`drawable_at_relative_square`) instead layers all visibilities for the square
-bottom-to-top.
+The FOV invariant is that layers sharing a relative square have complementary
+half-plane coverage (direct vs portal edge), so ordering only picks which
+complementary layer is the topmost/resolved one; it is not a universal rule
+that portal depth beats line of sight across cells (see below).
+`resolved_visibility(relative_square)` is the plan's topmost layer;
+`matching_target_visibility` asks the same plan for the topmost layer in a
+given view frame. The terrain pass uses the plan's resolved layer to pick the
+column at a relative square; the flat path (`drawable_at_relative_square`)
+layers all plan layers bottom-to-top.
 
 ### 2. Screen presentation: which face is drawn in a target cell?
 
@@ -209,8 +213,9 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
   `update_screen_from_draw_buffer` (pass order).
 - `crates/game/src/fov_stuff.rs` — `FieldOfViewResult`,
   `PositionedSquareVisibilityInFov`, `SquareVisibility`,
-  `visibilities_of_relative_square`, `sorted_by_draw_order`,
-  `resolved_visibility`, `same_view_frame`, `drawable_at_relative_square`
+  `visibilities_of_relative_square`, `cell_visibility_plan`,
+  `sorted_by_draw_order`, `resolved_visibility`, `ViewFrame`,
+  `drawable_at_relative_square`
   (visibilities are indexed flat on first query; the draw cache shares one
   `Rc<FieldOfViewResult>`).
 - `crates/game/src/graphics.rs` — `load_screen_buffer_from_fov` (flat path),

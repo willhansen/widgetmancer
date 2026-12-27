@@ -204,6 +204,38 @@ impl Debug for SquareVisibility {
         )
     }
 }
+/// A viewer frame reached directly or through portals: the world square the
+/// view is centred on, its accumulated rotation relative to the root frame,
+/// and the cumulative camera-altitude offset. Comparing these three fields is
+/// the single definition of "same view frame" used by rendering, diagnostics,
+/// and shadow attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewFrame {
+    pub root: WorldSquare,
+    pub rotation: QuarterTurnsAnticlockwise,
+    pub altitude_offset: i32,
+}
+
+impl ViewFrame {
+    pub fn from_visibility(visibility: &PositionedSquareVisibilityInFov) -> Self {
+        let center = visibility.absolute_fov_center_square();
+        ViewFrame {
+            root: WorldSquare::new(center[0], center[1]),
+            rotation: visibility.portal_rotation_from_relative_to_absolute,
+            altitude_offset: visibility.frame_altitude_offset,
+        }
+    }
+
+    pub fn sort_key(self) -> (i32, i32, i32, i32) {
+        (
+            self.root.x,
+            self.root.y,
+            self.rotation.quarter_turns(),
+            self.altitude_offset,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct MappedSquare {
     pub relative_square: WorldStep,
@@ -281,15 +313,15 @@ impl PositionedSquareVisibilityInFov {
     pub fn portal_rotation_from_absolute_to_relative(&self) -> QuarterTurnsAnticlockwise {
         -self.portal_rotation_from_relative_to_absolute
     }
+    pub fn view_frame(&self) -> ViewFrame {
+        ViewFrame::from_visibility(self)
+    }
     /// Whether two visibilities belong to the same portal-aware view frame:
     /// same FOV root, orientation, and altitude. Comparing only the root square
     /// would conflate a rotated or altitude-shifted portal frame with the
     /// direct frame rooted at the same square.
     pub fn same_view_frame(&self, other: &Self) -> bool {
-        self.absolute_fov_center_square() == other.absolute_fov_center_square()
-            && self.portal_rotation_from_relative_to_absolute
-                == other.portal_rotation_from_relative_to_absolute
-            && self.frame_altitude_offset == other.frame_altitude_offset
+        self.view_frame() == other.view_frame()
     }
     pub fn absolute_square(&self) -> WorldSquare {
         self.absolute_square
@@ -317,6 +349,41 @@ impl PositionedSquareVisibilityInFov {
                 .portal_rotation_from_relative_to_absolute
                 .quarter_turns(),
         )
+    }
+}
+
+/// The ordered visibility layers for one relative (apparent) square, bottom
+/// to top. The FOV invariant is that layers for the same relative square have
+/// complementary half-plane coverage (direct vs portal edge); this wrapper is
+/// the single query surface used by drawable compositing, terrain passes,
+/// resolved ownership, and frame-matched target checks.
+#[derive(Clone, Copy, Debug)]
+pub struct CellVisibilityPlan<'a> {
+    relative_square: WorldStep,
+    layers: &'a [PositionedSquareVisibilityInFov],
+}
+
+impl<'a> CellVisibilityPlan<'a> {
+    pub fn relative_square(&self) -> WorldStep {
+        self.relative_square
+    }
+    pub fn layers(&self) -> &'a [PositionedSquareVisibilityInFov] {
+        self.layers
+    }
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+    /// Topmost layer in draw order, or `None` when the square is unseen.
+    pub fn resolved(&self) -> Option<PositionedSquareVisibilityInFov> {
+        self.layers.last().copied()
+    }
+    /// Topmost layer belonging to `frame`.
+    pub fn matching_frame(&self, frame: ViewFrame) -> Option<PositionedSquareVisibilityInFov> {
+        self.layers
+            .iter()
+            .rev()
+            .find(|visibility| visibility.view_frame() == frame)
+            .copied()
     }
 }
 
@@ -707,11 +774,20 @@ impl FieldOfViewResult {
         &self,
         relative_square: WorldStep,
     ) -> Option<PositionedSquareVisibilityInFov> {
-        self.flattened_visibilities()
-            .get(&relative_square)?
-            .iter()
-            .copied()
-            .max_by_key(Self::draw_order_key)
+        self.cell_visibility_plan(relative_square).resolved()
+    }
+
+    /// Bottom-to-top visibility layers owning `relative_square`.
+    pub fn cell_visibility_plan(&self, relative_square: WorldStep) -> CellVisibilityPlan<'_> {
+        let layers = self
+            .flattened_visibilities()
+            .get(&relative_square)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        CellVisibilityPlan {
+            relative_square,
+            layers,
+        }
     }
 
     /// Topmost visibility at `relative_square` whose view frame matches
@@ -721,65 +797,110 @@ impl FieldOfViewResult {
         relative_square: WorldStep,
         source: &PositionedSquareVisibilityInFov,
     ) -> Option<PositionedSquareVisibilityInFov> {
-        self.visibilities_of_relative_square(relative_square)
-            .into_iter()
-            .filter(|visibility| visibility.same_view_frame(source))
-            .max_by_key(Self::draw_order_key)
+        self.cell_visibility_plan(relative_square)
+            .matching_frame(source.view_frame())
     }
 
-    /// Distinct view frames (root, rotation, altitude offset) present in this
-    /// result, in deterministic order. The value also carries the deepest
-    /// portal depth seen for that frame, used for portal tinting.
-    pub fn view_frames_with_altitude(
-        &self,
-    ) -> Vec<(WorldSquare, QuarterTurnsAnticlockwise, i32, u32)> {
-        let mut frames: HashMap<(i32, i32, i32, i32), u32> = HashMap::new();
-        let root = self.root_square();
-        frames.insert(
-            (
-                root.x,
-                root.y,
-                QuarterTurnsAnticlockwise::default().quarter_turns(),
-                self.frame_altitude_offset,
-            ),
-            0,
-        );
+    /// Distinct view frames present in this result, with the deepest portal
+    /// depth seen through each frame. Deterministic order.
+    pub fn view_frame_depths(&self) -> Vec<(ViewFrame, u32)> {
+        let root_frame = ViewFrame {
+            root: self.root_square(),
+            rotation: QuarterTurnsAnticlockwise::default(),
+            altitude_offset: self.frame_altitude_offset,
+        };
+        let mut frames: HashMap<ViewFrame, u32> = HashMap::new();
+        frames.insert(root_frame, 0);
         for visibility in self.flattened_visibilities().values().flatten() {
-            let center = visibility.absolute_fov_center_square();
-            let key = (
-                center[0],
-                center[1],
-                visibility
-                    .portal_rotation_from_relative_to_absolute
-                    .quarter_turns(),
-                visibility.frame_altitude_offset,
-            );
             frames
-                .entry(key)
+                .entry(visibility.view_frame())
                 .and_modify(|depth| *depth = (*depth).max(visibility.portal_depth()))
                 .or_insert(visibility.portal_depth());
         }
-        let mut frames: Vec<_> = frames
+        let mut frames: Vec<_> = frames.into_iter().collect();
+        frames.sort_by_key(|&(frame, depth)| (frame.sort_key(), depth));
+        frames
+    }
+
+    /// Compatibility view for callers that want the tuple form.
+    pub fn view_frames_with_altitude(
+        &self,
+    ) -> Vec<(WorldSquare, QuarterTurnsAnticlockwise, i32, u32)> {
+        self.view_frame_depths()
             .into_iter()
-            .map(|((x, y, rotation, altitude), depth)| {
+            .map(|(frame, depth)| {
                 (
-                    WorldSquare::new(x, y),
-                    QuarterTurnsAnticlockwise::new(rotation),
-                    altitude,
+                    frame.root,
+                    frame.rotation,
+                    frame.altitude_offset,
                     depth,
                 )
             })
-            .collect();
-        frames.sort_by_key(|&(root, rotation, altitude, depth)| {
-            (
-                root.x,
-                root.y,
-                rotation.quarter_turns(),
-                altitude,
-                depth,
-            )
-        });
-        frames
+            .collect()
+    }
+
+    /// View frames visible at portal depth > 0, used for shadow attribution.
+    pub fn portal_view_frames(&self) -> Vec<ViewFrame> {
+        self.view_frame_depths()
+            .into_iter()
+            .filter(|&(_, depth)| depth > 0)
+            .map(|(frame, _)| frame)
+            .collect()
+    }
+
+    /// Attribute a completely unseen cell to the first sight-blocking column on
+    /// a portal view frame's ray. When that blocker is itself visible at portal
+    /// depth > 0 in the same frame, the shadow inherits the blocker's portal
+    /// depth so occluded void beyond a portal-owned blocker still reads as
+    /// being at that portal depth (issue 0045). Uses the same blocker source as
+    /// the FOV so shadow and visibility rules cannot drift apart.
+    pub fn portal_shadow_blocker(
+        &self,
+        relative: WorldStep,
+        sight_radius: u32,
+        portal_frames: &[ViewFrame],
+        blocker_source: &dyn FovBlockerSource,
+    ) -> Option<(WorldSquare, u32)> {
+        for &frame in portal_frames {
+            let local_relative = utility::rotated_n_quarter_turns_counter_clockwise(
+                relative,
+                frame.rotation.quarter_turns(),
+            );
+            if local_relative.x.abs() > sight_radius as i32
+                || local_relative.y.abs() > sight_radius as i32
+            {
+                continue;
+            }
+            let target = frame.root + local_relative;
+            let blockers = blocker_source.blockers_for_offset(frame.altitude_offset);
+            let mut blocker = None;
+            for (bx, by) in
+                line_drawing::Bresenham::new((frame.root.x, frame.root.y), (target.x, target.y))
+            {
+                let square = point2(bx, by);
+                if square == frame.root {
+                    continue;
+                }
+                if blockers.contains(&square) {
+                    blocker = Some(square);
+                    break;
+                }
+            }
+            let Some(blocker) = blocker else {
+                continue;
+            };
+            let tint_depth = self
+                .visibilities_of_absolute_square(blocker)
+                .into_iter()
+                .filter(|visibility| visibility.view_frame() == frame)
+                .map(|visibility| visibility.portal_depth())
+                .filter(|&depth| depth > 0)
+                .max();
+            if let Some(depth) = tint_depth {
+                return Some((blocker, depth));
+            }
+        }
+        None
     }
 
     /// The absolute square actually seen at `relative_square`, chosen in the
@@ -802,9 +923,9 @@ impl FieldOfViewResult {
     /// the starfield's parallax depends only on camera position and rotation.
     pub fn view_frames(&self) -> Vec<(WorldSquare, QuarterTurnsAnticlockwise)> {
         let mut frames: Vec<_> = self
-            .view_frames_with_altitude()
+            .view_frame_depths()
             .into_iter()
-            .map(|(root, rotation, _altitude, _depth)| (root, rotation))
+            .map(|(frame, _depth)| (frame.root, frame.rotation))
             .collect();
         frames.sort_by_key(|(square, rotation)| (square.x, square.y, rotation.quarter_turns()));
         frames.dedup();
@@ -919,6 +1040,9 @@ impl FieldOfViewResult {
                     0,
                     &mut flattened,
                 );
+                for layers in flattened.values_mut() {
+                    layers.sort_by_key(Self::draw_order_key);
+                }
                 flattened
             })
     }
@@ -945,6 +1069,10 @@ impl FieldOfViewResult {
         self.flattened_visibilities_by_relative_square.take();
     }
 
+    /// Ordering within one relative square: layers covering complementary
+    /// halves are independent; portal depth picks the portal layer as topmost
+    /// for tinting/ownership, then absolute square/rotation break ties
+    /// deterministically. This is not a cross-cell occlusion rule.
     fn draw_order_key(pos_vis: &PositionedSquareVisibilityInFov) -> (u32, i32, i32, i32) {
         (
             pos_vis.portal_depth(),
@@ -975,12 +1103,15 @@ impl FieldOfViewResult {
         tint_portals: bool,
         render_portals_with_line_of_sight: bool,
     ) -> Option<DrawableEnum> {
-        let visibilities: Vec<PositionedSquareVisibilityInFov> =
-            Self::sorted_by_draw_order(if render_portals_with_line_of_sight {
-                self.visibilities_of_relative_square(relative_square)
-            } else {
-                self.visibilities_of_absolute_square(self.root_square() + relative_square)
-            });
+        let legacy_sorted;
+        let visibilities: &[PositionedSquareVisibilityInFov] = if render_portals_with_line_of_sight {
+            self.cell_visibility_plan(relative_square).layers()
+        } else {
+            legacy_sorted = Self::sorted_by_draw_order(
+                self.visibilities_of_absolute_square(self.root_square() + relative_square),
+            );
+            &legacy_sorted
+        };
         let maybe_drawable: Option<DrawableEnum> = visibilities
             .iter()
             .filter(|&vis: &&PositionedSquareVisibilityInFov| {
@@ -2632,6 +2763,40 @@ mod tests {
         let mut moved = base;
         moved.absolute_square = point2(6, 5);
         assert!(!base.same_view_frame(&moved));
+    }
+
+    #[test]
+    fn cell_visibility_plan_orders_layers_and_matches_frames() {
+        let center = point2(5, 5);
+        let mut fov = FieldOfViewResult::new_empty_fov_at_square(center);
+        fov.add_visible_square(STEP_RIGHT, SquareVisibility::top_half_visible());
+
+        let portal_root = center + STEP_RIGHT;
+        let mut sub_fov = FieldOfViewResult::new_empty_fov_at_square(portal_root);
+        sub_fov.add_visible_square(STEP_RIGHT, SquareVisibility::bottom_half_visible());
+        fov.transformed_sub_fovs.push(sub_fov);
+
+        let plan = fov.cell_visibility_plan(STEP_RIGHT);
+        assert_eq!(plan.layers().len(), 2);
+        assert_eq!(plan.layers()[0].portal_depth(), 0);
+        assert_eq!(plan.layers()[1].portal_depth(), 1);
+        assert_eq!(plan.resolved().unwrap().portal_depth(), 1);
+
+        let root_frame = ViewFrame {
+            root: center,
+            rotation: QuarterTurnsAnticlockwise::default(),
+            altitude_offset: 0,
+        };
+        assert_eq!(
+            plan.matching_frame(root_frame).unwrap().portal_depth(),
+            0
+        );
+        assert_eq!(
+            fov.matching_target_visibility(STEP_RIGHT, &plan.layers()[0])
+                .unwrap()
+                .view_frame(),
+            root_frame
+        );
     }
 
     #[test]

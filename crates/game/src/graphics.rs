@@ -10,7 +10,8 @@ use rgb::RGB8;
 use glyph::glyph_constants::*;
 
 use crate::fov_stuff::{
-    portal_tint_strength, FieldOfViewResult, PositionedSquareVisibilityInFov, SquareVisibility,
+    portal_tint_strength, FieldOfViewResult, FovBlockerSource,
+    PositionedSquareVisibilityInFov, SquareVisibility, ViewFrame,
 };
 use crate::render_trace::{FrameTrace, LayerAction, LayerKind, TraceEvent, TraceViewFrame};
 use crate::game::{
@@ -186,72 +187,42 @@ fn composite_visibility_clipped_glyphs(
     })
 }
 
+/// Visibility mask in screen orientation (the relative frame rotated by the
+/// camera rotation).
+fn screen_oriented_mask(
+    visibility: &PositionedSquareVisibilityInFov,
+    screen_rotation_quarter_turns: i32,
+) -> SquareVisibility {
+    visibility
+        .square_visibility_in_relative_frame()
+        .rotated(-screen_rotation_quarter_turns)
+}
+
+fn terrain_wall_color(
+    material: VoxelMaterial,
+    z: i32,
+    top_voxel: i32,
+    tint_strength: f32,
+) -> RGB8 {
+    tint_color(
+        lerp_rgb(
+            TERRAIN_WALL_BASE,
+            terrain_tint(material),
+            wall_gradient_t(z, top_voxel),
+        ),
+        RED,
+        tint_strength,
+    )
+}
+
 /// Attribute a completely unseen screen cell to the first sight-blocking
 /// column on a portal frame's ray. The shadow inherits the blocker's portal
 /// depth tint, so an occluded region beyond a portal-owned blocker still reads
 /// as being at that portal depth (issue 0045).
-fn portal_shadow_blocker(
-    field_of_view: &FieldOfViewResult,
-    terrain: &VoxelGrid,
-    player_altitude: i32,
-    sight_radius: u32,
-    relative: WorldStep,
-    portal_frames: &[(WorldSquare, utility::QuarterTurnsAnticlockwise, i32, u32)],
-    blocker_cache: &mut HashMap<i32, SquareSet>,
-) -> Option<(WorldSquare, u32)> {
-    for &(frame_root, rotation, altitude_offset, _frame_depth) in portal_frames {
-        let local_relative = utility::rotated_n_quarter_turns_counter_clockwise(
-            relative,
-            rotation.quarter_turns(),
-        );
-        if local_relative.x.abs() > sight_radius as i32
-            || local_relative.y.abs() > sight_radius as i32
-        {
-            continue;
-        }
-        let target = frame_root + local_relative;
-        let blockers = blocker_cache.entry(altitude_offset).or_insert_with(|| {
-            terrain.sight_blockers_above(player_altitude + altitude_offset)
-        });
-        let mut blocker = None;
-        for (bx, by) in
-            line_drawing::Bresenham::new((frame_root.x, frame_root.y), (target.x, target.y))
-        {
-            let square = point2(bx, by);
-            if square == frame_root {
-                continue;
-            }
-            if blockers.contains(&square) {
-                blocker = Some(square);
-                break;
-            }
-        }
-        let Some(blocker) = blocker else {
-            continue;
-        };
-        let tint_depth = field_of_view
-            .visibilities_of_absolute_square(blocker)
-            .into_iter()
-            .filter(|visibility| {
-                visibility.absolute_fov_center_square() == [frame_root.x, frame_root.y]
-                    && visibility.portal_rotation_from_relative_to_absolute() == rotation
-                    && visibility.frame_altitude_offset() == altitude_offset
-            })
-            .map(|visibility| visibility.portal_depth())
-            .filter(|&depth| depth > 0)
-            .max();
-        if let Some(depth) = tint_depth {
-            return Some((blocker, depth));
-        }
-    }
-    None
-}
-
 /// One projected terrain wall waiting to be composited into a target screen
 /// square. `mask` is already in screen orientation.
 struct TerrainLayer {
     cell: ScreenBufferSquare,
-    face_glyphs: DoubleGlyph,
     face_color: RGB8,
     mask: SquareVisibility,
     source_square: Option<WorldSquare>,
@@ -473,6 +444,28 @@ impl Graphics {
                 glyph_before: Some(before_pair),
                 glyph_after: Some(after_pair),
             });
+        }
+    }
+
+    fn terrain_wall_glyphs_for_mask(
+        &self,
+        cell: ScreenBufferSquare,
+        color: RGB8,
+        mask: SquareVisibility,
+    ) -> DoubleGlyph {
+        if mask.is_fully_visible() {
+            [
+                Glyph::new(TERRAIN_WALL_CHAR, color, color),
+                Glyph::new(TERRAIN_WALL_CHAR, color, color),
+            ]
+        } else {
+            let existing = self.glyphs_at_screen_square_or_black(cell);
+            composite_visibility_clipped_glyphs(
+                existing,
+                mask,
+                Glyph::solid_fg(color),
+                color,
+            )
         }
     }
 
@@ -825,7 +818,8 @@ impl Graphics {
         let mut columns: Vec<(WorldSquare, i32, PositionedSquareVisibilityInFov)> = relative_squares
             .into_iter()
             .filter_map(|relative| {
-                let visibility = field_of_view.resolved_visibility(relative)?;
+                let plan = field_of_view.cell_visibility_plan(relative);
+                let visibility = plan.resolved()?;
                 let square = visibility.absolute_square();
                 let top_voxel = *surface_heights.get(&square)?;
                 Some((square, top_voxel, visibility))
@@ -907,7 +901,8 @@ impl Graphics {
                     // portal sub-view of void painting its cube side over a
                     // directly-drawn cube. Suppression-only, so it cannot add
                     // walls the frame gate had already dropped.
-                    let resolved = field_of_view.resolved_visibility(wall_relative);
+                    let wall_plan = field_of_view.cell_visibility_plan(wall_relative);
+                    let resolved = wall_plan.resolved();
                     let base_frame_matches = resolved
                         .map(|topmost| topmost.same_view_frame(&visibility))
                         .unwrap_or(true);
@@ -917,16 +912,15 @@ impl Graphics {
                         })
                         .unwrap_or(false);
                     let wall_frame_matches = if base_frame_matches && deepest_is_void {
-                        let painted_frame_differs = FieldOfViewResult::sorted_by_draw_order(
-                            field_of_view.visibilities_of_relative_square(wall_relative),
-                        )
-                        .into_iter()
-                        .filter(|candidate| {
-                            self.draw_buffer.contains_key(&candidate.absolute_square())
-                        })
-                        .last()
-                        .map(|painted| !painted.same_view_frame(&visibility))
-                        .unwrap_or(false);
+                        let painted_frame_differs = wall_plan
+                            .layers()
+                            .iter()
+                            .rev()
+                            .find(|candidate| {
+                                self.draw_buffer.contains_key(&candidate.absolute_square())
+                            })
+                            .map(|painted| !painted.same_view_frame(&visibility))
+                            .unwrap_or(false);
                         !painted_frame_differs
                     } else {
                         base_frame_matches
@@ -937,43 +931,19 @@ impl Graphics {
                     if !self.terrain_walls {
                         // Debug-only isolation: leave the cell untouched.
                     } else if wall_frame_matches && within_frame(wall_square) {
-                        let color = tint_color(
-                            lerp_rgb(
-                                TERRAIN_WALL_BASE,
-                                terrain_tint(material),
-                                wall_gradient_t(z, top_voxel),
-                            ),
-                            RED,
-                            tint_strength,
-                        );
-                        let wall = [
-                            Glyph::new(TERRAIN_WALL_CHAR, color, color),
-                            Glyph::new(TERRAIN_WALL_CHAR, color, color),
-                        ];
+                        let color =
+                            terrain_wall_color(material, z, top_voxel, tint_strength);
                         // The wall is clipped to the target cell's owning
                         // visibility mask. A partial target queues a masked
                         // layer instead of painting the whole cell, so a
                         // complementary frame (direct vs portal edge) can
                         // occupy the other side (issue 0043).
                         let target_mask = resolved
-                            .map(|target| {
-                                target
-                                    .square_visibility_in_relative_frame()
-                                    .rotated(-rotation)
-                            })
+                            .map(|target| screen_oriented_mask(&target, rotation))
                             .unwrap_or_else(SquareVisibility::new_fully_visible);
                         let glyph_before = self.trace_glyph_snapshot(wall_square);
-                        let glyphs = if target_mask.is_fully_visible() {
-                            wall
-                        } else {
-                            let existing = self.glyphs_at_screen_square_or_black(wall_square);
-                            composite_visibility_clipped_glyphs(
-                                existing,
-                                target_mask,
-                                Glyph::solid_fg(color),
-                                color,
-                            )
-                        };
+                        let glyphs =
+                            self.terrain_wall_glyphs_for_mask(wall_square, color, target_mask);
                         self.screen
                             .draw_glyphs_straight_to_screen_square(glyphs, wall_square);
                         self.note_center_world_writer(wall_square, Some(square), color);
@@ -1224,22 +1194,20 @@ impl Graphics {
         // paint; mixed direct/portal edges are limited to void-on-void cases
         // so painted portal views keep their existing priority (issue 0018).
         let root_frame = field_of_view.root_square();
-        for (frame_root, frame_rotation, frame_altitude_offset, frame_depth) in
-            field_of_view.view_frames_with_altitude()
-        {
+        for (frame, frame_depth) in field_of_view.view_frame_depths() {
             if !self.supplemental_walls {
                 break;
             }
-            if frame_root != root_frame
-                || frame_rotation.quarter_turns() != 0
-                || frame_altitude_offset != 0
+            if frame.root != root_frame
+                || frame.rotation.quarter_turns() != 0
+                || frame.altitude_offset != 0
             {
                 continue;
             }
             for (&square, &top_voxel) in &surface_heights {
                 let relative_square = rotated_n_quarter_turns_counter_clockwise(
-                    square - frame_root,
-                    -frame_rotation.quarter_turns(),
+                    square - frame.root,
+                    -frame.rotation.quarter_turns(),
                 );
                 let mut visibility = PositionedSquareVisibilityInFov::new_in_top_view(
                     SquareVisibility::new_fully_visible(),
@@ -1247,8 +1215,8 @@ impl Graphics {
                     relative_square,
                 );
                 visibility.portal_depth = frame_depth;
-                visibility.portal_rotation_from_relative_to_absolute = frame_rotation;
-                visibility.frame_altitude_offset = frame_altitude_offset;
+                visibility.portal_rotation_from_relative_to_absolute = frame.rotation;
+                visibility.frame_altitude_offset = frame.altitude_offset;
                 if processed_frame_columns.contains(&frame_column_key(square, &visibility)) {
                     continue;
                 }
@@ -1263,8 +1231,8 @@ impl Graphics {
                 let apparent_cell = self.screen.world_square_to_screen_buffer_square(
                     field_of_view.root_square() + relative_square,
                 );
-                let frame_altitude = camera_altitude + frame_altitude_offset;
-                let toward_camera_abs = frame_rotation.rotate_vector(toward_camera);
+                let frame_altitude = camera_altitude + frame.altitude_offset;
+                let toward_camera_abs = frame.rotation.rotate_vector(toward_camera);
                 let material = terrain.material_at(square);
                 for z in (FLOOR_LAYER_Z..=top_voxel).rev() {
                     if !terrain.is_solid_at(square.x, square.y, z) {
@@ -1331,28 +1299,14 @@ impl Graphics {
                     } else {
                         0.0
                     };
-                    let color = tint_color(
-                        lerp_rgb(
-                            TERRAIN_WALL_BASE,
-                            terrain_tint(material),
-                            wall_gradient_t(z, top_voxel),
-                        ),
-                        RED,
-                        tint_strength,
-                    );
-                    let wall = [
-                        Glyph::new(TERRAIN_WALL_CHAR, color, color),
-                        Glyph::new(TERRAIN_WALL_CHAR, color, color),
-                    ];
-                    let mask = target_visibility
-                        .square_visibility_in_relative_frame()
-                        .rotated(-rotation);
+                    let color =
+                        terrain_wall_color(material, z, top_voxel, tint_strength);
+                    let mask = screen_oriented_mask(&target_visibility, rotation);
                     if mask.is_fully_visible() {
                         drawn.insert(wall_square);
                     }
                     self.pending_terrain_layers.push(TerrainLayer {
                         cell: wall_square,
-                        face_glyphs: wall,
                         face_color: color,
                         mask,
                         source_square: Some(square),
@@ -1374,44 +1328,34 @@ impl Graphics {
         let had_layers = !layers.is_empty();
         for layer in layers {
             let glyph_before = self.trace_glyph_snapshot(layer.cell);
-            if layer.mask.is_fully_visible() {
-                self.screen
-                    .draw_glyphs_straight_to_screen_square(layer.face_glyphs, layer.cell);
-                self.note_center_world_writer(layer.cell, layer.source_square, layer.face_color);
-                self.record_trace(
-                    layer.cell,
-                    LayerKind::SupplementalWall,
-                    LayerAction::Applied,
-                    layer.source_square,
-                    layer.source_relative,
-                    layer.frame,
-                    layer.z,
-                    "full".to_string(),
-                    "pending terrain layer applied",
-                    glyph_before,
-                );
-                continue;
-            }
-            let existing = self.glyphs_at_screen_square_or_black(layer.cell);
-            let glyphs = composite_visibility_clipped_glyphs(
-                existing,
-                layer.mask,
-                Glyph::solid_fg(layer.face_color),
-                layer.face_color,
-            );
+            let glyphs =
+                self.terrain_wall_glyphs_for_mask(layer.cell, layer.face_color, layer.mask);
             self.screen
                 .draw_glyphs_straight_to_screen_square(glyphs, layer.cell);
             self.note_center_world_writer(layer.cell, layer.source_square, layer.face_color);
+            let (action, mask_desc, detail) = if layer.mask.is_fully_visible() {
+                (
+                    LayerAction::Applied,
+                    "full".to_string(),
+                    "pending terrain layer applied",
+                )
+            } else {
+                (
+                    LayerAction::Clipped,
+                    trace_mask(&layer.mask),
+                    "pending terrain layer clipped to target mask",
+                )
+            };
             self.record_trace(
                 layer.cell,
                 LayerKind::SupplementalWall,
-                LayerAction::Clipped,
+                action,
                 layer.source_square,
                 layer.source_relative,
                 layer.frame,
                 layer.z,
-                trace_mask(&layer.mask),
-                "pending terrain layer clipped to target mask",
+                mask_desc,
+                detail,
                 glyph_before,
             );
         }
@@ -1920,18 +1864,13 @@ impl Graphics {
         terrain: &VoxelGrid,
         drawn: &HashSet<ScreenBufferSquare>,
         sight_radius: u32,
+        blocker_source: &dyn FovBlockerSource,
     ) {
         if !self.tint_portals || !self.portal_void_background {
             return;
         }
         let occupied = terrain.occupied_squares();
-        let portal_frames: Vec<_> = field_of_view
-            .view_frames_with_altitude()
-            .into_iter()
-            .filter(|&(_, _, _, depth)| depth > 0)
-            .collect();
-        let player_altitude = self.screen.camera_altitude();
-        let mut blocker_cache: HashMap<i32, SquareSet> = HashMap::new();
+        let portal_frames = field_of_view.portal_view_frames();
         for screen_square in self.screen.all_screen_squares() {
             if drawn.contains(&screen_square) {
                 continue;
@@ -1941,14 +1880,11 @@ impl Graphics {
                 .screen_buffer_square_to_world_square(screen_square);
             let relative = world_square - field_of_view.root_square();
             let Some(visibility) = field_of_view.resolved_visibility(relative) else {
-                let Some((blocker, depth)) = portal_shadow_blocker(
-                    field_of_view,
-                    terrain,
-                    player_altitude,
-                    sight_radius,
+                let Some((blocker, depth)) = field_of_view.portal_shadow_blocker(
                     relative,
+                    sight_radius,
                     &portal_frames,
-                    &mut blocker_cache,
+                    blocker_source,
                 ) else {
                     continue;
                 };
@@ -1983,9 +1919,8 @@ impl Graphics {
             let strength = portal_tint_strength(visibility.portal_depth());
             let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
             let glyph_before = self.trace_glyph_snapshot(screen_square);
-            let mask = visibility
-                .square_visibility_in_relative_frame()
-                .rotated(-self.screen.rotation().quarter_turns());
+            let mask =
+                screen_oriented_mask(&visibility, self.screen.rotation().quarter_turns());
             let fill = Glyph::new(' ', WHITE, color);
             if mask.is_fully_visible() {
                 self.screen

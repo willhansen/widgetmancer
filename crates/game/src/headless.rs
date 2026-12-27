@@ -963,13 +963,14 @@ fn fov_probe_value(game: &Game, x: usize, y: usize) -> Result<Value, String> {
         .collect();
     let radius = game.player_sight_radius() as i32;
     let mut frame_probes = Vec::new();
-    for (frame_root, rotation, altitude_offset, depth) in fov.view_frames_with_altitude() {
+    for (frame, depth) in fov.view_frame_depths() {
+        let frame_root = frame.root;
         let frame_rel = utility::rotated_n_quarter_turns_counter_clockwise(
             relative,
-            rotation.quarter_turns(),
+            frame.rotation.quarter_turns(),
         );
         let abs = frame_root + frame_rel;
-        let diagnostic = diagnostics_by_offset.get(&altitude_offset);
+        let diagnostic = diagnostics_by_offset.get(&frame.altitude_offset);
         let blockers: std::collections::HashSet<(i32, i32)> = diagnostic
             .map(|diagnostic| {
                 diagnostic
@@ -1019,8 +1020,8 @@ fn fov_probe_value(game: &Game, x: usize, y: usize) -> Result<Value, String> {
         };
         frame_probes.push(json!({
             "root": [frame_root.x, frame_root.y],
-            "rotation_quarter_turns": rotation.quarter_turns(),
-            "altitude_offset": altitude_offset,
+            "rotation_quarter_turns": frame.rotation.quarter_turns(),
+            "altitude_offset": frame.altitude_offset,
             "depth": depth,
             "absolute_square": [abs.x, abs.y],
             "frame_relative": [frame_rel.x, frame_rel.y],

@@ -27,7 +27,8 @@ use rgb::RGB8;
 use terminal_rendering::glyph::glyph_constants::{BLACK, RED};
 use terminal_rendering::*;
 
-use crate::fov_stuff::{portal_tint_strength, FieldOfViewResult};
+use crate::fov_stuff::{portal_tint_strength, FieldOfViewResult, ViewFrame};
+use super::screen_oriented_mask;
 use utility::tint_color;
 use crate::LogicalTime;
 
@@ -137,14 +138,23 @@ impl Starfield {
         let main_root = fov
             .map(|fov| fov.root_square())
             .unwrap_or_else(|| screen.screen_center_as_world_square());
-        let frames: Vec<(WorldSquare, QuarterTurnsAnticlockwise)> = match fov {
-            Some(fov) => fov.view_frames(),
-            None => vec![(main_root, QuarterTurnsAnticlockwise::default())],
+        let frames: Vec<ViewFrame> = match fov {
+            Some(fov) => fov
+                .view_frame_depths()
+                .into_iter()
+                .map(|(frame, _depth)| frame)
+                .collect(),
+            None => vec![ViewFrame {
+                root: main_root,
+                rotation: QuarterTurnsAnticlockwise::default(),
+                altitude_offset: 0,
+            }],
         };
 
-        for (frame_root, frame_rotation) in frames {
+        for frame in frames {
+            let frame_root = frame.root;
+            let frame_rotation = frame.rotation;
             let camera = vec2(frame_root.x as f32, frame_root.y as f32);
-            let rotation_quarter_turns = frame_rotation.quarter_turns();
 
             for (layer_index, layer) in LAYERS.iter().enumerate() {
                 let translation = layer_translation(camera, time_secs, layer);
@@ -194,13 +204,7 @@ impl Starfield {
                             };
                             // ...and only if this exact frame is what the cell
                             // actually shows (a nearer frame wins over this one).
-                            if visibility.absolute_fov_center_square()
-                                != [frame_root.x, frame_root.y]
-                                || visibility
-                                    .portal_rotation_from_relative_to_absolute()
-                                    .quarter_turns()
-                                    != rotation_quarter_turns
-                            {
+                            if visibility.view_frame() != frame {
                                 continue;
                             }
                             portal_depth = visibility.portal_depth();
@@ -216,9 +220,10 @@ impl Starfield {
                             // must not overwrite that half and break the edge
                             // line (issue 0050). Full halves of a split cell
                             // can still receive stars.
-                            let screen_mask = visibility
-                                .square_visibility_in_relative_frame()
-                                .rotated(-screen.rotation().quarter_turns());
+                            let screen_mask = screen_oriented_mask(
+                                &visibility,
+                                screen.rotation().quarter_turns(),
+                            );
                             if screen_mask.is_partially_visible() {
                                 let half_index = (pos_x - screen_square.x * 2) as usize;
                                 let character_visibilities =

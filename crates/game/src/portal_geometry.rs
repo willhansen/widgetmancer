@@ -205,124 +205,111 @@ impl PortalGeometry {
         &self,
         start: SquareWithKingDir,
     ) -> Result<SquareWithKingDir, ()> {
-        if let Ok(ortho_start) = SquareWithOrthogonalDir::try_from(start) {
-            Ok(
-                if let Some(&exit) = self.portal_exits_by_entrance.get(&ortho_start) {
-                    exit.into()
-                } else {
-                    start.stepped()
-                },
-            )
+        let Ok(ortho_start) = SquareWithOrthogonalDir::try_from(start) else {
+            return self.diagonal_portal_aware_step(start);
+        };
+        if let Some(&exit) = self.portal_exits_by_entrance.get(&ortho_start) {
+            Ok(exit.into())
         } else {
-            let diagonal_step = start.direction();
-            let x_step = WorldStep::new(diagonal_step.step().x, 0);
-            let y_step = WorldStep::new(0, diagonal_step.step().y);
-            let start_square = start.square();
-            let x_dir_square = start_square + x_step;
-            let y_dir_square = start_square + y_step;
-            let first_x_entrance =
-                SquareWithOrthogonalDir::from_square_and_step(start_square, x_step);
-            let second_x_entrance =
-                SquareWithOrthogonalDir::from_square_and_step(x_dir_square, y_step);
-            let first_y_entrance =
-                SquareWithOrthogonalDir::from_square_and_step(start_square, y_step);
-            let second_y_entrance =
-                SquareWithOrthogonalDir::from_square_and_step(y_dir_square, x_step);
-
-            let maybe_first_x_portal: Option<Portal> =
-                self.get_portal_by_entrance(first_x_entrance);
-            let maybe_second_x_portal: Option<Portal> =
-                self.get_portal_by_entrance(second_x_entrance);
-            let maybe_first_y_portal: Option<Portal> =
-                self.get_portal_by_entrance(first_y_entrance);
-            let maybe_second_y_portal: Option<Portal> =
-                self.get_portal_by_entrance(second_y_entrance);
-
-            // miss the first portals (the directly orthogonal ones, unless there are two of them at once
-            if maybe_first_x_portal.is_some() && maybe_first_y_portal.is_some() {
-                let first_x_portal = maybe_first_x_portal.unwrap();
-                let first_y_portal = maybe_first_y_portal.unwrap();
-                if first_x_portal.is_coherent_with(&first_y_portal) {
-                    // TODO: account for other second portals on the other side of the first ones.
-                    let dest_square =
-                        first_x_portal.exit.square() + first_y_portal.exit.direction().step();
-                    let dest_dir = first_x_portal.exit.direction().step()
-                        + first_y_portal.exit.direction().step();
-                    Ok(SquareWithKingDir::from_square_and_step(
-                        dest_square,
-                        dest_dir,
-                    ))
-                } else {
-                    // Can't walk through a portal corner that goes to two different places
-                    Err(())
-                }
-            } else {
-                // ignore single adjacent portals, just go around them.
-                // consider the second portals instead
-                if maybe_second_x_portal.is_some() && maybe_second_y_portal.is_some() {
-                    let second_x_portal = maybe_second_x_portal.unwrap();
-                    let second_y_portal = maybe_second_y_portal.unwrap();
-                    if second_x_portal.is_coherent_with(&second_y_portal) {
-                        let dest_square = second_x_portal.exit.square();
-                        let dest_dir = second_x_portal.exit.direction().step()
-                            + second_y_portal.exit.direction().step();
-                        Ok(SquareWithKingDir::from_square_and_step(
-                            dest_square,
-                            dest_dir,
-                        ))
-                    } else {
-                        // Can't step through mismatched corner
-                        Err(())
-                    }
-                } else if maybe_second_x_portal.is_some() && maybe_second_y_portal.is_none() {
-                    let second_x_portal = maybe_second_x_portal.unwrap();
-                    // if the second portal is only on the x side, the player steps in the y direction to go through it, but then they need to go left or right on the other side to get to the real destination.
-                    // step through, but turn left or right?
-                    let y_dir_to_x_dir_is_left =
-                        rotated_n_quarter_turns_counter_clockwise(y_step, 1) == x_step;
-
-                    let turn_after_portal = if y_dir_to_x_dir_is_left { 1 } else { -1 };
-
-                    let sideways_dir_after_portal = rotated_n_quarter_turns_counter_clockwise(
-                        second_x_portal.exit.direction().step(),
-                        turn_after_portal,
-                    );
-
-                    let dest_square = second_x_portal.exit.square();
-                    let dest_dir =
-                        second_x_portal.exit.direction().step() + sideways_dir_after_portal;
-
-                    Ok(SquareWithKingDir::from_square_and_step(
-                        dest_square,
-                        dest_dir,
-                    ))
-                } else if maybe_second_y_portal.is_some() && maybe_second_x_portal.is_none() {
-                    let second_y_portal = maybe_second_y_portal.unwrap();
-                    let x_dir_to_y_dir_is_left =
-                        rotated_n_quarter_turns_counter_clockwise(x_step, 1) == y_step;
-
-                    let turn_after_portal = if x_dir_to_y_dir_is_left { 1 } else { -1 };
-
-                    let sideways_dir_after_portal = rotated_n_quarter_turns_counter_clockwise(
-                        second_y_portal.exit.direction().step(),
-                        turn_after_portal,
-                    );
-
-                    let dest_square = second_y_portal.exit.square();
-                    let dest_dir =
-                        second_y_portal.exit.direction().step() + sideways_dir_after_portal;
-
-                    Ok(SquareWithKingDir::from_square_and_step(
-                        dest_square,
-                        dest_dir,
-                    ))
-                } else {
-                    // it's neither
-                    Ok(start.stepped())
-                }
-            }
+            Ok(start.stepped())
         }
     }
+
+    fn diagonal_portal_aware_step(
+        &self,
+        start: SquareWithKingDir,
+    ) -> Result<SquareWithKingDir, ()> {
+        let diagonal_step = start.direction();
+        let x_step = WorldStep::new(diagonal_step.step().x, 0);
+        let y_step = WorldStep::new(0, diagonal_step.step().y);
+        let start_square = start.square();
+        let x_dir_square = start_square + x_step;
+        let y_dir_square = start_square + y_step;
+
+        // First-side portals are the faces left from the starting square;
+        // second-side portals are the faces left from the adjacent square.
+        let first_x = self.get_portal_by_entrance(
+            SquareWithOrthogonalDir::from_square_and_step(start_square, x_step),
+        );
+        let first_y = self.get_portal_by_entrance(
+            SquareWithOrthogonalDir::from_square_and_step(start_square, y_step),
+        );
+        let second_x = self.get_portal_by_entrance(
+            SquareWithOrthogonalDir::from_square_and_step(x_dir_square, y_step),
+        );
+        let second_y = self.get_portal_by_entrance(
+            SquareWithOrthogonalDir::from_square_and_step(y_dir_square, x_step),
+        );
+
+        // Two directly-adjacent portals: only a coherent convex corner lets
+        // the player pass through both at once; otherwise the corner is
+        // blocked or a lone portal is walked around.
+        if let (Some(first_x_portal), Some(first_y_portal)) = (first_x, first_y) {
+            if !first_x_portal.is_coherent_with(&first_y_portal) {
+                return Err(());
+            }
+            // TODO: account for other second portals on the other side of the first ones.
+            let dest_square =
+                first_x_portal.exit.square() + first_y_portal.exit.direction().step();
+            let dest_dir = first_x_portal.exit.direction().step()
+                + first_y_portal.exit.direction().step();
+            return Ok(SquareWithKingDir::from_square_and_step(
+                dest_square,
+                dest_dir,
+            ));
+        }
+
+        match (second_x, second_y) {
+            (Some(second_x_portal), Some(second_y_portal)) => {
+                if !second_x_portal.is_coherent_with(&second_y_portal) {
+                    return Err(());
+                }
+                let dest_square = second_x_portal.exit.square();
+                let dest_dir = second_x_portal.exit.direction().step()
+                    + second_y_portal.exit.direction().step();
+                Ok(SquareWithKingDir::from_square_and_step(
+                    dest_square,
+                    dest_dir,
+                ))
+            }
+            (Some(second_x_portal), None) => Ok(self.corner_side_step_exit(
+                second_x_portal,
+                y_step,
+                x_step,
+            )),
+            (None, Some(second_y_portal)) => Ok(self.corner_side_step_exit(
+                second_y_portal,
+                x_step,
+                y_step,
+            )),
+            (None, None) => Ok(start.stepped()),
+        }
+    }
+
+    /// Cross a portal on one side of a concave corner, then continue sideways
+    /// on the far side: the player steps along `across_step` through the
+    /// portal and exits with a diagonal direction combining the exit normal
+    /// with the turn perpendicular to the original travel axis.
+    fn corner_side_step_exit(
+        &self,
+        portal: Portal,
+        across_step: WorldStep,
+        travel_step: WorldStep,
+    ) -> SquareWithKingDir {
+        let turn_left = rotated_n_quarter_turns_counter_clockwise(across_step, 1)
+            == travel_step;
+        let turn = if turn_left { 1 } else { -1 };
+        let exit = portal.exit();
+        let sideways = rotated_n_quarter_turns_counter_clockwise(
+            exit.direction().step(),
+            turn,
+        );
+        SquareWithKingDir::from_square_and_step(
+            exit.square(),
+            exit.direction().step() + sideways,
+        )
+    }
+
     pub fn get_portal_by_entrance(&self, entrance: SquareWithOrthogonalDir) -> Option<Portal> {
         self.portal_exits_by_entrance
             .get(&entrance)

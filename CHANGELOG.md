@@ -9,6 +9,95 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Centralize per-cell visibility plans
+
+### game: centralize per-cell visibility ownership plans
+
+- Added `CellVisibilityPlan`, the ordered bottom-to-top visibility layers for
+  one relative square, with `resolved()` and frame-matched lookup. Flattened
+  visibilities are sorted once at index build time instead of re-sorting on
+  every query.
+- Routed `resolved_visibility`, `matching_target_visibility`,
+  `drawable_at_relative_square`, terrain column/wall target ownership, and the
+  supplemental pass through `cell_visibility_plan`. Legacy
+  `render_portals_with_line_of_sight = false` lookup keeps its own ordering.
+- Documented the complementary-half-plane invariant that makes portal depth a
+  per-cell layer ordering rather than a cross-cell line-of-sight rule, and
+  updated the line-of-sight code map.
+- Added `cell_visibility_plan_orders_layers_and_matches_frames`. Verified
+  workspace tests, snapshot diff, and all 19 verify-issues fixtures are
+  unchanged.
+
+---
+
+## 2026-12-27 — Deduplicate terrain wall painting and screen masks
+
+### game: extract shared terrain wall and mask helpers
+
+- Extracted `terrain_wall_color`, `terrain_wall_glyphs_for_mask`, and
+  `screen_oriented_mask` in `graphics.rs`. Base and supplemental wall loops
+  share wall color/gradient, clipped glyph construction, and the
+  pending-layer application path; `TerrainLayer` no longer stores a duplicate
+  `face_glyphs` pair.
+- Reused `screen_oriented_mask` in portal-void tinting and the starfield so
+  relative-to-screen mask rotation is defined once.
+- Behavior-preserving: workspace tests, snapshot diff, and all 19
+  verify-issues fixtures pass.
+
+---
+
+## 2026-12-27 — Move portal shadow attribution into the FOV layer
+
+### game: move portal shadow attribution into fov_stuff
+
+- Moved `portal_shadow_blocker` from `graphics.rs` onto
+  `FieldOfViewResult`, taking the same `FovBlockerSource` as the FOV and
+  matching blockers with `ViewFrame` equality instead of re-scanning terrain
+  and duplicating frame-field comparisons.
+- `draw_portal_void_background` now accepts a blocker source (Game passes a
+  `FrameFovBlockers`) and only paints the returned attribution; Graphics no
+  longer owns terrain altitude/blocker-cache logic for shadows.
+- Behavior-preserving: workspace tests (including the 0041/0045 shadow
+  regressions), snapshot diff, and all 19 verify-issues fixtures pass.
+
+---
+
+## 2026-12-27 — Simplify diagonal portal stepping
+
+### game: clean up corner portal single-step handling
+
+- Split `PortalGeometry::portal_aware_single_step` into orthonormal fast path
+  and `diagonal_portal_aware_step`, replacing nested `is_some().unwrap()`
+  branches with `Option` matching.
+- Extracted the duplicated concave-corner turn calculation into
+  `corner_side_step_exit` (shared by the x-side and y-side second-portal
+  cases), preserving the coherent convex/concave and mismatched-corner rules.
+- Behavior-preserving: workspace tests, snapshot diff, and all 19
+  verify-issues fixtures pass.
+
+---
+
+## 2026-12-27 — Shared typed view frames for line of sight and portals
+
+### game: introduce a shared ViewFrame type
+
+- Added `ViewFrame { root, rotation, altitude_offset }` with `from_visibility`,
+  `sort_key`, and equality. `PositionedSquareVisibilityInFov::view_frame` and
+  `same_view_frame` now use it as the single frame identity.
+- Added `FieldOfViewResult::view_frame_depths` / `portal_view_frames` and
+  routed graphics terrain/supplemental passes, portal shadow attribution,
+  starfield, diagnostics, and headless probes through typed frames instead of
+  manually comparing center-square/rotation/altitude fields. The existing
+  tuple-returning `view_frames_with_altitude` and `view_frames` stay as
+  compatibility wrappers.
+- Starfield now matches the exact resolved frame (including altitude), so two
+  frames with the same root/rotation but different altitude cannot both paint
+  the same cell.
+- Behavior-preserving: workspace tests, snapshot diff, and all 19
+  verify-issues fixtures pass.
+
+---
+
 ## 2026-12-27 — Consolidate line-of-sight and portal helpers
 
 ### game: consolidate FOV blockers, frames, and portal tint strength

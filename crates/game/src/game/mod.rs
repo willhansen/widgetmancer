@@ -937,11 +937,13 @@ impl Game {
         };
 
         if let Some(fov) = player_fov.as_deref() {
+            let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
             self.graphics.draw_portal_void_background(
                 fov,
                 &self.terrain,
                 &drawn,
                 self.player_sight_radius,
+                &blockers,
             );
         }
         let occupied = self.terrain.occupied_squares();
@@ -2038,9 +2040,9 @@ impl Game {
     pub fn fov_frame_diagnostics(&self) -> Vec<FovFrameDiagnostic> {
         let fov = self.player_field_of_view();
         let mut offsets: Vec<i32> = fov
-            .view_frames_with_altitude()
+            .view_frame_depths()
             .into_iter()
-            .map(|(_, _, offset, _)| offset)
+            .map(|(frame, _)| frame.altitude_offset)
             .collect();
         offsets.sort_unstable();
         offsets.dedup();
