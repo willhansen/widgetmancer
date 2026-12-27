@@ -4602,6 +4602,31 @@
     }
 
     #[test]
+    fn mixed_terrain_top_layers_composite_both_colors() {
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player_with_direction(point2(45, 10), STEP_RIGHT);
+        game.draw_headless_now();
+
+        let fov = game.player_field_of_view();
+        let screen = &game.graphics().screen;
+        let cell = screen.world_square_to_screen_buffer_square(
+            fov.root_square() + WorldStep::new(6, 2),
+        );
+        let glyphs = screen.get_glyphs_at_screen_square(cell);
+        let colors: std::collections::HashSet<_> = glyphs
+            .iter()
+            .flat_map(|glyph| [glyph.fg_color, glyph.bg_color])
+            .filter(|color| *color != BLACK)
+            .collect();
+        assert!(
+            colors.len() >= 2,
+            "complementary mixed top layers must keep both colors (not overwrite one with black): {glyphs:?}"
+        );
+    }
+
+    #[test]
     fn raised_mixed_portal_cells_keep_both_terrain_layers() {
         let mut game = Game::new(212, 58, LogicalTime::ZERO);
         game.set_hud_enabled(true);

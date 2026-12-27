@@ -3041,9 +3041,10 @@ pub mod debug {
     }
 
     /// Every solved golden snapshot directory (numbered and descriptively
-    /// named), sorted by directory name so numbered issues come first.
-    fn all_solved_snapshot_dirs() -> Result<Vec<PathBuf>, String> {
-        let solved = issues_dir().join("solved");
+    /// named) under `base`, sorted by directory name so numbered issues come
+    /// first.
+    pub fn all_solved_snapshot_dirs_in(base: &Path) -> Result<Vec<PathBuf>, String> {
+        let solved = base.join("solved");
         let entries = std::fs::read_dir(&solved)
             .map_err(|error| format!("read {}: {error}", solved.display()))?;
         let mut dirs = Vec::new();
@@ -3179,9 +3180,39 @@ pub mod debug {
         Ok(out)
     }
 
+    /// Pager text for every solved golden fixture under `base`.
+    pub fn golden_review_report_in(base: &Path) -> Result<String, String> {
+        golden_review_text(&all_solved_snapshot_dirs_in(base)?)
+    }
+
     /// Pager text for every solved golden fixture (numbered and named).
     pub fn review_golden_report() -> Result<String, String> {
-        golden_review_text(&all_solved_snapshot_dirs()?)
+        golden_review_report_in(&issues_dir())
+    }
+
+    /// Send `text` through `less -R` on an interactive terminal, or write it
+    /// directly when stdout is piped/non-interactive.
+    pub fn page_text(text: &str) -> Result<(), String> {
+        use std::io::{IsTerminal, Write};
+        use std::process::{Command, Stdio};
+        if std::io::stdout().is_terminal() {
+            if let Ok(mut child) = Command::new("less")
+                .arg("-R")
+                .stdin(Stdio::piped())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+                return Ok(());
+            }
+        }
+        let mut stdout = std::io::stdout();
+        stdout
+            .write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        stdout.flush().map_err(|error| error.to_string())
     }
 
     /// Report every recorded human approval (default: solved issues + root

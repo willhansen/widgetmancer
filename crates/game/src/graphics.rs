@@ -1210,6 +1210,23 @@ impl Graphics {
                             }
                         }
                         let glyph_before = self.trace_glyph_snapshot(top_square);
+                        if effective_partial_mask.is_some() {
+                            let existing = self.glyphs_at_screen_square_or_black(top_square);
+                            for i in 0..2 {
+                                if glyphs[i].has_fg() {
+                                    let base_color = if existing[i].has_fg() {
+                                        existing[i].fg_color
+                                    } else {
+                                        existing[i].bg_color
+                                    };
+                                    glyphs[i].bg_color = base_color;
+                                } else if existing[i].has_fg()
+                                    || existing[i].bg_color != RGB8::new(0, 0, 0)
+                                {
+                                    glyphs[i] = existing[i];
+                                }
+                            }
+                        }
                         let top_color = if glyphs[0].has_fg() {
                             glyphs[0].fg_color
                         } else {

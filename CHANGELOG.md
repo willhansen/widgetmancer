@@ -9,6 +9,40 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Make issue-review the golden review front end
+
+### tooling: add issue-review goldens pager, approval status, approved pane, and re-bless
+
+- Added `issue-review goldens [--issues-dir DIR]` to page every solved golden
+  with current-render match status, approval state, current render when it
+  differs, and the last human-approved copy when different; moved the shared
+  pager helper into `snapshot::debug::page_text` and kept
+  `snapshot-tool review-golden` as a compatible entry point.
+- Interactive issue-review now reports OPEN/SOLVED, render-vs-golden, and
+  human approval state in the title and document pane; Ctrl+R toggles the
+  last-approved reference pane when it differs.
+- Ctrl+G re-blesses a solved golden's current render into screen.txt with a
+  double-press confirmation; open issue captures are refused. Added unit tests
+  for approval state, key arming/toggling, and updated docs.
+
+---
+
+## 2026-12-27 — Composite complementary partial terrain tops
+
+### game: preserve both colors when complementary partial tops overlap
+
+- Partial raised tops now composite per character half over the existing cell:
+  foreground angled shapes keep the new layer's color while taking the existing
+  visible fg/bg color as background, and foreground-less halves preserve any
+  existing visible glyph instead of painting black. This prevents a later
+  complementary direct/portal top layer from overwriting the earlier layer
+  with a black half (0020/0029 class A/0060/0061).
+- Added `mixed_terrain_top_layers_composite_both_colors`, verified to fail
+  pre-fix, and re-blessed the 29 solved fixtures whose partial-top colors now
+  retain both layers. Workspace tests and all 45 issue fixtures pass.
+
+---
+
 ## 2026-12-27 — Add issue_review help and multi-target support
 
 ### tooling: add issue_review --help, multiple targets, and solved number lookup

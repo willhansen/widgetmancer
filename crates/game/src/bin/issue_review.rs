@@ -12,6 +12,9 @@
 //!
 //!     ./issue-review --all
 //!
+//! `./issue-review goldens` pages solved golden references with current-render
+//! and human-approval status; `Ctrl+G` re-blesses a solved golden's current
+//! render (double press) and `Ctrl+R` toggles the last-approved reference pane.
 //! (the repo-root wrapper runs this bin through cargo). See
 //! `docs/ISSUE_REVIEW_PLAN.md`.
 
@@ -53,13 +56,18 @@ const EDITOR_COLORS: EditorColors = EditorColors {
 };
 
 fn usage_text() -> &'static str {
-    "Usage: issue_review [<NNNN|path>...] [--all] [--issues-dir DIR]\n\n\
+    "Usage: issue_review [<NNNN|path>...] [--all] [--issues-dir DIR]\n\
+     \x20     issue_review goldens [--issues-dir DIR]\n\
+     \x20     issue_review --help\n\n\
      Shows each capture's before / before-marked / after pictures (cropped to\n\
      show as much as the window allows) and appends a note to its issue.md.\n\
      Numeric targets may omit leading zeros and resolve to open issues first,\n\
      then issues/solved/. With no target (or --all) every open issue is\n\
-     reviewed in turn.\n\
+     reviewed in turn. `goldens` pages saved solved goldens with current-render\n\
+     and human-approval status.\n\
      \x20 Ctrl+S  save the note (if any) and go to the next issue\n\
+     \x20 Ctrl+G  re-bless current render into screen.txt (solved; press twice)\n\
+     \x20 Ctrl+R  toggle last human-approved reference pane when different\n\
      \x20 Ctrl+P  cancel\n\n\
      Run via: cargo run -p game --features debug-tools --bin issue_review -- <args>"
 }
@@ -71,6 +79,41 @@ fn usage() -> std::process::ExitCode {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "goldens" || arg == "--goldens") {
+        let mut base = snapshot::issues_dir();
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--issues-dir" => {
+                    i += 1;
+                    match args.get(i) {
+                        Some(value) => base = PathBuf::from(value),
+                        None => return usage(),
+                    }
+                }
+                "--help" | "-h" => {
+                    println!("{}", usage_text());
+                    return std::process::ExitCode::SUCCESS;
+                }
+                _ => return usage(),
+            }
+            i += 1;
+        }
+        let report = match debug::golden_review_report_in(&base) {
+            Ok(report) => report,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        return match debug::page_text(&report) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let mut targets: Vec<String> = Vec::new();
     let mut all = false;
     let mut issues_dir: Option<PathBuf> = None;
@@ -139,8 +182,13 @@ impl std::fmt::Display for NoteOutcome {
 struct IssueView {
     number: String,
     issue_dir: PathBuf,
+    solved: bool,
     before: Vec<Vec<Glyph>>,
     after: Vec<Vec<Glyph>>,
+    matches_golden: bool,
+    approval_state: String,
+    approval_detail: String,
+    approved: Option<Vec<Vec<Glyph>>>,
     regions: Vec<Region>,
     /// The issue's `issue.md`, shown (re-flowed) beside the pictures.
     document: String,
@@ -293,6 +341,66 @@ fn cells_to_buffer(rows: &[Vec<debug::Cell>]) -> Vec<Vec<Glyph>> {
     buffer
 }
 
+fn approval_fields(
+    snapshot_dir: &Path,
+    saved_text: &str,
+) -> Result<(String, String, Option<Vec<Vec<Glyph>>>), String> {
+    let Some(entry) = debug::latest_approval(snapshot_dir) else {
+        return Ok((
+            "unapproved".to_string(),
+            "not yet human-approved".to_string(),
+            None,
+        ));
+    };
+    let saved_hash = debug::golden_screen_hash(saved_text);
+    let approved_hash = entry
+        .get("screen_hash")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let reviewer = entry
+        .get("reviewer")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown");
+    let approved_at = entry
+        .get("approved_at")
+        .and_then(|value| value.as_str())
+        .unwrap_or("?");
+    let note = entry
+        .get("note")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let note_suffix = if note.is_empty() {
+        String::new()
+    } else {
+        format!(" — {note}")
+    };
+    if approved_hash == saved_hash {
+        return Ok((
+            format!("approved by {reviewer}"),
+            format!("approved by {reviewer} on {approved_at}{note_suffix}"),
+            None,
+        ));
+    }
+    let saved_copy = entry
+        .get("saved_copy")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let approved = if saved_copy.is_empty() {
+        None
+    } else {
+        let path = snapshot_dir.join(saved_copy);
+        let rows = debug::parse_screen_text_file(&path)?;
+        Some(cells_to_buffer(&rows))
+    };
+    Ok((
+        format!("CHANGED since {reviewer}"),
+        format!(
+            "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
+        ),
+        approved,
+    ))
+}
+
 /// Load one capture: read its flags, parse the saved screen, and render the
 /// current tree as "after". Cropping happens at draw time.
 fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
@@ -302,10 +410,17 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
         .and_then(|name| name.to_str())
         .map(str::to_owned)
         .unwrap_or_default();
+    let solved = issue_dir
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some("solved");
 
     let regions = load_flags(&issue_dir.join("flags.json"))?;
 
-    let before_rows = debug::parse_screen_text_file(&snapshot_dir.join("screen.txt"))?;
+    let saved_text = std::fs::read_to_string(snapshot_dir.join("screen.txt"))
+        .map_err(|error| format!("could not read {}: {error}", snapshot_dir.join("screen.txt").display()))?;
+    let before_rows = debug::parse_screen_text(&saved_text)?;
     let before = cells_to_buffer(&before_rows);
     let after = debug::render_snapshot_headless_buffer(&snapshot_dir)?;
     if before.len() != after.len() || before[0].len() != after[0].len() {
@@ -318,13 +433,31 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
             after[0].len(),
         ));
     }
-
-    let document = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap_or_default();
+    let matches_golden = before == after;
+    let (approval_state, approval_detail, approved) =
+        approval_fields(&snapshot_dir, &saved_text)?;
+    let raw_document = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap_or_default();
+    let document = format!(
+        "Status: {}; {}; {}\nHuman approval: {}\n\n{raw_document}",
+        if solved { "SOLVED" } else { "OPEN" },
+        if matches_golden {
+            "current render matches saved golden"
+        } else {
+            "current render DIFFERS from saved golden"
+        },
+        approval_state,
+        approval_detail,
+    );
     Ok(IssueView {
         number,
         issue_dir: issue_dir.to_path_buf(),
+        solved,
         before,
         after,
+        matches_golden,
+        approval_state,
+        approval_detail,
+        approved,
         regions,
         document,
     })
@@ -529,6 +662,9 @@ struct ReviewApp {
     editor: TextBuffer,
     /// Scroll offset (lines) of the re-flowed issue document.
     document_scroll: usize,
+    show_approved: bool,
+    rebless_armed: bool,
+    message: Option<String>,
     term_width: u16,
     term_height: u16,
     last: HashMap<(u16, u16), Glyph>,
@@ -543,6 +679,9 @@ impl ReviewApp {
             index: 0,
             editor: TextBuffer::new(),
             document_scroll: 0,
+            show_approved: false,
+            rebless_armed: false,
+            message: None,
             term_width,
             term_height,
             last: HashMap::new(),
@@ -559,9 +698,54 @@ impl ReviewApp {
         self.index += 1;
         self.editor = TextBuffer::new();
         self.document_scroll = 0;
+        self.show_approved = false;
+        self.rebless_armed = false;
+        self.message = None;
         self.last.clear();
         self.dirty = true;
         self.index < self.views.len()
+    }
+
+    fn refresh_approval(&mut self) {
+        let issue_dir = self.current().issue_dir.clone();
+        let snapshot_dir = issue_dir.join("snapshot");
+        let Ok(saved_text) = std::fs::read_to_string(snapshot_dir.join("screen.txt")) else {
+            return;
+        };
+        if let Ok((state, detail, approved)) = approval_fields(&snapshot_dir, &saved_text) {
+            let view = &mut self.views[self.index];
+            view.approval_state = state;
+            view.approval_detail = detail;
+            view.approved = approved;
+            if view.approved.is_none() {
+                self.show_approved = false;
+            }
+        }
+    }
+
+    fn rebless_current(&mut self) {
+        if !self.current().solved {
+            self.message = Some("re-bless is only available for solved goldens".to_string());
+            return;
+        }
+        let issue_dir = self.current().issue_dir.clone();
+        let snapshot_dir = issue_dir.join("snapshot");
+        match debug::bless_snapshot(&snapshot_dir) {
+            Ok(path) => {
+                let view = &mut self.views[self.index];
+                view.before = view.after.clone();
+                view.matches_golden = true;
+                self.refresh_approval();
+                let state = self.current().approval_state.clone();
+                self.message = Some(format!(
+                    "blessed current render into {}; human approval: {state}",
+                    path.display()
+                ));
+            }
+            Err(error) => {
+                self.message = Some(format!("bless failed: {error}"));
+            }
+        }
     }
 
     fn editor_rect(&self) -> Rect {
@@ -610,11 +794,41 @@ impl ReviewApp {
         // Any event may change what is drawn; the caller redraws on `Redraw`,
         // and `advance` sets `dirty` itself.
         self.dirty = true;
+        if !matches!(event, Event::Key(Key::Ctrl('g'))) {
+            self.rebless_armed = false;
+        }
         match event {
             Event::Key(Key::Ctrl('p'))
             | Event::Key(Key::Ctrl('c'))
             | Event::Key(Key::Esc) => Action::Cancel,
             Event::Key(Key::Ctrl('s')) => Action::Save,
+            Event::Key(Key::Ctrl('g')) => {
+                if !self.current().solved {
+                    self.rebless_armed = false;
+                    self.message =
+                        Some("re-bless is only available for solved goldens".to_string());
+                } else if self.rebless_armed {
+                    self.rebless_armed = false;
+                    self.rebless_current();
+                } else {
+                    self.rebless_armed = true;
+                    self.message = Some(
+                        "press Ctrl+G again to re-bless current render into screen.txt".to_string(),
+                    );
+                }
+                Action::Redraw
+            }
+            Event::Key(Key::Ctrl('r')) => {
+                if self.current().approved.is_some() {
+                    self.show_approved = !self.show_approved;
+                    self.message = None;
+                } else {
+                    self.message = Some(
+                        "no last-approved reference differs from this golden".to_string(),
+                    );
+                }
+                Action::Redraw
+            }
             Event::Key(Key::PageUp) => {
                 self.scroll_document(-1);
                 Action::Redraw
@@ -657,8 +871,14 @@ impl ReviewApp {
         // pick the layout that shows more of the frame, then window the frame to
         // the pane centered on the flagged regions (or the frame center).
         let view = self.current();
-        let frame_width = view.before.len();
-        let frame_height = view.before.first().map_or(0, Vec::len);
+        let show_approved = self.show_approved && view.approved.is_some();
+        let active_before = if show_approved {
+            view.approved.as_ref().expect("approved checked above")
+        } else {
+            &view.before
+        };
+        let frame_width = active_before.len();
+        let frame_height = active_before.first().map_or(0, Vec::len);
         let region_cols = left_width as usize;
         let rows = editor_rect.y.saturating_sub(2) as usize;
         let (side_by_side, pane_width, pane_height) =
@@ -671,7 +891,7 @@ impl ReviewApp {
             focus_rect(&view.regions),
         );
         let (panes, pane_width, pane_height) =
-            build_panes(&view.before, &view.after, &crop, &view.regions);
+            build_panes(active_before, &view.after, &crop, &view.regions);
         let pane_width = pane_width as usize;
         let pane_height = pane_height as usize;
         let origins: Vec<(u16, u16)> = if side_by_side {
@@ -682,7 +902,11 @@ impl ReviewApp {
                 .collect()
         };
 
-        let labels = ["before", "before-marked", "after"];
+        let labels = if show_approved {
+            ["last-approved", "last-approved-marked", "after"]
+        } else {
+            ["before", "before-marked", "after"]
+        };
         for (index, (origin, pane)) in origins.iter().zip(panes.iter()).enumerate() {
             self.put_pane_label(&mut cells, labels[index], *origin, left_width, editor_rect.y);
             self.put_pane(
@@ -707,10 +931,13 @@ impl ReviewApp {
             " note (^S save & next, ^P/Esc/^C cancel) ",
             EDITOR_COLORS,
         );
+        let help = self.message.clone().unwrap_or_else(|| {
+            " magenta: flagged regions  pgup/pgdn: doc  ^S: save&next  ^G: re-bless  ^R: approved ref  ^P: cancel".to_string()
+        });
         self.put_line(
             &mut cells,
             self.term_height - 1,
-            " magenta: flagged regions   pgup/pgdn: scroll doc   ^S: save & next   ^P/Esc/^C: cancel",
+            &format!(" {help}"),
             HELP_FG,
             HELP_BG,
         );
@@ -774,9 +1001,20 @@ impl ReviewApp {
         } else {
             String::new()
         };
+        let view = self.current();
+        let status = format!(
+            "{} | {} | {}",
+            if view.solved { "SOLVED" } else { "OPEN" },
+            if view.matches_golden {
+                "render=golden"
+            } else {
+                "render!=golden"
+            },
+            view.approval_state
+        );
         format!(
-            "Issue {}{position} — before | before-marked | after (after = current working tree)",
-            self.current().number
+            "Issue {}{position} [{status}] — before | before-marked | after (after = current working tree)",
+            view.number
         )
     }
 
@@ -959,6 +1197,9 @@ mod tests {
             index: 0,
             editor: TextBuffer::new(),
             document_scroll: 0,
+            show_approved: false,
+            rebless_armed: false,
+            message: None,
             term_width: 80,
             term_height: 24,
             last: HashMap::new(),
@@ -975,6 +1216,69 @@ mod tests {
             app.handle_event(Event::Key(Key::Ctrl('c'))),
             Action::Cancel
         ));
+    }
+
+    fn dummy_view(dir: &Path, solved: bool) -> IssueView {
+        let glyphs = vec![vec![blank_glyph(); 2]; 2];
+        IssueView {
+            number: "0001".to_string(),
+            issue_dir: dir.to_path_buf(),
+            solved,
+            before: glyphs.clone(),
+            after: glyphs,
+            matches_golden: true,
+            approval_state: "unapproved".to_string(),
+            approval_detail: "not yet human-approved".to_string(),
+            approved: None,
+            regions: Vec::new(),
+            document: String::new(),
+        }
+    }
+
+    #[test]
+    fn approval_fields_report_unapproved_and_changed_approved_copy() {
+        let dir = temp_dir("approval");
+        let cell = |ch: char| {
+            format!("\x1b[48;2;0;0;0m\x1b[38;2;255;255;255m{ch}\x1b[49m\x1b[39m\n")
+        };
+        std::fs::write(dir.join("screen.txt"), cell('A')).unwrap();
+        let (state, detail, approved) = approval_fields(&dir, &cell('A')).unwrap();
+        assert_eq!(state, "unapproved");
+        assert!(detail.contains("not yet human-approved"));
+        assert!(approved.is_none());
+
+        debug::record_snapshot_approval(&dir, "tester", "ok").unwrap();
+        std::fs::write(dir.join("screen.txt"), cell('B')).unwrap();
+        let (state, detail, approved) = approval_fields(&dir, &cell('B')).unwrap();
+        assert!(state.starts_with("CHANGED since tester"));
+        assert!(detail.contains("last approved copy"));
+        assert!(approved.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_g_arms_rebless_only_for_solved_and_ctrl_r_toggles_approved() {
+        let dir = temp_dir("keys");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Ctrl('g'))),
+            Action::Redraw
+        ));
+        assert!(!app.rebless_armed);
+        assert!(app.message.as_deref().unwrap_or("").contains("only available"));
+
+        app.views[0].solved = true;
+        app.handle_event(Event::Key(Key::Ctrl('g')));
+        assert!(app.rebless_armed);
+        assert!(app.message.as_deref().unwrap_or("").contains("Ctrl+G again"));
+
+        let glyphs = vec![vec![blank_glyph(); 2]; 2];
+        app.views[0].approved = Some(glyphs);
+        app.handle_event(Event::Key(Key::Ctrl('r')));
+        assert!(app.show_approved);
+        app.handle_event(Event::Key(Key::Ctrl('r')));
+        assert!(!app.show_approved);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

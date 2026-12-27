@@ -14,6 +14,7 @@ the note and acts.
 
 ```
 issue_review [<NNNN|path>...] [--all] [--issues-dir DIR] [--help]
+issue_review goldens [--issues-dir DIR]
 ```
 
 - No target (or `--all`) — sweep every open issue (`issues/*` with a
@@ -21,6 +22,9 @@ issue_review [<NNNN|path>...] [--all] [--issues-dir DIR] [--help]
 - One or more numbers or paths — review those issues in order. Numbers may
   omit leading zeros and resolve to `issues/<NNNN>` first, then
   `issues/solved/<NNNN>`. Explicit solved paths are allowed for review.
+- `goldens` / `--goldens` — page every solved golden's saved `screen.txt`
+  (cropped to visible bounds), current-render match status, current render when
+  different, approval state, and last human-approved copy when different.
 - `--help` / `-h` — print usage and exit successfully.
 - `--issues-dir DIR` — base for discovery and numeric resolution. Defaults to
   `snapshot::issues_dir()`. It also lets the tool review a checkout elsewhere,
@@ -62,8 +66,15 @@ report overlay's editor so the two cannot drift.
 Meta keys:
 
 - `Ctrl+S` — save the note and advance to the next issue.
+- `Ctrl+G` — re-bless the current working-tree render into `screen.txt` for a
+  solved golden (press twice to confirm; open captures are never re-blessed).
+- `Ctrl+R` — toggle the last human-approved reference pane when it differs
+  from the saved golden.
 - `Ctrl+P` — cancel/quit (the same cancel key the report overlay uses).
 - `PageUp`/`PageDown` — scroll the issue document.
+
+The title and document pane report open/solved status, open/render match state,
+and human-approval state (`unapproved`, `approved by …`, or `CHANGED since …`).
 
 ## Saving a note
 

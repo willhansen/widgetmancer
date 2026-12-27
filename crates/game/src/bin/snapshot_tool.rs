@@ -35,7 +35,6 @@
 //!       --keep-portals      keep all portals instead of minimizing them
 
 use std::env;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -121,23 +120,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        if std::io::stdout().is_terminal() {
-            use std::io::Write as _;
-            use std::process::{Command, Stdio};
-            if let Ok(mut child) = Command::new("less")
-                .arg("-R")
-                .stdin(Stdio::piped())
-                .spawn()
-            {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(report.as_bytes());
-                }
-                let _ = child.wait();
-                return ExitCode::SUCCESS;
+        return match debug::page_text(&report) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
             }
-        }
-        print!("{report}");
-        return ExitCode::SUCCESS;
+        };
     }
     if command == "approvals" {
         let dirs: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();

@@ -173,7 +173,11 @@ On a raised grid, the forward voxel pass
 each relative cell, not only the topmost one: in a mixed direct/portal cell both
 complementary half-planes can hold voxel stacks, so each layer's absolute
 column is drawn with its portal rotation and tint and its top is clipped to the
-target cell's matching-frame visibility mask (issue 0058). Walls still follow
+target cell's matching-frame visibility mask (issue 0058). Partial top layers
+composite per character half over the existing cell: angled foreground shapes
+keep their layer color while taking the existing layer's visible color as
+background, and foreground-less halves preserve existing visible content
+instead of overwriting it with black (0020/0029/0060/0061). Walls still follow
 the resolved layer plus the supplemental direct-wall pass. The camera-facing
 wall direction is rotated through the portal, so raised geometry is
 re-projected through portals just like flat floor and entities.

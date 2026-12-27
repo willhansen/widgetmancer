@@ -212,8 +212,11 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
   only `resolved_visibility`) and matches each layer to the target cell's
   same-frame visibility mask, so mixed direct/portal cells keep both raised
   tops rather than dropping the lower layer or rejecting shifted tops (issue
-  0058). Partial terrain paints are tracked per view frame so portal-void
-  background can composite the complementary half over them.
+  0058). Complementary partial tops composite per character half using the
+  existing visible color as the angled-block background, preserving both layer
+  colors rather than overwriting one with black (0020/0029/0060/0061). Partial
+  terrain paints are tracked per view frame so portal-void background can
+  composite the complementary half over them.
 - The `M` cells above are the target behavior; remaining gaps are height/face
   visibility (hidden faces behind blockers/apertures) rather than mask splitting.
 
