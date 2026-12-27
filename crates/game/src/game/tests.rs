@@ -4144,11 +4144,11 @@
     }
 
     #[test]
-    fn lower_step_portal_view_is_blocked_by_higher_step_at_its_altitude() {
-        // Issue 0041: the clipped-off left region is viewed through the top
-        // portal into the bottom step's altitude (-6 offset => altitude 1).
-        // The next staircase step at (44, 10) is solid above that altitude, so
-        // it occludes the region; leaving it untinted is expected.
+    fn portal_shadow_inherits_tinted_blocker_depth() {
+        // Issues 0041/0045: the clipped-off left region is viewed through the
+        // top portal at bottom-step altitude and occluded by step (44, 10).
+        // FOV emits no visibility there, but the shadow is attributed to that
+        // portal-depth-1 blocker, so it receives the same portal tint.
         let mut game = Game::new(212, 58, LogicalTime::ZERO);
         game.set_hud_enabled(true);
         crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
@@ -4163,34 +4163,29 @@
         let screen = &game.graphics().screen;
         let cell = screen.world_square_to_screen_buffer_square(point2(-11, 10));
         let glyphs = screen.get_glyphs_at_screen_square(cell);
-        assert_eq!(glyphs[0].bg_color, BLACK);
-        assert_eq!(glyphs[1].bg_color, BLACK);
+        assert_eq!(glyphs[0].bg_color, RGB8::new(26, 0, 0));
+        assert_eq!(glyphs[1].bg_color, RGB8::new(26, 0, 0));
     }
 
     #[test]
-    fn ramp_staircase_side_shows_sloped_top_half_and_lower_walls() {
-        // Issue 0044 region 2: a ramp column at the staircase edge is still a
-        // solid column; only its top voxel layer slopes off on the lower half.
-        // Suppressing all of its walls left a hole in the staircase side.
+    fn ramp_staircase_side_renders_ramp_floor_and_lower_walls() {
+        // Issue 0044 region 2: the ramp column is a floor tile at the lower
+        // altitude, with its solid lower walls completing the staircase side.
         let mut game = Game::new(212, 58, LogicalTime::ZERO);
         game.set_hud_enabled(true);
         crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
         game.place_player(point2(35, 10));
         game.draw_headless_now();
         let screen = &game.graphics().screen;
-        let ramp_ground = screen.world_square_to_screen_buffer_square(point2(31, 7));
-        let top_side = screen.get_glyphs_at_screen_square(ramp_ground);
+        let ramp_floor = screen.world_square_to_screen_buffer_square(point2(31, 7));
+        let top = screen.get_glyphs_at_screen_square(ramp_floor);
         assert_eq!(
-            top_side[0].character, '▒',
-            "higher half of the ramp top voxel should show a wall face"
-        );
-        assert_ne!(
-            top_side[1].character, '▒',
-            "lower half of the ramp top voxel should slope away"
+            top[0].character, UP_POINTING_TRIANGLE,
+            "ramp floor should render at the player's lower altitude"
         );
         for row in 1..=3 {
             let lower =
-                screen.get_glyphs_at_screen_square(ramp_ground + ScreenBufferStep::new(0, row));
+                screen.get_glyphs_at_screen_square(ramp_floor + ScreenBufferStep::new(0, row));
             assert_eq!(
                 lower[0].character, '▒',
                 "solid wall below the ramp should be visible on row offset {row}"
@@ -4200,6 +4195,78 @@
                 "solid wall below the ramp should fill both halves on row offset {row}"
             );
         }
+    }
+
+    #[test]
+    fn ramp_issues_0046_0047_0048_project_at_floor_level_without_black_holes() {
+        // 0046: from above, the ramp's floor-level row is its ramp glyph, not a
+        // half wall with a black gap.
+        let mut above = Game::new(212, 58, LogicalTime::ZERO);
+        above.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut above, Some("giant-staircase"));
+        above.place_player(point2(8, 9));
+        above.draw_headless_now();
+        let above_screen = &above.graphics().screen;
+        let above_cell = above_screen.world_square_to_screen_buffer_square(point2(10, 6));
+        let above_glyphs = above_screen.get_glyphs_at_screen_square(above_cell);
+        assert_eq!(above_glyphs[0].character, DOWN_POINTING_TRIANGLE);
+        assert_ne!(above_glyphs[0].bg_color, BLACK);
+
+        // 0047: from the lower step, the ramp band projects at player level and
+        // its bottom tile is still a ramp tile, not a wall fragment.
+        let mut below = Game::new(212, 58, LogicalTime::ZERO);
+        below.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut below, Some("giant-staircase"));
+        below.place_player(point2(11, 10));
+        below.draw_headless_now();
+        let below_screen = &below.graphics().screen;
+        let below_cell = below_screen.world_square_to_screen_buffer_square(point2(10, 7));
+        assert_eq!(
+            below_screen.get_glyphs_at_screen_square(below_cell)[0].character,
+            UP_POINTING_TRIANGLE,
+            "ramp band should render at the player's level, including its last row"
+        );
+
+        // 0048: standing on a ramp keeps every ramp tile contiguous and leaves
+        // the centered player arrow bright, with no black hole between rows.
+        let mut on_ramp = Game::new(212, 58, LogicalTime::ZERO);
+        on_ramp.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut on_ramp, Some("giant-staircase"));
+        on_ramp.place_player(point2(10, 10));
+        on_ramp.draw_headless_now();
+        let on_screen = &on_ramp.graphics().screen;
+        let hole_cell = on_screen.world_square_to_screen_buffer_square(point2(10, 11));
+        assert_eq!(
+            on_screen.get_glyphs_at_screen_square(hole_cell)[0].character,
+            UP_POINTING_TRIANGLE,
+            "ramp tile above the player should render at the same floor level"
+        );
+        let center = on_screen.screen_center_as_screen_buffer_square();
+        let arrow = on_screen.get_glyphs_at_screen_square(center);
+        assert_eq!(
+            arrow[0].fg_color, PLAYER_COLOR,
+            "no upper-projected ramp tile should occlude the centered player"
+        );
+    }
+
+    #[test]
+    fn stepping_onto_ramp_then_back_up_succeeds() {
+        // Issue 0049: stepping from the upper step onto the ramp lowers to its
+        // floor; stepping back up onto the adjacent block is allowed because
+        // the player is standing on a ramp.
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(9, 10));
+        assert_eq!(game.player_altitude(), 7);
+        game.try_slide_player(STEP_RIGHT)
+            .expect("step onto ramp floor");
+        assert_eq!(game.player_square(), point2(10, 10));
+        assert_eq!(game.player_altitude(), 6);
+        game.try_slide_player(STEP_LEFT)
+            .expect("ramp floor should allow stepping up one vertical step");
+        assert_eq!(game.player_square(), point2(9, 10));
+        assert_eq!(game.player_altitude(), 7);
     }
 
     #[test]
@@ -4242,11 +4309,11 @@
     }
 
     #[test]
-    fn ramp_raises_from_below_lowers_from_above_and_is_flat_along_a_band() {
+    fn ramp_is_lower_floor_tile_and_allows_step_up_onto_upper_landing() {
         let mut game = set_up_nxn_game(12);
         game.terrain.clear_floor();
-        // Lower landing (altitude 1), a two-cell ramp band, and an upper landing
-        // (altitude 2).
+        // Lower landing (altitude 1), a two-cell ramp band (floor altitude 1),
+        // and an upper landing (altitude 2).
         game.fill_column(point2(4, 5), 1);
         for square in [point2(5, 5), point2(5, 6), point2(5, 7)] {
             game.fill_column(square, 2);
@@ -4256,20 +4323,21 @@
         game.place_player(point2(4, 5));
         assert_eq!(game.player_altitude(), 1);
 
-        game.try_slide_player(STEP_RIGHT).expect("step up onto ramp");
+        game.try_slide_player(STEP_RIGHT).expect("step onto ramp floor");
         assert_eq!(game.player_square(), point2(5, 5));
-        assert_eq!(game.player_altitude(), 2, "ramp raises a level from below");
+        assert_eq!(game.player_altitude(), 1, "ramp is a floor tile at lower level");
 
         game.try_slide_player(STEP_UP).expect("walk along ramp band");
         assert_eq!(game.player_square(), point2(5, 6));
-        assert_eq!(game.player_altitude(), 2, "same-level ramp keeps the level");
+        assert_eq!(game.player_altitude(), 1, "ramp band stays at floor level");
         game.try_slide_player(STEP_DOWN).expect("walk back along ramp band");
-        assert_eq!(game.player_altitude(), 2);
+        assert_eq!(game.player_altitude(), 1);
 
-        game.try_slide_player(STEP_RIGHT).expect("leave onto upper landing");
+        game.try_slide_player(STEP_RIGHT)
+            .expect("standing on a ramp allows stepping up one vertical step");
         assert_eq!(game.player_altitude(), 2);
-        game.try_slide_player(STEP_LEFT).expect("step onto ramp from above");
-        assert_eq!(game.player_altitude(), 1, "ramp lowers a level from above");
+        game.try_slide_player(STEP_LEFT).expect("step down onto ramp from upper landing");
+        assert_eq!(game.player_altitude(), 1);
         game.try_slide_player(STEP_LEFT).expect("leave onto lower landing");
         assert_eq!(game.player_altitude(), 1);
     }
@@ -4286,7 +4354,7 @@
         game.place_player(point2(4, 5));
         game.draw_headless_now();
         let screen = &game.graphics().screen;
-        let ramp_cell = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 2);
+        let ramp_cell = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 1);
         let glyphs = screen.get_glyphs_at_screen_square(ramp_cell);
         assert_eq!(
             glyphs[0].character, UP_POINTING_TRIANGLE,
@@ -4296,7 +4364,7 @@
         game.place_player(point2(6, 5));
         game.draw_headless_now();
         let screen = &game.graphics().screen;
-        let ramp_cell = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 2);
+        let ramp_cell = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 1);
         let glyphs = screen.get_glyphs_at_screen_square(ramp_cell);
         assert_eq!(
             glyphs[0].character, DOWN_POINTING_TRIANGLE,
@@ -4336,7 +4404,7 @@
     #[test]
     fn portal_view_altitude_uses_destination_ground_not_transformed_player_square() {
         let mut game = set_up_giant_staircase_game();
-        game.place_player(point2(10, 11));
+        game.place_player(point2(9, 11));
         assert_eq!(game.player_altitude(), 7);
         let fov = game.player_field_of_view();
         let portal_visibility = fov
@@ -4456,7 +4524,7 @@
     }
 
     #[test]
-    fn ramp_viewed_from_below_has_sloped_side_not_regular_block() {
+    fn ramp_floor_tile_projects_at_lower_level_from_below() {
         let mut game = set_up_nxn_game(12);
         game.terrain.clear_floor();
         game.fill_column(point2(4, 5), 1);
@@ -4468,25 +4536,22 @@
         game.draw_headless_now();
 
         let screen = &game.graphics().screen;
-        let ramp_ground = screen.world_square_to_screen_buffer_square(point2(5, 5));
-        let top_side = screen.get_glyphs_at_screen_square(ramp_ground);
-        assert_ne!(
-            top_side[0].character, '▒',
-            "the ramp's high side must not paint a full block-like top row"
-        );
+        let ramp_floor = screen.world_square_and_altitude_to_screen_buffer_square(point2(5, 5), 1);
         assert_eq!(
-            top_side[1].character, '▒',
-            "the ramp's higher character half should show the sloped side"
+            screen.get_glyphs_at_screen_square(ramp_floor)[0].character,
+            UP_POINTING_TRIANGLE,
+            "ramp floor tile should render at the lower/player level, not one row up"
         );
-        let lower_side = screen.get_glyphs_at_screen_square(ramp_ground + ScreenBufferStep::new(0, 1));
+        let wall_below = ramp_floor + ScreenBufferStep::new(0, 1);
         assert_eq!(
-            lower_side[0].character, '▒',
+            screen.get_glyphs_at_screen_square(wall_below)[0].character,
+            '▒',
             "solid column below the ramp still has a wall face"
         );
     }
 
     #[test]
-    fn player_stays_centered_on_a_ramp_lower_level_and_ramp_has_no_side_from_below() {
+    fn player_stays_centered_on_a_ramp_floor_tile() {
         let mut game = set_up_nxn_game(12);
         game.terrain.clear_floor();
         game.fill_column(point2(4, 5), 1);
@@ -4505,18 +4570,12 @@
         assert!(
             THICK_ARROWS.contains(center_glyphs[0].character)
                 || THICK_ARROWS.contains(center_glyphs[1].character),
-            "player glyph must stay at screen center on a lower ramp level, got {:?}",
+            "player glyph must stay at screen center on a ramp floor tile, got {:?}",
             center_glyphs
         );
         assert_ne!(
             center_glyphs[0].bg_color, BLACK,
             "the ramp material should be under the centered player, not shifted a row up"
-        );
-        let below_top = center + ScreenBufferStep::new(0, 1);
-        assert_ne!(
-            screen.get_glyphs_at_screen_square(below_top)[0].character,
-            '▒',
-            "ramp viewed from below must not draw a regular block side"
         );
     }
 

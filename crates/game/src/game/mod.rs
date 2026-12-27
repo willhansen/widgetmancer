@@ -117,10 +117,6 @@ pub struct Player {
     pub position: WorldSquare,
     pub faced_direction: KingWorldStep,
     pub blink_range: u32,
-    /// Set only when the player is standing on a ramp at its *lower* altitude.
-    /// The upper ramp altitude equals the terrain surface and is derived, so
-    /// `None` is the canonical on-the-ramp-at-top state.
-    pub ramp_altitude: Option<i32>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -334,7 +330,6 @@ impl Game {
             position: square,
             faced_direction: LEFT_I.cast_unit().into(),
             blink_range: 5,
-            ramp_altitude: None,
         });
     }
     pub fn place_player_with_direction(&mut self, square: WorldSquare, direction: WorldStep) {
@@ -342,17 +337,15 @@ impl Game {
             position: square,
             faced_direction: KingWorldStep::new(direction),
             blink_range: 5,
-            ramp_altitude: None,
         });
     }
 
-    /// The player's current walking altitude. On ordinary terrain it is the
-    /// top surface of the column; on a ramp it is either the lower level
-    /// (stored in `ramp_altitude`) or the upper level (the column's surface).
+    /// The player's current walking altitude. A ramp is a floor tile at its
+    /// lower altitude; ordinary columns stand on their top surface.
     fn player_altitude(&self) -> i32 {
         if let Some(player) = &self.player_optional {
-            if let Some(altitude) = player.ramp_altitude {
-                return altitude;
+            if let Some(ramp_z) = self.terrain.ramp_at(player.position) {
+                return ramp_z;
             }
             self.surface_at(player.position).unwrap_or(FLOOR_TOP)
         } else {
@@ -662,9 +655,7 @@ impl Game {
         if !self.square_in_extent(square) {
             return Err(());
         }
-        let Some(new_altitude) = self.step_altitude_onto(from, altitude, square) else {
-            return Err(());
-        };
+        self.step_altitude_onto(from, altitude, square).ok_or(())?;
 
         if let Some(&upgrade) = self.floor_features.upgrades.get(&square) {
             self.apply_upgrade(upgrade);
@@ -672,22 +663,12 @@ impl Game {
         }
 
         self.raw_set_player_position(square);
-        if let Some(player) = &mut self.player_optional {
-            // Only the lower ramp level needs an override; the upper level is
-            // the column's top surface and stays derived.
-            player.ramp_altitude = self
-                .terrain
-                .ramp_at(square)
-                .filter(|&ramp_z| new_altitude < ramp_z + 1)
-                .map(|_| new_altitude);
-        }
-
         return Ok(());
     }
 
     /// Arrive through a portal: the destination must have ground, but its
     /// altitude may be higher than the entrance's because the portal connects
-    /// different levels. Landing on a ramp starts at its upper surface.
+    /// different levels. Landing on a ramp uses its lower floor altitude.
     fn try_set_player_position_through_portal(&mut self, square: WorldSquare) -> Result<(), ()> {
         if !self.square_in_extent(square) || self.surface_at(square).is_none() {
             return Err(());
@@ -700,17 +681,13 @@ impl Game {
             self.floor_features.upgrades.remove(&square);
         }
         self.raw_set_player_position(square);
-        if let Some(player) = &mut self.player_optional {
-            player.ramp_altitude = None;
-        }
         Ok(())
     }
 
     /// The altitude the player would have after stepping from `from` onto
-    /// `to`, or `None` if the step is refused. Normal terrain follows the
-    /// altitude rule (level or down, never up); a ramp tile bridges its two
-    /// levels, and moving between ramps on the same lower level keeps the
-    /// current altitude instead of toggling again.
+    /// `to`, or `None` if the step is refused. Terrain follows the altitude
+    /// rule (level or down, never up) except that standing on a ramp tile lets
+    /// the player step up one vertical step onto an adjacent block.
     fn step_altitude_onto(
         &self,
         from: WorldSquare,
@@ -719,29 +696,22 @@ impl Game {
     ) -> Option<i32> {
         let surface = self.surface_at(to)?;
         if let Some(ramp_z) = self.terrain.ramp_at(to) {
-            if self.terrain.ramp_at(from) == Some(ramp_z)
-                && (current_altitude == ramp_z || current_altitude == ramp_z + 1)
-            {
-                return Some(current_altitude);
-            }
-            if current_altitude == ramp_z {
-                return Some(ramp_z + 1);
-            }
-            if current_altitude == ramp_z + 1 {
-                return Some(ramp_z);
-            }
-            if current_altitude > ramp_z + 1 {
-                return Some(ramp_z + 1);
-            }
-            return None;
+            // A ramp is a floor tile at its lower altitude; stepping onto it
+            // follows the same level-or-down rule as ordinary floor.
+            return (ramp_z <= current_altitude).then_some(ramp_z);
         }
-        (surface <= current_altitude).then_some(surface)
+        if surface <= current_altitude {
+            return Some(surface);
+        }
+        let from_is_ramp = self.terrain.ramp_at(from).is_some();
+        (from_is_ramp && surface == current_altitude + 1).then_some(surface)
     }
 
     /// A voxel-world standability rule: the destination must have ground, and
     /// (with no gravity yet) it must not be higher than where the player
-    /// already stands, except across a ramp tile. Level moves and stepping
-    /// *down* are allowed; a step up is a wall, which is what keeps
+    /// already stands, except that a ramp tile allows stepping up one vertical
+    /// step onto an adjacent block. Level moves and stepping *down* are
+    /// allowed; a step up elsewhere is a wall, which is what keeps
     /// single-voxel blocks blocking exactly as before on floor maps.
     fn player_can_stand_at(
         &self,
@@ -978,8 +948,12 @@ impl Game {
         };
 
         if let Some(fov) = player_fov.as_deref() {
-            self.graphics
-                .draw_portal_void_background(fov, &self.terrain, &drawn);
+            self.graphics.draw_portal_void_background(
+                fov,
+                &self.terrain,
+                &drawn,
+                self.player_sight_radius,
+            );
         }
         let occupied = self.terrain.occupied_squares();
         self.graphics

@@ -9,6 +9,32 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Ramps as floor tiles and portal shadow tint attribution
+
+### game: simplify ramps to floor tiles and inherit blocker portal tint in shadows
+
+- Ramps are now floor tiles at their lower altitude: player altitude derives
+  from `ramp_z` (removing per-player `ramp_altitude` state), ramp tops project
+  at that floor altitude from both above and below, and the half-character
+  ramp side wall experiment is removed. This fixes the black gap (`0046`), the
+  upper-vs-player level mismatch (`0047`), and the colliding/holey ramp band
+  when standing on a ramp (`0048`), while keeping staircase side walls visible
+  (`0044` region 2).
+- Gameplay: standing on a ramp allows stepping up one vertical step onto an
+  adjacent block; normal terrain still refuses upward steps (`0049`). Updated
+  ramp movement/rendering tests and snapshot round-trip expectations.
+- Portal shadows now attribute unseen cells to the first sight blocker along a
+  portal frame ray; when that blocker is visible at portal depth > 0 in the
+  frame, the shadow inherits the portal-depth background tint (`0045`, also
+  covering `0041`). Trace records `shadowed_by(x,y) portal_depth=N`.
+- Added regressions `ramp_issues_0046_0047_0048_project_at_floor_level_without_black_holes`,
+  `stepping_onto_ramp_then_back_up_succeeds`, and
+  `portal_shadow_inherits_tinted_blocker_depth` (all shown to fail pre-fix).
+- Updated `docs/LINE_OF_SIGHT.md`.
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
 ## 2026-12-27 — Sloped ramp sides and occlusion diagnostics
 
 ### game: render sloped ramp side faces and document expected occlusions

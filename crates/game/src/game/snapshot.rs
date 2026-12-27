@@ -336,9 +336,6 @@ fn player_json(game: &Game) -> String {
                 ("faced_direction", step_json(player.faced_direction.step())),
                 ("blink_range", player.blink_range.to_string()),
             ];
-            if let Some(altitude) = player.ramp_altitude {
-                fields.push(("ramp_altitude", altitude.to_string()));
-            }
             json_object(fields)
         }
     }
@@ -686,8 +683,6 @@ struct PlayerDto {
     position: [i32; 2],
     faced_direction: [i32; 2],
     blink_range: u32,
-    #[serde(default)]
-    ramp_altitude: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -996,7 +991,6 @@ impl Game {
                 position: square_from_array(player.position),
                 faced_direction: KingWorldStep::new(step_from_array(player.faced_direction)),
                 blink_range: player.blink_range,
-                ramp_altitude: player.ramp_altitude,
             });
         }
 
@@ -1399,14 +1393,14 @@ mod tests {
         game.place_player(point2(6, 5));
         game.try_slide_player(STEP_LEFT).expect("step down onto ramp");
         assert_eq!(game.player_square(), point2(5, 5));
-        assert_eq!(game.player_altitude(), 1, "standing in the lower ramp level");
+        assert_eq!(game.player_altitude(), 1, "ramp floor is its lower level");
         game.world_time = game.world_start_time;
 
         let json = game_state_json(&game, Some("test"));
         assert!(json.contains("\"ramps\""), "ramp tiles must be recorded");
         assert!(
-            json.contains("\"ramp_altitude\": 1"),
-            "the player's lower ramp level must be recorded"
+            !json.contains("\"ramp_altitude\""),
+            "ramp altitude is derived from the tile, not player state"
         );
         let data: SnapshotData = serde_json::from_str(&json).expect("parse snapshot");
         let loaded = Game::from_snapshot(data, game.graphics().start_time());

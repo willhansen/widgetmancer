@@ -174,13 +174,17 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
   matching frame receive the wall, mixed direct/portal void edges split by
   mask, and existing full-cell painted portal views keep priority (issue 0033
   region 2).
-- Ramp columns render their vertical side in two parts: lower solid voxels get
-  normal wall faces, while the ramp's top voxel layer covers only the
-  half-square on its higher side (the side facing the higher neighbor), giving a
-  sloped top edge rather than a rectangular block side. The player's own
-  lower-level ramp tile still suppresses its camera-facing wall so the centered
-  player presentation is not covered by a block-like underside (issues
-  0035.2/0044 region 2).
+- Ramps are floor tiles at their lower altitude (`ramp_z`): player altitude on
+  a ramp derives from the tile, ramp tops always project at that floor altitude
+  (both from below and above), and their lower solid voxels render normal wall
+  faces (issues 0035.2/0044 region 2/0046/0047/0048). Gameplay treats ramps
+  like floor: level or down as usual, and while standing on a ramp the player
+  may step up one vertical step onto an adjacent block (issue 0049).
+- Portal shadow attribution: a completely unseen screen cell is traced in each
+  portal view frame to its first sight-blocking column. If that blocker is
+  visible at portal depth > 0 in the same frame, the shadow inherits that
+  portal-depth tint (issue 0045; trace records `shadowed_by(x,y)`). Direct
+  (depth 0) shadows remain untinted until non-portal shadow tinting is added.
 - Partially visible shifted top faces keep their angled-block representation
   (issue 0044 region 3): those cells are genuinely partial in FOV because
   adjacent staircase blockers shadow each other from the player's altitude.
