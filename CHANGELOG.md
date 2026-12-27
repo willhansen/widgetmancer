@@ -9,6 +9,52 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Replay, scripts, overlay trace, and FOV probes
+
+### game: add replay scripts, overlay trace, and per-cell FOV probing
+
+- Added snapshot `input_history.json` parsing and `load_snapshot_replay` to
+  replay a live capture on a fresh map in a headless session; added protocol
+  `replay`, `capture`, `expect_cell`, and `script` operations.
+- Extended `FrameTrace` with overlay events for starfield, floating-entity
+  altitude overlay, centered player arrow, and screen-space UI layer; added
+  `trace_frame { region }` protocol query and `snapshot_tool trace-frame`.
+- Added `fov_probe_cell` reporting per-view-frame why a cell has no visibility
+  (radius, blocker on ray, target blocker, or arc/other occlusion).
+- Improved `snapshot_tool explain --layers` to print readable before/after
+  glyphs/colors; added `scripts/diff-revs.sh --layers` trace diffs.
+- Updated `docs/HEADLESS_API.md` and added headless tests.
+
+---
+
+## 2026-12-27 — Separate live play from headless debugging
+
+### game: remove live terminal debug socket
+
+- Removed `--debug-socket`, the terminal-loop live request listener/handler,
+  and live pause/step/input control from normal gameplay. Live play now only
+  plays and captures snapshots; debugging runs in separate `--headless` or
+  `snapshot_tool` sessions from those captures/maps.
+- Removed the live-only helper tests while keeping headless protocol, trace,
+  and socket-server tests.
+- Updated `docs/HEADLESS_API.md` to document the snapshot/replay boundary.
+
+---
+
+## 2026-12-27 — Structured render diffs and cross-revision scripts
+
+### game: add structured render diffs and cross-revision comparison scripts
+
+- Added `snapshot_tool render-diff-json <dir> [ref]` and
+  `snapshot_tool diff-files-json <a> <b>` returning JSON changed-cell details
+  (char/fg/bg counts, coordinates, expected/actual glyphs).
+- Added `scripts/render-at-rev.sh <rev> <snapshot-tool args...>` (cached
+  worktree/build target per revision) and `scripts/diff-revs.sh <revA> <revB>
+  <snapshot-dir>` for cross-revision rendering and structured diffs.
+- Documented the commands in `docs/HEADLESS_API.md`.
+
+---
+
 ## 2026-12-27 — Debug pass toggles and live pause/step
 
 ### game: add debug pass toggles, blocker diagnostics, and live pause/step

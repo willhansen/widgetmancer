@@ -40,9 +40,41 @@ use std::process::ExitCode;
 
 use game::game::snapshot::debug;
 
+fn glyph_pair_text(value: &serde_json::Value) -> String {
+    if value.is_null() {
+        return "-".to_string();
+    }
+    let Some(pair) = value.as_array() else {
+        return value.to_string();
+    };
+    let chars: String = pair
+        .iter()
+        .map(|g| {
+            g.get("character")
+                .and_then(|c| c.as_str())
+                .unwrap_or("?")
+                .to_string()
+        })
+        .collect();
+    let first = pair.first().and_then(|g| g.get("fg").and_then(|v| v.as_array()));
+    let first_bg = pair.first().and_then(|g| g.get("bg").and_then(|v| v.as_array()));
+    let color = |c: Option<&Vec<serde_json::Value>>| {
+        c.map(|v| {
+            format!(
+                "({},{},{})",
+                v.first().and_then(|x| x.as_u64()).unwrap_or(0),
+                v.get(1).and_then(|x| x.as_u64()).unwrap_or(0),
+                v.get(2).and_then(|x| x.as_u64()).unwrap_or(0)
+            )
+        })
+        .unwrap_or_else(|| "?".to_string())
+    };
+    format!("'{}' fg{} bg{}", chars, color(first), color(first_bg))
+}
+
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
+        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
          \n\
          Prefer the repo-root wrapper, which rebuilds from source:\n\
          ./snapshot-tool <args>\n\
@@ -55,7 +87,10 @@ fn usage() -> ExitCode {
          verify-issues [<dir>...]         render must match screen.txt and differ from screen.pre-fix.txt\n\
          serve <dir> [--socket <path>]   JSON-line headless session (stdio or Unix socket)\n\
          query <socket> <json>           send one JSON request to a Unix socket server\n\
+         trace-frame <dir> [x0 y0 x1 y1]  JSON trace events for a region\n\
          capture-map <map> [--player X Y] [--rotate N] [--out dir] [--width W] [--height H] [--ms N]\n\
+         render-diff-json <dir> [ref]      structured JSON render-vs-reference diff\n\
+         diff-files-json <a> <b>           structured JSON diff of two screen-text files\n\
          \n\
          Requires the `debug-tools` feature:\n\
          cargo run -p game --features debug-tools --bin snapshot_tool -- <args>"
@@ -249,6 +284,38 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "render-diff-json" => {
+            let ref_path = args
+                .get(2)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dir.join("screen.txt"));
+            match debug::render_diff_json(&dir, &ref_path) {
+                Ok(json) => {
+                    println!("{}", json);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "diff-files-json" => {
+            // This command takes two files instead of a snapshot dir.
+            let (Some(a), Some(b)) = (args.get(1), args.get(2)) else {
+                return usage();
+            };
+            match debug::diff_files_json(&PathBuf::from(a), &PathBuf::from(b)) {
+                Ok(json) => {
+                    println!("{}", json);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "bless" => match debug::bless_snapshot(&dir) {
             Ok(path) => {
                 eprintln!("blessed {}", path.display());
@@ -436,6 +503,29 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "trace-frame" => {
+            let numbers: Vec<i64> = args
+                .iter()
+                .skip(2)
+                .filter_map(|arg| arg.parse::<i64>().ok())
+                .collect();
+            let mut request = serde_json::json!({"id": 1, "cmd": "trace_frame"});
+            if numbers.len() == 4 {
+                request["region"] = serde_json::json!(numbers);
+            } else if !numbers.is_empty() {
+                return usage();
+            }
+            let mut session = match game::headless::HeadlessSession::from_snapshot_dir(&dir) {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let response = session.handle_json(request);
+            println!("{}", response["result"]);
+            ExitCode::SUCCESS
+        }
         "explain" => {
             let mut char_col = false;
             let mut layers = false;
@@ -482,8 +572,8 @@ fn main() -> ExitCode {
                                             event["z"],
                                             event["mask"].as_str().unwrap_or(""),
                                             event["detail"].as_str().unwrap_or(""),
-                                            event["glyph_before"].is_null().then_some("-").unwrap_or("some"),
-                                            event["glyph_after"].is_null().then_some("-").unwrap_or("some"),
+                                            glyph_pair_text(&event["glyph_before"]),
+                                            glyph_pair_text(&event["glyph_after"]),
                                         );
                                     }
                                 }

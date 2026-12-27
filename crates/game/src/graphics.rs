@@ -299,6 +299,73 @@ impl Graphics {
         Some(out)
     }
 
+    fn traced_screen_snapshot(&self) -> Option<Vec<Vec<Glyph>>> {
+        self.frame_trace.as_ref()?;
+        Some(self.screen.screen_buffer.clone())
+    }
+
+    fn record_screen_diff_trace(
+        &mut self,
+        before: Option<Vec<Vec<Glyph>>>,
+        kind: LayerKind,
+        detail: &str,
+    ) {
+        let Some(before) = before else { return };
+        let width = self.screen.terminal_width();
+        let height = self.screen.terminal_height();
+        let mut changes: Vec<(ScreenBufferSquare, DoubleGlyph, DoubleGlyph)> = Vec::new();
+        for y in 0..height {
+            let mut char_x = 0;
+            while char_x < width {
+                let x = char_x;
+                if x < 0 || y < 0 || x >= self.screen.terminal_width() || y >= self.screen.terminal_height() {
+                    char_x += 2;
+                    continue;
+                }
+                let cell = ScreenBufferSquare::new(x / 2, y);
+                let before_pair = [
+                    before[x as usize][y as usize],
+                    before[(x + 1).min(width - 1) as usize][y as usize],
+                ];
+                let after_pair = [
+                    self.screen.screen_buffer[x as usize][y as usize],
+                    self.screen.screen_buffer[(x + 1).min(width - 1) as usize][y as usize],
+                ];
+                let same = (0..2).all(|i| {
+                    before_pair[i].character == after_pair[i].character
+                        && before_pair[i].fg_color == after_pair[i].fg_color
+                        && before_pair[i].bg_color == after_pair[i].bg_color
+                });
+                if !same {
+                    changes.push((cell, before_pair, after_pair));
+                }
+                char_x += 2;
+            }
+        }
+        for (cell, before_pair, after_pair) in changes {
+            let Some(trace) = self.frame_trace.as_mut() else {
+                return;
+            };
+            if !trace.should_record(cell) {
+                continue;
+            }
+            trace.record(TraceEvent {
+                order: 0,
+                cell,
+                kind,
+                action: LayerAction::Applied,
+                source_square: None,
+                source_relative: None,
+                frame: None,
+                z: None,
+                mask: "screen".to_string(),
+                detail: detail.to_string(),
+                glyph_before: Some(before_pair),
+                glyph_after: Some(after_pair),
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_trace(
         &mut self,
@@ -1229,6 +1296,8 @@ impl Graphics {
     /// whatever terrain/entity glyph is already there, so standing at a lower
     /// ramp level cannot shift the player glyph onto the upper ramp face.
     pub fn draw_player_at_screen_center(&mut self, faced_direction: KingWorldStep) {
+        let center_cell = self.screen.screen_center_as_screen_buffer_square();
+        let glyph_before = self.trace_glyph_snapshot(center_cell);
         let rotation = self.screen.rotation().quarter_turns();
         let arrow = ArrowDrawable::new(faced_direction.into(), THICK_ARROWS, PLAYER_COLOR)
             .rotated(-rotation)
@@ -1247,6 +1316,23 @@ impl Graphics {
         });
         self.screen
             .draw_glyphs_straight_to_screen_square(composited, center);
+        self.record_trace(
+            center,
+            LayerKind::Player,
+            LayerAction::Applied,
+            None,
+            None,
+            None,
+            None,
+            "screen".to_string(),
+            format!(
+                "centered player arrow facing ({},{})",
+                faced_direction.step().x,
+                faced_direction.step().y
+            ),
+            glyph_before,
+        );
+        let _ = center_cell;
     }
 
     pub fn draw_above_square<T: Drawable + Debug>(
@@ -1441,6 +1527,7 @@ impl Graphics {
             let screen_square = self
                 .screen
                 .world_square_and_altitude_to_screen_buffer_square(square, altitude);
+            let glyph_before = self.trace_glyph_snapshot(screen_square);
             let above = drawable.to_glyphs();
             let below = self.screen.get_glyphs_at_screen_square(screen_square);
             let mut composited: DoubleGlyph = above;
@@ -1448,6 +1535,18 @@ impl Graphics {
             composited[1].bg_color = below[1].bg_color;
             self.screen
                 .draw_glyphs_straight_to_screen_square(composited, screen_square);
+            self.record_trace(
+                screen_square,
+                LayerKind::FloatingEntity,
+                LayerAction::Applied,
+                Some(square),
+                Some(relative),
+                None,
+                Some(altitude),
+                "full".to_string(),
+                "floating entity altitude overlay",
+                glyph_before,
+            );
             drawn.insert(screen_square);
         }
         drawn
@@ -1606,6 +1705,7 @@ impl Graphics {
         if !self.starfield_enabled {
             return;
         }
+        let before = self.traced_screen_snapshot();
         self.starfield.draw(
             &mut self.screen,
             occupied,
@@ -1614,6 +1714,7 @@ impl Graphics {
             drawn,
             self.tint_portals,
         );
+        self.record_screen_diff_trace(before, LayerKind::Starfield, "starfield draw");
     }
 
     /// Wash the background of portal-visible void cells with the portal-depth
@@ -1685,7 +1786,9 @@ impl Graphics {
 
     /// Blend the UI layer over the world pass, under the debug overlays.
     pub fn composite_ui(&mut self) {
+        let before = self.traced_screen_snapshot();
         self.ui.composite_onto(&mut self.screen);
+        self.record_screen_diff_trace(before, LayerKind::Ui, "screen-space UI layer");
     }
 
     /// Debug-only overlays applied after the FOV composite (roadmap W.G).

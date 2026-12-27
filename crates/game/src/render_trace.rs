@@ -21,6 +21,7 @@ pub enum LayerKind {
     Starfield,
     FloatingEntity,
     Player,
+    Ui,
 }
 
 impl LayerKind {
@@ -34,6 +35,7 @@ impl LayerKind {
             LayerKind::Starfield => "starfield",
             LayerKind::FloatingEntity => "floating_entity",
             LayerKind::Player => "player",
+            LayerKind::Ui => "ui",
         }
     }
 }

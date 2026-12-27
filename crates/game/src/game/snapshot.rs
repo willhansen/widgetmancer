@@ -24,6 +24,7 @@ use utility::{squares_in_extent, KingWorldStep, QuarterTurnsAnticlockwise, Squar
 
 pub const SNAPSHOT_KEY: Key = Key::Ctrl('p');
 
+#[derive(Clone)]
 pub struct InputRecord {
     pub millis_from_start: u128,
     pub event: Event,
@@ -827,6 +828,117 @@ fn pose_from_dto(pose: &PoseDto) -> SquareWithOrthogonalDir {
 /// Read a snapshot directory's `game_state.json` and rebuild the `Game` it
 /// describes. `start_time` anchors the reconstructed world clock, so passing
 /// `Instant::now()` resumes realtime effects from the captured elapsed time.
+/// Load `input_history.json` from a snapshot directory, if present.
+pub fn load_input_history(dir: &Path) -> Result<Vec<InputRecord>, String> {
+    let path = dir.join("input_history.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    parse_input_history_json(&text)
+}
+
+/// Parse the JSON array written by `input_history_json` back into events.
+pub fn parse_input_history_json(text: &str) -> Result<Vec<InputRecord>, String> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| format!("Could not parse input history: {error}"))?;
+    let records = value
+        .as_array()
+        .ok_or_else(|| "input history is not a JSON array".to_string())?;
+    let mut history = Vec::new();
+    for record in records {
+        let t_ms = record
+            .get("t_ms")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .ok_or_else(|| "input record missing t_ms".to_string())?;
+        let event_value = record
+            .get("event")
+            .ok_or_else(|| "input record missing event".to_string())?;
+        let kind = event_value
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "input event missing kind".to_string())?;
+        let event = match kind {
+            "key" => Event::Key(parse_key_json(
+                event_value.get("key").ok_or_else(|| "key event missing key".to_string())?,
+            )?),
+            "mouse" => Event::Mouse(parse_mouse_json(
+                event_value
+                    .get("mouse")
+                    .ok_or_else(|| "mouse event missing mouse".to_string())?,
+            )?),
+            _ => continue,
+        };
+        history.push(InputRecord {
+            millis_from_start: t_ms as u128,
+            event,
+        });
+    }
+    Ok(history)
+}
+
+fn parse_key_json(value: &serde_json::Value) -> Result<Key, String> {
+    let kind = value
+        .get("type")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "key missing type".to_string())?;
+    let text = value.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    let first = || text.chars().next().ok_or_else(|| format!("key {kind} missing value"));
+    Ok(match kind {
+        "char" => Key::Char(first()?),
+        "alt" => Key::Alt(first()?),
+        "ctrl" => Key::Ctrl(first()?),
+        "function" => Key::F(text.parse().map_err(|_| "bad function key".to_string())?),
+        "backspace" => Key::Backspace,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "backtab" => Key::BackTab,
+        "delete" => Key::Delete,
+        "insert" => Key::Insert,
+        "esc" | "escape" => Key::Esc,
+        "null" => Key::Null,
+        other => return Err(format!("unknown key type {other:?}")),
+    })
+}
+
+fn parse_mouse_json(value: &serde_json::Value) -> Result<MouseEvent, String> {
+    let action = value
+        .get("action")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "mouse missing action".to_string())?;
+    let x = value
+        .get("x")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "mouse missing x".to_string())? as u16;
+    let y = value
+        .get("y")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "mouse missing y".to_string())? as u16;
+    Ok(match action {
+        "press" => {
+            let button = match value.get("button").and_then(|v| v.as_str()) {
+                Some("left") => MouseButton::Left,
+                Some("right") => MouseButton::Right,
+                Some("middle") => MouseButton::Middle,
+                Some("wheelup") => MouseButton::WheelUp,
+                Some("wheeldown") => MouseButton::WheelDown,
+                other => return Err(format!("unknown mouse button {other:?}")),
+            };
+            MouseEvent::Press(button, x, y)
+        }
+        "release" => MouseEvent::Release(x, y),
+        "hold" => MouseEvent::Hold(x, y),
+        other => return Err(format!("unknown mouse action {other:?}")),
+    })
+}
+
 pub(crate) fn load_snapshot_game(dir: &Path) -> Result<Game, String> {
     let path = dir.join("game_state.json");
     let contents = std::fs::read_to_string(&path)
@@ -2539,6 +2651,75 @@ pub mod debug {
             }
         }
         diffs
+    }
+
+    /// Structured JSON diff of two parsed screen grids: counts plus changed
+    /// terminal cells (with screen-square coordinates).
+    pub fn diff_cells_json(expected: &[Vec<Cell>], actual: &[Vec<Cell>]) -> String {
+        let diffs = diff_cells(expected, actual);
+        let char_changed = diffs
+            .iter()
+            .filter(|d| d.expected.character != d.actual.character)
+            .count();
+        let fg_only = diffs
+            .iter()
+            .filter(|d| {
+                d.expected.character == d.actual.character && d.expected.fg != d.actual.fg
+            })
+            .count();
+        let bg_only = diffs
+            .iter()
+            .filter(|d| {
+                d.expected.character == d.actual.character
+                    && d.expected.fg == d.actual.fg
+                    && d.expected.bg != d.actual.bg
+            })
+            .count();
+        let cells: Vec<serde_json::Value> = diffs
+            .iter()
+            .map(|d| {
+                let cell_json = |cell: &Cell| {
+                    serde_json::json!({
+                        "character": cell.character.to_string(),
+                        "fg": [cell.fg.r, cell.fg.g, cell.fg.b],
+                        "bg": [cell.bg.r, cell.bg.g, cell.bg.b],
+                    })
+                };
+                serde_json::json!({
+                    "row": d.row,
+                    "col": d.col,
+                    "square_x": d.col / 2,
+                    "expected": cell_json(&d.expected),
+                    "actual": cell_json(&d.actual),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "expected_size": [expected.first().map_or(0, Vec::len), expected.len()],
+            "actual_size": [actual.first().map_or(0, Vec::len), actual.len()],
+            "changed_count": diffs.len(),
+            "char_changed": char_changed,
+            "fg_only": fg_only,
+            "bg_only": bg_only,
+            "cells": cells,
+        })
+        .to_string()
+    }
+
+    /// Render a snapshot with the current tree and diff against a reference
+    /// `screen.txt` (default `<dir>/screen.txt`), as structured JSON.
+    pub fn render_diff_json(dir: &Path, ref_path: &Path) -> Result<String, String> {
+        let actual_text = render_snapshot_headless(dir)?;
+        let actual = parse_screen_text(&actual_text)?;
+        let expected = parse_screen_text_file(ref_path)?;
+        Ok(diff_cells_json(&expected, &actual))
+    }
+
+    /// Diff two ANSI screen-text files as structured JSON.
+    pub fn diff_files_json(a: &Path, b: &Path) -> Result<String, String> {
+        let grid_a = parse_screen_text_file(a)?;
+        let grid_b = parse_screen_text_file(b)?;
+        Ok(diff_cells_json(&grid_a, &grid_b))
     }
 
     fn show_cell(cell: &Cell) -> String {

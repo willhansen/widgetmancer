@@ -1,8 +1,9 @@
 # Headless Session API and Live Queries
 
 `game::headless::HeadlessSession` owns a `Game`, input map, deterministic clock,
-and frame counter for headless use. The terminal game can expose the same query
-handler over a Unix socket with `--debug-socket`.
+and frame counter for headless debugging. Debugging is deliberately separate
+from live terminal play: capture a snapshot during play, then inspect/replay it
+in a headless process. The terminal game has no live debug control socket.
 
 ## Modes
 
@@ -14,9 +15,6 @@ cargo run -p game --features game/debug-tools --bin game -- \
 # JSON-lines session over a Unix socket
 cargo run -p game --features game/debug-tools --bin game -- \
   --headless --map pillars --socket /tmp/game.sock
-
-# Normal terminal game with live read/query/input hook
-./play-game --map pillars --debug-socket /tmp/live.sock
 
 # Serve a snapshot directory (stdio, or --socket <path>)
 ./snapshot-tool serve issues/0033/snapshot
@@ -45,11 +43,21 @@ has `ok: true, result: ...` or `ok: false, error: ...`.
 {"id": 12, "cmd": "resize", "width": 100, "height": 30}
 ```
 
-`HeadlessSession` also supports `load_map`, `load_snapshot`, `move_player`,
-`set_paused`, and `quit`. `input_key` runs through `InputMap`, the same path as
-terminal keyboard events. Rust callers can use the methods directly
-(`render_text`, `step_ms`, `explain_value`, `screen_explain_text`,
-`fov_trace_report`, etc.).
+`HeadlessSession` also supports `load_map`, `load_snapshot`,
+`load_snapshot_replay`, `capture { dir }`, `replay { events|keys }`,
+`move_player`, `set_paused`, `expect_cell`, `script { ops: [...] }`, and `quit`.
+`input_key` runs through `InputMap`, the same path as terminal keyboard events.
+
+`load_snapshot_replay` starts the map fresh and replays the snapshot's
+`input_history.json` (advancing realtime between event timestamps) to reproduce
+a live capture headlessly. `script` runs a list of protocol operations and
+stops at the first failure; `expect_cell { x, y, character, fg, bg }` provides
+cell assertions for scripts. `capture` writes a normal snapshot directory with
+the session's current state and input history. `trace_frame { region }` returns
+all `FrameTrace` events for a region (including overlay events: starfield,
+floating entities, player arrow, and UI). `fov_probe_cell { x, y }` explains
+missing visibility per view frame (radius, blocker on ray, target blocker, or
+arc/occlusion).
 
 Debug pass toggles (`terrain_tops`, `terrain_walls`, `supplemental_walls`,
 `portal_void_background`, `starfield`, plus the existing terrain/tint/LOS
@@ -68,16 +76,28 @@ create a normal snapshot from a named map:
 ./snapshot-tool explain /tmp/pillars 27 12 --layers
 ```
 
-The live terminal hook (`--debug-socket`) shares the query/explain/trace and
-input commands against the terminal-owned game state; it answers at frame
-boundaries from the main loop. In addition to the headless commands it accepts
-`pause` / `resume` / `set_paused { "paused": true }` and `step { "ms": N }`:
+The live terminal game does not expose a debug control socket. Start a headless
+session from a map or snapshot instead; use `capture-map` or the in-game capture
+(Ctrl-P) to get a snapshot from live play, then load/replay it here.
 
-- pausing freezes logical time (wall-clock time is rebased on resume);
-- `step { "ms": N }` injects a deterministic realtime delta, ticks realtime
-  effects, and renders a frame without advancing gameplay turns;
-- `input_key` still routes through the terminal `InputMap` and advances the
-  gameplay turn logic.
+## Cross-revision comparisons
 
-Lifecycle/loading/toggle commands remain on `--headless` sessions (the live
-terminal owns its terminal, map, and clock).
+`scripts/render-at-rev.sh` builds/caches a worktree for a git revision and runs
+`snapshot_tool` there:
+
+```bash
+scripts/render-at-rev.sh <rev> render issues/0033/snapshot
+```
+
+`scripts/diff-revs.sh` renders the same snapshot at two revisions and reports a
+structured JSON cell diff. Pass `--layers` to additionally diff `explain
+--layers` for each changed cell:
+
+```bash
+scripts/diff-revs.sh <revA> <revB> issues/0033/snapshot
+scripts/diff-revs.sh --layers <revA> <revB> issues/0033/snapshot
+```
+
+For a single revision, `snapshot_tool render-diff-json <dir> [ref]` and
+`snapshot_tool diff-files-json <a> <b>` provide the same structured diff
+(`changed_count`, char/fg/bg counts, changed cells with screen-square coords).

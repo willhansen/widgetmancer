@@ -7,7 +7,7 @@ fn usage() {
     eprintln!(
         "Usage: game [--map <cubes|space-cubes|giant-staircase|pillars|racetrack|hallways|numbered-boxes|portals-and-death-cubes-demo>] [--load <snapshot-dir>]\n\
          \x20      [--no-fov-cache] [--fov-radius <squares>]\n\
-         \x20      [--headless [--socket <path>]] [--debug-socket <path>]\n\
+         \x20      [--headless [--socket <path>]]\n\
          \n\
          FOV performance options (see docs/PERFORMANCE.md):\n\
          \x20 --no-fov-cache         recompute the player FOV every draw\n\
@@ -22,7 +22,6 @@ fn main() {
     let mut fov_toggles = FovToggles::default();
     let mut headless = false;
     let mut socket_path: Option<PathBuf> = None;
-    let mut debug_socket: Option<PathBuf> = None;
 
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -57,16 +56,6 @@ fn main() {
         } else if arg == "--socket" {
             match iter.next() {
                 Some(path) => socket_path = Some(PathBuf::from(path)),
-                None => {
-                    usage();
-                    return;
-                }
-            }
-        } else if let Some(path) = arg.strip_prefix("--debug-socket=") {
-            debug_socket = Some(PathBuf::from(path));
-        } else if arg == "--debug-socket" {
-            match iter.next() {
-                Some(path) => debug_socket = Some(PathBuf::from(path)),
                 None => {
                     usage();
                     return;
@@ -132,5 +121,5 @@ fn main() {
         return;
     }
 
-    do_everything(map_name, load_path, fov_toggles, debug_socket);
+    do_everything(map_name, load_path, fov_toggles);
 }

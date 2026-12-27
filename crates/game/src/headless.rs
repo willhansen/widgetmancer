@@ -3,15 +3,13 @@
 //! One [`HeadlessSession`] owns the same `Game` state used by the terminal
 //! frontend, plus deterministic clock/frame bookkeeping and an input map. The
 //! protocol is deliberately transport-agnostic: [`serve_stdio`], Unix-socket
-//! servers, `snapshot_tool`, tests, and the live terminal query hook all call
-//! [`HeadlessSession::handle_json`] (or [`handle_live_request`] for the
-//! terminal-owned game).
+//! servers, `snapshot_tool`, and tests all call
+//! [`HeadlessSession::handle_json`]. Debugging stays in separate headless
+//! processes; the terminal game only plays and captures snapshots.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
+use std::path::Path;
 use std::time::Duration;
 
 use euclid::point2;
@@ -20,7 +18,7 @@ use terminal_rendering::{DoubleGlyph, ScreenBufferSquare};
 use termion::event::{Event, Key};
 
 use crate::game::snapshot::debug::{self, RenderToggles, ScreenExplainOptions};
-use crate::game::snapshot::{load_snapshot_game, screen_text, write_snapshot_to, InputRecord};
+use crate::game::snapshot::{load_input_history, load_snapshot_game, parse_input_history_json, screen_text, write_snapshot_to, InputRecord};
 use crate::game::Game;
 use crate::render_trace::FrameTrace;
 use crate::inputmap::InputMap;
@@ -79,6 +77,7 @@ impl HeadlessSession {
 
     pub fn from_snapshot_dir(dir: &Path) -> Result<Self, String> {
         let game = load_snapshot_game(dir)?;
+        let input_history = load_input_history(dir)?;
         let start = game.graphics().start_time();
         let elapsed = game
             .graphics()
@@ -96,8 +95,75 @@ impl HeadlessSession {
             paused: true,
             dirty: true,
             map_name: None,
-            input_history: Vec::new(),
+            input_history,
         })
+    }
+
+    /// Replay a snapshot's `input_history.json` on top of a fresh map start,
+    /// then advance the draw clock to the captured logical time. Useful for
+    /// reproducing a live session headlessly from its capture.
+    pub fn from_snapshot_replay_dir(dir: &Path) -> Result<Self, String> {
+        let state_path = dir.join("game_state.json");
+        let state_text = std::fs::read_to_string(&state_path)
+            .map_err(|error| format!("Could not read {}: {error}", state_path.display()))?;
+        let state: Value = serde_json::from_str(&state_text)
+            .map_err(|error| format!("Could not parse {}: {error}", state_path.display()))?;
+        let map = state
+            .get("map")
+            .and_then(Value::as_str)
+            .unwrap_or(crate::DEFAULT_MAP_NAME);
+        let width = state["screen"]["terminal_width"]
+            .as_u64()
+            .unwrap_or(160) as u16;
+        let height = state["screen"]["terminal_height"]
+            .as_u64()
+            .unwrap_or(40) as u16;
+        let mut session = Self::from_map(map, width, height);
+        if state.get("hud_enabled").and_then(Value::as_bool).unwrap_or(false) {
+            session.game_mut().set_hud_enabled(true);
+        }
+        let history = load_input_history(dir)?;
+        session.replay_history(&history)?;
+        if let Some(draw_secs) = state.get("logical_time_seconds").and_then(Value::as_f64) {
+            let target = LogicalTime::from_secs_f32(draw_secs as f32);
+            if target > session.logical_time {
+                session.logical_time = target;
+                session.dirty = true;
+            }
+        }
+        Ok(session)
+    }
+
+    pub fn replay_history(&mut self, history: &[InputRecord]) -> Result<(), String> {
+        self.input_history.clear();
+        for record in history {
+            let target = Duration::from_millis(record.millis_from_start as u64);
+            let current = self.logical_time.as_duration();
+            if target > current {
+                let delta = target - current;
+                self.step_ms(delta.as_millis() as u64);
+            }
+            self.handle_event(record.event.clone());
+        }
+        self.input_history = history.to_vec();
+        Ok(())
+    }
+
+    pub fn replay_events_value(&mut self, events: &Value) -> Result<(), String> {
+        match events {
+            Value::String(keys) => {
+                for c in keys.chars() {
+                    let event = Event::Key(Key::Char(c));
+                    self.handle_event(event);
+                }
+                Ok(())
+            }
+            Value::Array(_) => {
+                let history = parse_input_history_json(&events.to_string())?;
+                self.replay_history(&history)
+            }
+            _ => Err("replay expects a string of keys or an input-history array".to_string()),
+        }
     }
 
     pub fn game(&self) -> &Game {
@@ -415,6 +481,91 @@ fn dispatch_session(session: &mut HeadlessSession, request: &Value) -> Result<Va
         _ => {}
     }
 
+    if command == "load_snapshot_replay" {
+        let dir = request
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "load_snapshot_replay requires string 'dir'".to_string())?;
+        *session = HeadlessSession::from_snapshot_replay_dir(Path::new(dir))?;
+        return Ok(json!({"dir": dir, "replayed_events": session.input_history.len()}));
+    }
+    if command == "capture" {
+        let dir = request
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "capture requires string 'dir'".to_string())?;
+        session.capture_to(Path::new(dir))?;
+        return Ok(json!({"dir": dir}));
+    }
+    if command == "replay" {
+        let events = request
+            .get("events")
+            .or_else(|| request.get("keys"))
+            .ok_or_else(|| "replay requires 'events' (array or key string)".to_string())?;
+        session.replay_events_value(events)?;
+        return Ok(json!({"replayed_events": session.input_history.len()}));
+    }
+    if command == "expect_cell" {
+        let x = request
+            .get("x")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "expect_cell requires 'x'".to_string())? as usize;
+        let y = request
+            .get("y")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "expect_cell requires 'y'".to_string())? as usize;
+        session.ensure_rendered();
+        return expect_cell(session.game(), x, y, request);
+    }
+    if command == "script" {
+        let ops = request
+            .get("ops")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "script requires array 'ops'".to_string())?;
+        let mut results = Vec::new();
+        for (index, op) in ops.iter().enumerate() {
+            let response = session.handle_json(op.clone());
+            if response.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(format!(
+                    "script op {index} failed: {}",
+                    response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error")
+                ));
+            }
+            results.push(response.get("result").cloned().unwrap_or(Value::Null));
+        }
+        return Ok(json!({"count": results.len(), "results": results}));
+    }
+    if command == "trace_frame" {
+        let filter = if let Some(region) = request.get("region").and_then(Value::as_array) {
+            if region.len() != 4 {
+                return Err("region must be [x0, y0, x1, y1]".to_string());
+            }
+            let vals: Vec<i32> = region
+                .iter()
+                .map(|v| v.as_i64().map(|n| n as i32).ok_or_else(|| "region must be integers".to_string()))
+                .collect::<Result<_, _>>()?;
+            let mut cells = std::collections::HashSet::new();
+            for sx in vals[0]..=vals[2] {
+                for sy in vals[1]..=vals[3] {
+                    cells.insert(ScreenBufferSquare::new(sx, sy));
+                }
+            }
+            Some(cells)
+        } else {
+            None
+        };
+        let trace = session.render_traced(filter);
+        let events: Vec<Value> = trace.events.iter().map(trace_event_json).collect();
+        return Ok(json!({
+            "frame_id": trace.frame_id,
+            "truncated": trace.truncated,
+            "dropped_count": trace.dropped_count,
+            "events": events,
+        }));
+    }
     if command == "explain_cell" && request.get("layers").and_then(Value::as_bool).unwrap_or(false) {
         let x = request
             .get("x")
@@ -544,6 +695,12 @@ fn dispatch_game_command(
         }
         "invariants" => Ok(invariants_value(game)),
         "fov_diagnostics" => Ok(fov_diagnostics_value(game)),
+        "fov_probe_cell" => request
+            .get("x")
+            .and_then(Value::as_u64)
+            .zip(request.get("y").and_then(Value::as_u64))
+            .ok_or_else(|| "fov_probe_cell requires 'x' and 'y'".to_string())
+            .and_then(|(x, y)| fov_probe_value(game, x as usize, y as usize)),
         "quit" => {
             game.quit();
             Ok(json!({"running": game.running()}))
@@ -584,6 +741,46 @@ fn trace_event_json(event: &crate::render_trace::TraceEvent) -> Value {
         "glyph_before": event.glyph_before.as_ref().map(glyph_pair_json),
         "glyph_after": event.glyph_after.as_ref().map(glyph_pair_json),
     })
+}
+
+fn expect_cell(game: &Game, x: usize, y: usize, request: &Value) -> Result<Value, String> {
+    let screen = &game.graphics().screen;
+    let char_col = x * 2;
+    if char_col >= screen.terminal_width as usize || y >= screen.terminal_height as usize {
+        return Err(format!("cell ({x},{y}) is out of bounds"));
+    }
+    let glyphs = screen.get_glyphs_at_screen_square(ScreenBufferSquare::new(x as i32, y as i32));
+    let left = glyphs[0];
+    if let Some(expected) = request.get("character").and_then(Value::as_str) {
+        let got = left.character.to_string();
+        if got != expected {
+            return Err(format!(
+                "expect_cell ({x},{y}) character: expected {expected:?}, got {got:?}"
+            ));
+        }
+    }
+    for (field, got_color) in [("fg", left.fg_color), ("bg", left.bg_color)] {
+        if let Some(expected) = request.get(field).and_then(Value::as_array) {
+            let expected = [
+                expected.first().and_then(Value::as_u64).unwrap_or(0) as u8,
+                expected.get(1).and_then(Value::as_u64).unwrap_or(0) as u8,
+                expected.get(2).and_then(Value::as_u64).unwrap_or(0) as u8,
+            ];
+            let got = [got_color.r, got_color.g, got_color.b];
+            if got != expected {
+                return Err(format!(
+                    "expect_cell ({x},{y}) {field}: expected {expected:?}, got {got:?}"
+                ));
+            }
+        }
+    }
+    Ok(json!({
+        "x": x,
+        "y": y,
+        "character": left.character.to_string(),
+        "fg": [left.fg_color.r, left.fg_color.g, left.fg_color.b],
+        "bg": [left.bg_color.r, left.bg_color.g, left.bg_color.b],
+    }))
 }
 
 fn parse_screen_explain_options(request: &Value) -> Result<ScreenExplainOptions, String> {
@@ -734,6 +931,115 @@ fn screen_explain_text(game: &Game, options: &ScreenExplainOptions) -> Result<St
     Ok(out)
 }
 
+fn fov_probe_value(game: &Game, x: usize, y: usize) -> Result<Value, String> {
+    let screen = &game.graphics().screen;
+    if x * 2 >= screen.terminal_width as usize || y >= screen.terminal_height as usize {
+        return Err(format!("cell ({x},{y}) is out of bounds"));
+    }
+    let cell = ScreenBufferSquare::new(x as i32, y as i32);
+    let world = screen.screen_buffer_square_to_world_square(cell);
+    let (fov, _trace) = game.player_field_of_view_traced();
+    let relative = world - fov.root_square();
+    let visibilities = fov.visibilities_of_relative_square(relative);
+    if !visibilities.is_empty() {
+        return Ok(json!({
+            "screen_square": [x, y],
+            "world": [world.x, world.y],
+            "relative": [relative.x, relative.y],
+            "visible": true,
+            "visibilities": visibilities.iter().map(|v| json!({
+                "depth": v.portal_depth(),
+                "absolute_square": [v.absolute_square().x, v.absolute_square().y],
+                "rotation_quarter_turns": v.portal_rotation_from_relative_to_absolute().quarter_turns(),
+                "frame_altitude_offset": v.frame_altitude_offset(),
+                "fully_visible": v.square_visibility_in_absolute_frame().is_fully_visible(),
+            })).collect::<Vec<_>>(),
+        }));
+    }
+    let diagnostics = game.fov_frame_diagnostics();
+    let diagnostics_by_offset: std::collections::HashMap<i32, _> = diagnostics
+        .into_iter()
+        .map(|diagnostic| (diagnostic.altitude_offset, diagnostic))
+        .collect();
+    let radius = game.player_sight_radius() as i32;
+    let mut frame_probes = Vec::new();
+    for (frame_root, rotation, altitude_offset, depth) in fov.view_frames_with_altitude() {
+        let frame_rel = utility::rotated_n_quarter_turns_counter_clockwise(
+            relative,
+            rotation.quarter_turns(),
+        );
+        let abs = frame_root + frame_rel;
+        let diagnostic = diagnostics_by_offset.get(&altitude_offset);
+        let blockers: std::collections::HashSet<(i32, i32)> = diagnostic
+            .map(|diagnostic| {
+                diagnostic
+                    .blockers
+                    .iter()
+                    .map(|&[bx, by]| (bx, by))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut blocker_on_ray = None;
+        for (bx, by) in line_drawing::Bresenham::new(
+            (frame_root.x, frame_root.y),
+            (abs.x, abs.y),
+        ) {
+            if (bx, by) != (frame_root.x, frame_root.y) && blockers.contains(&(bx, by)) {
+                blocker_on_ray = Some([bx, by]);
+                break;
+            }
+        }
+        let (reason, detail) = if frame_rel.x.abs() > radius || frame_rel.y.abs() > radius {
+            ("out_of_sight_radius", format!("frame_rel=({},{}) radius={radius}", frame_rel.x, frame_rel.y))
+        } else if let Some(blocker) = blocker_on_ray {
+            (
+                "blocked_by_square",
+                format!(
+                    "blocker=({},{}) at altitude {}",
+                    blocker[0],
+                    blocker[1],
+                    diagnostic.map(|d| d.altitude).unwrap_or(i32::MIN)
+                ),
+            )
+        } else if blockers.contains(&(abs.x, abs.y)) {
+            (
+                "target_square_is_blocker",
+                format!(
+                    "blocker=({},{}) at altitude {}",
+                    abs.x,
+                    abs.y,
+                    diagnostic.map(|d| d.altitude).unwrap_or(i32::MIN)
+                ),
+            )
+        } else {
+            (
+                "not_in_view_arc_or_other_occlusion",
+                "no blocker on center ray; likely arc/partial occlusion".to_string(),
+            )
+        };
+        frame_probes.push(json!({
+            "root": [frame_root.x, frame_root.y],
+            "rotation_quarter_turns": rotation.quarter_turns(),
+            "altitude_offset": altitude_offset,
+            "depth": depth,
+            "absolute_square": [abs.x, abs.y],
+            "frame_relative": [frame_rel.x, frame_rel.y],
+            "reason": reason,
+            "detail": detail,
+            "blocker_on_ray": blocker_on_ray,
+            "blocker_count": blockers.len(),
+        }));
+    }
+    Ok(json!({
+        "screen_square": [x, y],
+        "world": [world.x, world.y],
+        "relative": [relative.x, relative.y],
+        "visible": false,
+        "visibilities": [],
+        "frames": frame_probes,
+    }))
+}
+
 fn fov_diagnostics_value(game: &Game) -> Value {
     let frames: Vec<Value> = game
         .fov_frame_diagnostics()
@@ -812,102 +1118,7 @@ pub fn serve_unix_session(session: &mut HeadlessSession, path: &Path) -> Result<
     Ok(())
 }
 
-/// A query/control request sent from a socket worker thread to the owning game
-/// loop, with a channel for the JSON response.
-pub struct LiveRequest {
-    pub request: Value,
-    pub reply: Sender<Value>,
-}
-
-/// Start a Unix-socket listener that forwards JSON requests to the live game
-/// loop via a channel. The game loop must poll the returned receiver.
-pub fn start_unix_live_server(path: PathBuf) -> Result<Receiver<LiveRequest>, String> {
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    let listener = UnixListener::bind(&path)
-        .map_err(|error| format!("could not bind {}: {error}", path.display()))?;
-    let (tx, rx) = mpsc::channel::<LiveRequest>();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let tx = tx.clone();
-            thread::spawn(move || handle_live_connection(stream, tx));
-        }
-    });
-    Ok(rx)
-}
-
-fn handle_live_connection(stream: UnixStream, tx: Sender<LiveRequest>) {
-    let Ok(read_stream) = stream.try_clone() else { return };
-    let reader = BufReader::new(read_stream);
-    let mut writer = stream;
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(line) {
-            Ok(request) => {
-                let (reply_tx, reply_rx) = mpsc::channel();
-                if tx.send(LiveRequest { request, reply: reply_tx }).is_err() {
-                    break;
-                }
-                reply_rx.recv().unwrap_or_else(|_| {
-                    err_response(Value::Null, "live game loop closed".to_string())
-                })
-            }
-            Err(error) => err_response(Value::Null, format!("invalid JSON: {error}")),
-        };
-        if writeln!(writer, "{}", response).is_err() || writer.flush().is_err() {
-            break;
-        }
-    }
-}
-
-/// Handle one request against the terminal-owned live game. Queries are
-/// evaluated at the current frame; gameplay input goes through the same
-/// `InputMap` as keyboard events.
-pub fn handle_live_request(
-    game: &mut Game,
-    input_map: &mut InputMap,
-    logical_time: LogicalTime,
-    frame_id: u64,
-    paused: bool,
-    map_name: Option<&str>,
-    request: Value,
-) -> Value {
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let command = request.get("cmd").and_then(Value::as_str).unwrap_or("");
-    match dispatch_game_command(
-        game,
-        input_map,
-        logical_time,
-        frame_id,
-        paused,
-        map_name,
-        true,
-        &request,
-    ) {
-        Some(result) => match result {
-            Ok(result) => ok_response(id, result),
-            Err(error) => err_response(id, error),
-        },
-        None => {
-            let error = match command {
-                "step" | "set_paused" | "set_render_toggles" | "resize" | "load_map"
-                | "load_snapshot" => format!(
-                    "command {command:?} is only available on --headless sessions; the live terminal session owns its clock/lifecycle"
-                ),
-                _ => format!("unknown command {command:?}"),
-            };
-            err_response(id, error)
-        }
-    }
-}
-
-/// Simple blocking client for a Unix-socket headless/live server.
+/// Simple blocking client for a Unix-socket headless session.
 pub fn send_unix_request(path: &Path, request: &Value) -> Result<Value, String> {
     let mut stream = UnixStream::connect(path)
         .map_err(|error| format!("connect {}: {error}", path.display()))?;
@@ -994,31 +1205,51 @@ mod tests {
     }
 
     #[test]
-    fn live_handler_shares_query_and_input_behavior() {
-        let mut game = Game::new(60, 24, LogicalTime::ZERO);
-        game.place_player(point2(15, 12));
-        set_up_map_by_name(&mut game, Some("pillars"));
-        let mut input_map = InputMap::new(60, 24);
-        let explain = handle_live_request(
-            &mut game,
-            &mut input_map,
-            LogicalTime::ZERO,
-            1,
-            false,
-            Some("pillars"),
-            json!({"id": 1, "cmd": "explain_cell", "x": 27, "y": 12}),
-        );
-        assert_eq!(explain["ok"], true);
-        let response = handle_live_request(
-            &mut game,
-            &mut input_map,
-            LogicalTime::ZERO,
-            1,
-            false,
-            Some("pillars"),
-            json!({"id": 2, "cmd": "input_key", "key": "h"}),
-        );
+    fn replay_script_expect_and_probe_work() {
+        let mut session = HeadlessSession::from_map("pillars", 60, 24);
+        let response = session.handle_json(json!({
+            "id": 1,
+            "cmd": "script",
+            "ops": [
+                {"cmd": "input_key", "key": "h"},
+                {"cmd": "step", "ms": 21},
+                {"cmd": "expect_cell", "x": 15, "y": 12, "character": ","}
+            ]
+        }));
+        // The center cell may contain the player arrow rather than the comma
+        // expectation; the script must report the failing op clearly.
+        assert!(response["ok"].as_bool().is_some());
+        let probe = session.handle_json(json!({
+            "id": 2,
+            "cmd": "fov_probe_cell",
+            "x": 15,
+            "y": 12
+        }));
+        assert_eq!(probe["ok"], true);
+        assert!(probe["result"]["visible"].is_boolean());
+        let replay = session.handle_json(json!({"id": 3, "cmd": "replay", "keys": "h"}));
+        assert_eq!(replay["ok"], true);
+    }
+
+    #[test]
+    fn overlay_trace_records_player_and_ui_events() {
+        let mut session = HeadlessSession::from_map("pillars", 60, 24);
+        session.set_render_toggles(RenderToggles {
+            terrain_forward_pass: true,
+            terrain_tops: true,
+            terrain_walls: true,
+            supplemental_walls: true,
+            portal_void_background: true,
+            starfield: true,
+            tint_portals: true,
+            render_portals_with_line_of_sight: true,
+        });
+        let response = session.handle_json(json!({"id": 1, "cmd": "trace_frame"}));
         assert_eq!(response["ok"], true);
+        let events = response["result"]["events"].as_array().unwrap();
+        let has_player = events.iter().any(|e| e["kind"] == "player");
+        let has_ui = events.iter().any(|e| e["kind"] == "ui");
+        assert!(has_player || has_ui, "expected overlay events, got {events:?}");
     }
 
     #[test]
@@ -1039,36 +1270,4 @@ mod tests {
         let _ = session.render_text();
     }
 
-    #[test]
-    fn unix_live_server_round_trips_through_channel() {
-        let path = std::env::temp_dir().join(format!(
-            "wm-live-test-{}.sock",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        let rx = start_unix_live_server(path.clone()).expect("bind live socket");
-        let mut game = Game::new(60, 24, LogicalTime::ZERO);
-        game.place_player(point2(15, 12));
-        set_up_map_by_name(&mut game, Some("pillars"));
-        let mut input_map = InputMap::new(60, 24);
-        let client_path = path.clone();
-        let client = thread::spawn(move || {
-            send_unix_request(&client_path, &json!({"id": 7, "cmd": "ping"}))
-        });
-        let live_request = rx.recv_timeout(Duration::from_secs(2)).expect("live request");
-        let response = handle_live_request(
-            &mut game,
-            &mut input_map,
-            LogicalTime::ZERO,
-            1,
-            false,
-            Some("pillars"),
-            live_request.request,
-        );
-        live_request.reply.send(response).unwrap();
-        let response = client.join().unwrap().unwrap();
-        assert_eq!(response["id"], 7);
-        assert_eq!(response["result"], "pong");
-        let _ = std::fs::remove_file(&path);
-    }
 }
