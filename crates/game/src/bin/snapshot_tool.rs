@@ -21,6 +21,8 @@
 //!   visibility-pairs <dir>  per-cell multi-visibility complementarity
 //!   serve <dir> [--socket <path>]  serve JSON-line headless session (stdio or Unix socket)
 //!   query <socket> <json>  send one JSON request to a live/headless Unix socket
+//!   capture-map <map> [--player X Y] [--rotate N] [--out dir]
+//!       capture a named map as a normal snapshot directory (default snapshot/<map>)
 //!   minimize <dir> X Y [out]
 //!       Writes minimized JSON to `out` (default <dir>/minimized.json) and,
 //!       for a `*.json` out, a loadable `<out-dir>/game_state.json` plus
@@ -40,19 +42,20 @@ use game::game::snapshot::debug;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|simulate|verify-issues|serve|query|minimize> <dir> [args]\n\
+        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
          \n\
          Prefer the repo-root wrapper, which rebuilds from source:\n\
          ./snapshot-tool <args>\n\
          \n\
-         explain <dir> X Y [--char-col]   X,Y are screen-buffer squares unless --char-col\n\
+         explain <dir> X Y [--char-col] [--layers]   X,Y are screen-buffer squares unless --char-col\n\
          screen-explain <dir> [--region x0 y0 x1 y1] [--only-visible]\n\
-         render <dir> [--no-terrain-pass] [--no-portal-tint] [--no-portal-los]\n\
+         render <dir> [--no-terrain-pass] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
          render-at <dir> [--player X Y] [--rotate N]\n\
          simulate  <dir> --keys <chars> [--render-each]\n\
          verify-issues [<dir>...]         render must match screen.txt and differ from screen.pre-fix.txt\n\
          serve <dir> [--socket <path>]   JSON-line headless session (stdio or Unix socket)\n\
          query <socket> <json>           send one JSON request to a Unix socket server\n\
+         capture-map <map> [--player X Y] [--rotate N] [--out dir] [--width W] [--height H] [--ms N]\n\
          \n\
          Requires the `debug-tools` feature:\n\
          cargo run -p game --features debug-tools --bin snapshot_tool -- <args>"
@@ -102,6 +105,75 @@ fn main() -> ExitCode {
             }
         };
     }
+    if command == "capture-map" {
+        let Some(map_name) = args.get(1) else {
+            return usage();
+        };
+        let mut width: u16 = 160;
+        let mut height: u16 = 40;
+        let mut player: Option<(i32, i32)> = None;
+        let mut rotate = 0i32;
+        let mut ms = 0u64;
+        let out = PathBuf::from(game::game::snapshot::debug::default_snapshot_dir())
+            .join(map_name);
+        let mut out_dir = out;
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--player" if i + 2 < args.len() => {
+                    let Ok(x) = args[i + 1].parse::<i32>() else { return usage() };
+                    let Ok(y) = args[i + 2].parse::<i32>() else { return usage() };
+                    player = Some((x, y));
+                    i += 3;
+                }
+                "--rotate" if i + 1 < args.len() => {
+                    let Ok(n) = args[i + 1].parse::<i32>() else { return usage() };
+                    rotate = n;
+                    i += 2;
+                }
+                "--out" if i + 1 < args.len() => {
+                    out_dir = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                }
+                "--width" if i + 1 < args.len() => {
+                    let Ok(n) = args[i + 1].parse::<u16>() else { return usage() };
+                    width = n;
+                    i += 2;
+                }
+                "--height" if i + 1 < args.len() => {
+                    let Ok(n) = args[i + 1].parse::<u16>() else { return usage() };
+                    height = n;
+                    i += 2;
+                }
+                "--ms" if i + 1 < args.len() => {
+                    let Ok(n) = args[i + 1].parse::<u64>() else { return usage() };
+                    ms = n;
+                    i += 2;
+                }
+                _ => return usage(),
+            }
+        }
+        let mut session = game::headless::HeadlessSession::from_map(map_name, width, height);
+        if let Some((x, y)) = player {
+            session.place_player(utility::coordinate_frame_conversions::WorldSquare::new(x, y));
+        }
+        if rotate != 0 {
+            session.rotate(rotate);
+        }
+        if ms > 0 {
+            session.step_ms(ms);
+        }
+        return match session.capture_to(&out_dir) {
+            Ok(()) => {
+                println!("{}", out_dir.display());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some(dir) = args.get(1) else {
         return usage();
     };
@@ -113,6 +185,11 @@ fn main() -> ExitCode {
             for arg in args.iter().skip(2) {
                 match arg.as_str() {
                     "--no-terrain-pass" => toggles.terrain_forward_pass = false,
+                    "--no-tops" => toggles.terrain_tops = false,
+                    "--no-walls" => toggles.terrain_walls = false,
+                    "--no-supplemental-walls" => toggles.supplemental_walls = false,
+                    "--no-void-background" => toggles.portal_void_background = false,
+                    "--no-starfield" => toggles.starfield = false,
                     "--no-portal-tint" => toggles.tint_portals = false,
                     "--no-portal-los" => toggles.render_portals_with_line_of_sight = false,
                     _ => return usage(),
@@ -361,10 +438,13 @@ fn main() -> ExitCode {
         },
         "explain" => {
             let mut char_col = false;
+            let mut layers = false;
             let mut positionals: Vec<&String> = Vec::new();
             for arg in args.iter().skip(2) {
                 if arg == "--char-col" {
                     char_col = true;
+                } else if arg == "--layers" {
+                    layers = true;
                 } else {
                     positionals.push(arg);
                 }
@@ -377,14 +457,53 @@ fn main() -> ExitCode {
                     // `X Y` are screen-buffer squares (2 chars wide); with
                     // `--char-col`, X is a terminal character column instead.
                     let square_x = if char_col { x / 2 } else { x };
-                    match debug::explain_cell(&dir, square_x, y) {
-                        Ok(report) => {
-                            print!("{report}");
-                            ExitCode::SUCCESS
+                    if layers {
+                        let mut session = match game::headless::HeadlessSession::from_snapshot_dir(&dir) {
+                            Ok(session) => session,
+                            Err(error) => {
+                                eprintln!("error: {error}");
+                                return ExitCode::FAILURE;
+                            }
+                        };
+                        match session.explain_with_trace_value(square_x, y) {
+                            Ok(value) => {
+                                print!("{}", session.explain_text(square_x, y));
+                                if let Some(events) = value["layers"].as_array() {
+                                    for event in events {
+                                        println!(
+                                            "  layer #{} [{}/{}] cell={} source={} rel={} frame={} z={} mask={} detail={} before={} after={}",
+                                            event["order"],
+                                            event["kind"].as_str().unwrap_or("?"),
+                                            event["action"].as_str().unwrap_or("?"),
+                                            event["cell"],
+                                            event["source_square"],
+                                            event["source_relative"],
+                                            event["frame"],
+                                            event["z"],
+                                            event["mask"].as_str().unwrap_or(""),
+                                            event["detail"].as_str().unwrap_or(""),
+                                            event["glyph_before"].is_null().then_some("-").unwrap_or("some"),
+                                            event["glyph_after"].is_null().then_some("-").unwrap_or("some"),
+                                        );
+                                    }
+                                }
+                                ExitCode::SUCCESS
+                            }
+                            Err(error) => {
+                                eprintln!("error: {error}");
+                                ExitCode::FAILURE
+                            }
                         }
-                        Err(error) => {
-                            eprintln!("error: {error}");
-                            ExitCode::FAILURE
+                    } else {
+                        match debug::explain_cell(&dir, square_x, y) {
+                            Ok(report) => {
+                                print!("{report}");
+                                ExitCode::SUCCESS
+                            }
+                            Err(error) => {
+                                eprintln!("error: {error}");
+                                ExitCode::FAILURE
+                            }
                         }
                     }
                 }

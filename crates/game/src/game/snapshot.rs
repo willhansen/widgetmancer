@@ -1459,6 +1459,11 @@ pub mod debug {
     #[derive(Debug, Clone, Copy)]
     pub struct RenderToggles {
         pub terrain_forward_pass: bool,
+        pub terrain_tops: bool,
+        pub terrain_walls: bool,
+        pub supplemental_walls: bool,
+        pub portal_void_background: bool,
+        pub starfield: bool,
         pub tint_portals: bool,
         pub render_portals_with_line_of_sight: bool,
     }
@@ -1467,6 +1472,11 @@ pub mod debug {
         fn default() -> Self {
             Self {
                 terrain_forward_pass: true,
+                terrain_tops: true,
+                terrain_walls: true,
+                supplemental_walls: true,
+                portal_void_background: true,
+                starfield: true,
                 tint_portals: true,
                 render_portals_with_line_of_sight: true,
             }
@@ -1476,6 +1486,11 @@ pub mod debug {
     fn apply_render_toggles(game: &mut Game, toggles: &RenderToggles) {
         let graphics = game.borrow_graphics_mut();
         graphics.terrain_forward_pass = toggles.terrain_forward_pass;
+        graphics.terrain_tops = toggles.terrain_tops;
+        graphics.terrain_walls = toggles.terrain_walls;
+        graphics.supplemental_walls = toggles.supplemental_walls;
+        graphics.portal_void_background = toggles.portal_void_background;
+        graphics.starfield_enabled = toggles.starfield;
         graphics.tint_portals = toggles.tint_portals;
         graphics.render_portals_with_line_of_sight = toggles.render_portals_with_line_of_sight;
     }

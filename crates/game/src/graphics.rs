@@ -10,6 +10,7 @@ use rgb::RGB8;
 use glyph::glyph_constants::*;
 
 use crate::fov_stuff::{FieldOfViewResult, PositionedSquareVisibilityInFov, SquareVisibility};
+use crate::render_trace::{FrameTrace, LayerAction, LayerKind, TraceEvent, TraceViewFrame};
 use crate::game::{
     ConveyorBelt, DeathCube, FloatingEntityId, FloatingEntityTrait, FloatingHunterDrone, VoxelGrid,
     VoxelMaterial, FLOOR_LAYER_Z,
@@ -148,6 +149,29 @@ struct TerrainLayer {
     face_glyphs: DoubleGlyph,
     face_color: RGB8,
     mask: SquareVisibility,
+    source_square: Option<WorldSquare>,
+    source_relative: Option<WorldStep>,
+    frame: Option<TraceViewFrame>,
+    z: Option<i32>,
+}
+
+fn trace_frame_of(visibility: &PositionedSquareVisibilityInFov) -> TraceViewFrame {
+    let center = visibility.absolute_fov_center_square();
+    TraceViewFrame {
+        root: center,
+        rotation_quarter_turns: visibility
+            .portal_rotation_from_relative_to_absolute()
+            .quarter_turns(),
+        altitude_offset: visibility.frame_altitude_offset(),
+    }
+}
+
+fn trace_mask(mask: &SquareVisibility) -> String {
+    if mask.is_fully_visible() {
+        "full".to_string()
+    } else {
+        format!("partial:{}", mask.as_string())
+    }
 }
 
 pub struct Graphics {
@@ -168,6 +192,12 @@ pub struct Graphics {
     /// (`snapshot_tool render --no-terrain-pass`): disabling it falls back to
     /// the legacy inverse composite so the forward pass can be isolated.
     pub terrain_forward_pass: bool,
+    /// Debug-only pass isolation toggles (all on by default).
+    pub terrain_tops: bool,
+    pub terrain_walls: bool,
+    pub supplemental_walls: bool,
+    pub portal_void_background: bool,
+    pub starfield_enabled: bool,
     /// Snap-family hysteresis memory for floating squares, keyed by entity
     /// id. Owned here (not on the entities) because family history is a
     /// rendering concern — as far as an entity knows, it is just a square
@@ -190,6 +220,8 @@ pub struct Graphics {
     /// Supplemental terrain walls queued for target cells the base pass could
     /// not paint (hidden source columns and mixed direct/portal void edges).
     pending_terrain_layers: Vec<TerrainLayer>,
+    /// Opt-in render provenance; `None` during normal gameplay draws.
+    frame_trace: Option<FrameTrace>,
     /// Screen-space overlay for UI content. Composited over the world pass and
     /// under the debug overlays; see `terminal_rendering::ui_layer`.
     ui: UiLayer,
@@ -218,6 +250,11 @@ impl Graphics {
             tint_portals: true,
             render_portals_with_line_of_sight: true,
             terrain_forward_pass: true,
+            terrain_tops: true,
+            terrain_walls: true,
+            supplemental_walls: true,
+            portal_void_background: true,
+            starfield_enabled: true,
             floating_entity_family_memory: HashMap::new(),
             floating_entities_drawn_this_frame: HashSet::new(),
             floating_entity_overlay: HashMap::new(),
@@ -226,10 +263,80 @@ impl Graphics {
             starfield: Starfield::new(),
             fov_border: FovBorder::new(),
             pending_terrain_layers: vec![],
+            frame_trace: None,
             ui: UiLayer::new(terminal_width, terminal_height),
         };
         g.screen.fill_screen_buffer(BLACK);
         g
+    }
+
+    pub fn begin_frame_trace(
+        &mut self,
+        frame_id: u64,
+        cell_filter: Option<HashSet<ScreenBufferSquare>>,
+    ) {
+        self.frame_trace = Some(FrameTrace::new(frame_id, cell_filter, 50_000));
+    }
+
+    pub fn take_frame_trace(&mut self) -> Option<FrameTrace> {
+        self.frame_trace.take()
+    }
+
+    fn trace_glyph_snapshot(&self, cell: ScreenBufferSquare) -> Option<DoubleGlyph> {
+        self.frame_trace.as_ref()?;
+        let squares = self
+            .screen
+            .screen_buffer_square_to_both_screen_buffer_character_squares(cell);
+        let width = self.screen.terminal_width();
+        let height = self.screen.terminal_height();
+        let mut out = [Glyph::new(' ', WHITE, BLACK); 2];
+        for (i, pos) in squares.into_iter().enumerate() {
+            if pos.x < 0 || pos.y < 0 || pos.x >= width || pos.y >= height {
+                continue;
+            }
+            out[i] = self.screen.screen_buffer[pos.x as usize][pos.y as usize];
+        }
+        Some(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_trace(
+        &mut self,
+        cell: ScreenBufferSquare,
+        kind: LayerKind,
+        action: LayerAction,
+        source_square: Option<WorldSquare>,
+        source_relative: Option<WorldStep>,
+        frame: Option<TraceViewFrame>,
+        z: Option<i32>,
+        mask: String,
+        detail: impl Into<String>,
+        glyph_before: Option<DoubleGlyph>,
+    ) {
+        if self.frame_trace.is_none() {
+            return;
+        }
+        let glyph_after = self.trace_glyph_snapshot(cell);
+        let Some(trace) = self.frame_trace.as_mut() else {
+            return;
+        };
+        if !trace.should_record(cell) {
+            return;
+        }
+        trace.record(TraceEvent {
+            order: 0,
+            cell,
+            kind,
+            action,
+            source_square,
+            source_relative,
+            frame,
+            z,
+            mask,
+            detail: detail.into(),
+            glyph_before,
+            glyph_after,
+        });
     }
 
     /// Resize all terminal-sized buffers (world screen and UI overlay).
@@ -413,11 +520,24 @@ impl Graphics {
                 self.maybe_drawable_for_rel_square_of_fov(field_of_view, relative_world_square);
 
             if let Some(unrotated) = maybe_unrotated {
+                let glyph_before = self.trace_glyph_snapshot(screen_square);
                 drawn.insert(screen_square);
                 let rotated: DrawableEnum =
                     unrotated.rotated(-self.screen.rotation().quarter_turns());
                 self.screen
                     .draw_glyphs_straight_to_screen_square(rotated.to_glyphs(), screen_square);
+                self.record_trace(
+                    screen_square,
+                    LayerKind::Base,
+                    LayerAction::Applied,
+                    Some(world_square),
+                    Some(relative_world_square),
+                    None,
+                    None,
+                    "drawable".to_string(),
+                    "flat FOV drawable_at_relative_square",
+                    glyph_before,
+                );
             }
         }
         drawn
@@ -595,7 +715,13 @@ impl Graphics {
                     } else {
                         base_frame_matches
                     };
-                    if wall_frame_matches && within_frame(wall_square) {
+                    let wall_mask_desc = resolved
+                        .map(|v| trace_mask(&v.square_visibility_in_absolute_frame()))
+                        .unwrap_or_else(|| "no_target_visibility".to_string());
+                    if !self.terrain_walls {
+                        // Debug-only isolation: leave the cell untouched.
+                    } else if wall_frame_matches && within_frame(wall_square) {
+                        let glyph_before = self.trace_glyph_snapshot(wall_square);
                         let color = tint_color(
                             lerp_rgb(
                                 TERRAIN_WALL_BASE,
@@ -611,7 +737,42 @@ impl Graphics {
                         ];
                         self.screen
                             .draw_glyphs_straight_to_screen_square(wall, wall_square);
+                        self.record_trace(
+                            wall_square,
+                            LayerKind::Wall,
+                            LayerAction::Applied,
+                            Some(square),
+                            Some(visibility.relative_square()),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            wall_mask_desc,
+                            format!(
+                                "target_rel({},{}) painter_order",
+                                wall_relative.x, wall_relative.y
+                            ),
+                            glyph_before,
+                        );
                         drawn.insert(wall_square);
+                    } else {
+                        let reason = if !within_frame(wall_square) {
+                            "out_of_frame"
+                        } else if !base_frame_matches {
+                            "target_frame_mismatch"
+                        } else {
+                            "issue_0026_void_view_painted_elsewhere"
+                        };
+                        self.record_trace(
+                            wall_square,
+                            LayerKind::Wall,
+                            LayerAction::Rejected,
+                            Some(square),
+                            Some(visibility.relative_square()),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            wall_mask_desc,
+                            reason,
+                            None,
+                        );
                     }
                 }
 
@@ -622,7 +783,25 @@ impl Graphics {
                         z + 1
                     };
                     let top_square = apparent_cell + vec2(0, -(top_altitude - frame_altitude));
+                    let top_mask_desc = trace_mask(
+                        &visibility.square_visibility_in_relative_frame(),
+                    );
+                    if !self.terrain_tops {
+                        continue;
+                    }
                     if !within_frame(top_square) {
+                        self.record_trace(
+                            top_square,
+                            LayerKind::Top,
+                            LayerAction::Rejected,
+                            Some(square),
+                            Some(visibility.relative_square()),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            top_mask_desc,
+                            "out_of_frame",
+                            None,
+                        );
                         continue;
                     }
                     // A raised top shifts up into a row belonging to another
@@ -630,11 +809,26 @@ impl Graphics {
                     // cell is owned by the same view frame (issue 0009/0033).
                     let top_target_relative = visibility.relative_square()
                         - toward_camera * (top_altitude - frame_altitude);
-                    let top_frame_matches = field_of_view
-                        .resolved_visibility(top_target_relative)
+                    let top_target_vis = field_of_view.resolved_visibility(top_target_relative);
+                    let top_frame_matches = top_target_vis
                         .map(|target| target.same_view_frame(&visibility))
                         .unwrap_or(true);
                     if !top_frame_matches {
+                        self.record_trace(
+                            top_square,
+                            LayerKind::Top,
+                            LayerAction::Rejected,
+                            Some(square),
+                            Some(visibility.relative_square()),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            top_mask_desc,
+                            format!(
+                                "target_frame_mismatch target_rel({},{})",
+                                top_target_relative.x, top_target_relative.y
+                            ),
+                            None,
+                        );
                         continue;
                     }
                     let maybe_top = field_of_view.drawable_at_relative_square(
@@ -697,9 +891,40 @@ impl Graphics {
                                 }
                             }
                         }
+                        let glyph_before = self.trace_glyph_snapshot(top_square);
                         self.screen
                             .draw_glyphs_straight_to_screen_square(glyphs, top_square);
+                        self.record_trace(
+                            top_square,
+                            LayerKind::Top,
+                            LayerAction::Applied,
+                            Some(square),
+                            Some(visibility.relative_square()),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            top_mask_desc,
+                            format!(
+                                "target_rel({},{}) partial={}",
+                                top_target_relative.x,
+                                top_target_relative.y,
+                                is_partial
+                            ),
+                            glyph_before,
+                        );
                         drawn.insert(top_square);
+                    } else if maybe_top.is_none() {
+                        self.record_trace(
+                            top_square,
+                            LayerKind::Top,
+                            LayerAction::Skipped,
+                            Some(square),
+                            Some(visibility.relative_square()),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            top_mask_desc,
+                            "no_drawable",
+                            None,
+                        );
                     }
                 }
             }
@@ -715,6 +940,9 @@ impl Graphics {
         for (frame_root, frame_rotation, frame_altitude_offset, frame_depth) in
             field_of_view.view_frames_with_altitude()
         {
+            if !self.supplemental_walls {
+                break;
+            }
             if frame_root != root_frame
                 || frame_rotation.quarter_turns() != 0
                 || frame_altitude_offset != 0
@@ -770,6 +998,7 @@ impl Graphics {
                     else {
                         continue;
                     };
+                    let mut rejected_reason: Option<&str> = None;
                     if let Some(resolved) = field_of_view.resolved_visibility(wall_relative) {
                         if !resolved.same_view_frame(&visibility) {
                             let both_void_partial = resolved
@@ -785,11 +1014,29 @@ impl Graphics {
                                     .draw_buffer
                                     .contains_key(&target_visibility.absolute_square());
                             if !both_void_partial {
-                                continue;
+                                rejected_reason = Some("mixed_priority_portal_view_painted");
                             }
                         }
                     }
-                    if !within_frame(wall_square) || drawn.contains(&wall_square) {
+                    if rejected_reason.is_none() && !within_frame(wall_square) {
+                        rejected_reason = Some("out_of_frame");
+                    }
+                    if rejected_reason.is_none() && drawn.contains(&wall_square) {
+                        rejected_reason = Some("target_already_drawn");
+                    }
+                    if let Some(reason) = rejected_reason {
+                        self.record_trace(
+                            wall_square,
+                            LayerKind::SupplementalWall,
+                            LayerAction::Rejected,
+                            Some(square),
+                            Some(relative_square),
+                            Some(trace_frame_of(&visibility)),
+                            Some(z),
+                            trace_mask(&target_visibility.square_visibility_in_relative_frame()),
+                            reason,
+                            None,
+                        );
                         continue;
                     }
                     let tint_strength = if self.tint_portals {
@@ -821,6 +1068,10 @@ impl Graphics {
                         face_glyphs: wall,
                         face_color: color,
                         mask,
+                        source_square: Some(square),
+                        source_relative: Some(relative_square),
+                        frame: Some(trace_frame_of(&visibility)),
+                        z: Some(z),
                     });
                 }
             }
@@ -835,9 +1086,22 @@ impl Graphics {
         let layers = std::mem::take(&mut self.pending_terrain_layers);
         let had_layers = !layers.is_empty();
         for layer in layers {
+            let glyph_before = self.trace_glyph_snapshot(layer.cell);
             if layer.mask.is_fully_visible() {
                 self.screen
                     .draw_glyphs_straight_to_screen_square(layer.face_glyphs, layer.cell);
+                self.record_trace(
+                    layer.cell,
+                    LayerKind::SupplementalWall,
+                    LayerAction::Applied,
+                    layer.source_square,
+                    layer.source_relative,
+                    layer.frame,
+                    layer.z,
+                    "full".to_string(),
+                    "pending terrain layer applied",
+                    glyph_before,
+                );
                 continue;
             }
             let buffer_squares = self
@@ -886,6 +1150,18 @@ impl Graphics {
             }
             self.screen
                 .draw_glyphs_straight_to_screen_square(glyphs, layer.cell);
+            self.record_trace(
+                layer.cell,
+                LayerKind::SupplementalWall,
+                LayerAction::Clipped,
+                layer.source_square,
+                layer.source_relative,
+                layer.frame,
+                layer.z,
+                trace_mask(&layer.mask),
+                "pending terrain layer clipped to target mask",
+                glyph_before,
+            );
         }
         had_layers
     }
@@ -1327,6 +1603,9 @@ impl Graphics {
         fov: Option<&FieldOfViewResult>,
         drawn: &HashSet<ScreenBufferSquare>,
     ) {
+        if !self.starfield_enabled {
+            return;
+        }
         self.starfield.draw(
             &mut self.screen,
             occupied,
@@ -1346,7 +1625,7 @@ impl Graphics {
         terrain: &VoxelGrid,
         drawn: &HashSet<ScreenBufferSquare>,
     ) {
-        if !self.tint_portals {
+        if !self.tint_portals || !self.portal_void_background {
             return;
         }
         let occupied = terrain.occupied_squares();
@@ -1368,9 +1647,22 @@ impl Graphics {
             }
             let strength = (0.1 * visibility.portal_depth() as f32).min(1.0);
             let color = tint_color(OUT_OF_SIGHT_COLOR, RED, strength);
+            let glyph_before = self.trace_glyph_snapshot(screen_square);
             let glyph = Glyph::new(' ', WHITE, color);
             self.screen
                 .draw_glyphs_straight_to_screen_square([glyph, glyph], screen_square);
+            self.record_trace(
+                screen_square,
+                LayerKind::PortalVoidBackground,
+                LayerAction::Applied,
+                Some(visibility.absolute_square()),
+                Some(relative),
+                None,
+                None,
+                trace_mask(&visibility.square_visibility_in_relative_frame()),
+                format!("portal_depth={}", visibility.portal_depth()),
+                glyph_before,
+            );
         }
     }
 

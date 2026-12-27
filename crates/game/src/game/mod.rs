@@ -53,6 +53,15 @@ pub const MAX_GRID_ENTITIES_IN_A_PUSH_CHAIN: u32 = 3;
 
 use floating_entities::FloatingEntityEnum;
 
+/// Per-view-frame blocker diagnostic for FOV debugging.
+#[cfg(feature = "debug-tools")]
+#[derive(Debug, Clone)]
+pub struct FovFrameDiagnostic {
+    pub altitude_offset: i32,
+    pub altitude: i32,
+    pub blockers: Vec<[i32; 2]>,
+}
+
 /// Structured per-cell breakdown for `explain`/`screen-explain` (roadmap W.B).
 #[cfg(feature = "debug-tools")]
 #[derive(Debug, Clone)]
@@ -2068,6 +2077,45 @@ impl Game {
             &portal_altitude_deltas,
             &blockers,
         )
+    }
+
+    /// Per-view-frame blocker summary for the current player FOV. Each entry
+    /// shows the frame's cumulative altitude offset/altitude and the blocker
+    /// columns that frame tested against.
+    #[cfg(feature = "debug-tools")]
+    pub fn fov_frame_diagnostics(&self) -> Vec<FovFrameDiagnostic> {
+        let fov = self.player_field_of_view();
+        let mut offsets: Vec<i32> = fov
+            .view_frames_with_altitude()
+            .into_iter()
+            .map(|(_, _, offset, _)| offset)
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
+            .into_iter()
+            .map(|offset| {
+                let altitude = self.player_altitude() + offset;
+                let mut blockers: Vec<[i32; 2]> = self
+                    .terrain
+                    .solid_squares_at_altitude(FLOOR_TOP)
+                    .into_iter()
+                    .filter(|square| self.terrain.ramp_at(*square).is_none())
+                    .filter(|square| {
+                        self.terrain
+                            .surface_at(*square)
+                            .is_some_and(|top| top > altitude)
+                    })
+                    .map(|square| [square.x, square.y])
+                    .collect();
+                blockers.sort();
+                FovFrameDiagnostic {
+                    altitude_offset: offset,
+                    altitude,
+                    blockers,
+                }
+            })
+            .collect()
     }
 
     /// FOV self-consistency violations for the current player view (roadmap

@@ -9,6 +9,43 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Debug pass toggles and live pause/step
+
+### game: add debug pass toggles, blocker diagnostics, and live pause/step
+
+- Extended debug render toggles with independent `terrain_tops`,
+  `terrain_walls`, `supplemental_walls`, `portal_void_background`, and
+  `starfield` switches across `Graphics`, `RenderToggles`, `snapshot_tool
+  render`, and the JSON protocol.
+- Added `fov_diagnostics` reporting each view frame's altitude offset/altitude
+  and blocker columns via `Game::fov_frame_diagnostics`.
+- Added live terminal control requests: pause/resume freeze logical time,
+  rebase wall time on resume, and `step { ms }` injects a deterministic
+  realtime delta before the next frame; `state` reports paused status.
+- Added headless tests for diagnostics/toggles; documented live control in
+  `docs/HEADLESS_API.md`.
+- Verified workspace tests and snapshot fixture checks.
+
+---
+
+## 2026-12-27 — Shared session dispatch and render trace provenance
+
+### game: add render trace provenance and capture-map
+
+- Added opt-in `FrameTrace`/`TraceEvent` render provenance (`render_trace.rs`):
+  terrain top/wall/supplemental faces, rejection reasons, pending overlay
+  clipping, flat base and portal-void background events, with source square,
+  frame, z, mask, detail, and glyphs before/after. Normal draws record nothing.
+- Added `explain_cell {"layers": true}` / `trace_cell` protocol queries and
+  `snapshot_tool explain --layers` text output.
+- Shared query/control dispatch between `HeadlessSession` and the live terminal
+  handler; added protocol version field and `capture-map` snapshot creation.
+- Expanded `docs/HEADLESS_API.md`; added trace and protocol tests.
+- Verified: workspace tests, `snapshot-tool diff snapshot/`, and
+  `snapshot-tool verify-issues` all pass.
+
+---
+
 ## 2026-12-27 — Headless session and live query protocol
 
 ### game: add headless session and JSON query protocol

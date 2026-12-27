@@ -54,6 +54,8 @@ pub mod glyph_vocabulary;
 /// Headless session host + JSON query/control protocol (debug-tools only).
 #[cfg(feature = "debug-tools")]
 pub mod headless;
+/// Opt-in render provenance for debugging screen-cell composition.
+pub mod render_trace;
 
 pub use logical_time::LogicalTime;
 
@@ -331,6 +333,14 @@ pub fn do_everything(
     let mut prev_logical_time = LogicalTime::ZERO;
     let mut input_history: Vec<InputRecord> = Vec::new();
     let mut live_frame_id: u64 = 0;
+    #[cfg(feature = "debug-tools")]
+    let mut live_paused = false;
+    #[cfg(feature = "debug-tools")]
+    let mut live_pause_started: Option<Instant> = None;
+    #[cfg(feature = "debug-tools")]
+    let mut live_paused_total = Duration::ZERO;
+    #[cfg(feature = "debug-tools")]
+    let mut live_pending_step = Duration::ZERO;
     // The issue-report overlay, if open. While it is, gameplay is frozen and
     // events are routed to it instead of the input map.
     #[cfg(feature = "report")]
@@ -353,7 +363,83 @@ pub fn do_everything(
                 }
             }
         }
-        let logical_now = LogicalTime::from_duration(epoch.elapsed());
+        // Live query/control requests are evaluated at this loop's frame
+        // boundary. Pause/resume/step adjust the deterministic clock before the
+        // time delta and terminal draw below; other requests answer against the
+        // current state.
+        #[cfg(feature = "debug-tools")]
+        let live_batch: Vec<_> = live_requests
+            .as_ref()
+            .map(|requests| requests.try_iter().collect())
+            .unwrap_or_default();
+
+        #[cfg(feature = "debug-tools")]
+        for request in &live_batch {
+            let command = request.request.get("cmd").and_then(|v| v.as_str());
+            match command {
+                Some("set_paused") | Some("pause") | Some("resume") => {
+                    let id = request.request.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                    let want_paused = match command {
+                        Some("pause") => true,
+                        Some("resume") => false,
+                        _ => request
+                            .request
+                            .get("paused")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(!live_paused),
+                    };
+                    if want_paused && !live_paused {
+                        live_paused = true;
+                        live_pause_started = Some(Instant::now());
+                    } else if !want_paused && live_paused {
+                        if let Some(started) = live_pause_started.take() {
+                            live_paused_total += started.elapsed();
+                        }
+                        live_paused = false;
+                    }
+                    let _ = request.reply.send(serde_json::json!({
+                        "protocol": crate::headless::PROTOCOL_VERSION,
+                        "id": id,
+                        "ok": true,
+                        "result": {"paused": live_paused},
+                    }));
+                }
+                Some("step") => {
+                    let id = request.request.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                    let ms = request
+                        .request
+                        .get("ms")
+                        .or_else(|| request.request.get("dt_ms"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    live_pending_step += Duration::from_millis(ms);
+                    let _ = request.reply.send(serde_json::json!({
+                        "protocol": crate::headless::PROTOCOL_VERSION,
+                        "id": id,
+                        "ok": true,
+                        "result": {"queued_ms": ms, "paused": live_paused},
+                    }));
+                }
+                _ => {}
+            }
+        }
+
+        #[cfg(feature = "debug-tools")]
+        let base_elapsed = if live_paused {
+            prev_logical_time.as_duration()
+        } else {
+            epoch.elapsed().saturating_sub(live_paused_total)
+        };
+        #[cfg(not(feature = "debug-tools"))]
+        let base_elapsed = epoch.elapsed();
+        #[cfg(feature = "debug-tools")]
+        let logical_now = LogicalTime::from_duration(base_elapsed + live_pending_step);
+        #[cfg(not(feature = "debug-tools"))]
+        let logical_now = LogicalTime::from_duration(base_elapsed);
+        #[cfg(feature = "debug-tools")]
+        {
+            live_pending_step = Duration::ZERO;
+        }
         let delta = logical_now.saturating_duration_since(prev_logical_time);
         prev_logical_time = logical_now;
         // Stamp animations spawned while handling this iteration's input.
@@ -361,12 +447,24 @@ pub fn do_everything(
 
         #[cfg(feature = "debug-tools")]
         if let Some(live_requests) = live_requests.as_ref() {
-            for request in live_requests.try_iter() {
+            // Answer the remaining requests in this batch after control state
+            // and logical time have been updated.
+            let _ = live_requests;
+            for request in live_batch {
+                let command = request.request.get("cmd").and_then(|v| v.as_str());
+                if matches!(
+                    command,
+                    Some("set_paused") | Some("pause") | Some("resume") | Some("step")
+                ) {
+                    continue;
+                }
                 let response = crate::headless::handle_live_request(
                     &mut game,
                     &mut input_map,
                     logical_now,
                     live_frame_id,
+                    live_paused,
+                    map_name.as_deref(),
                     request.request,
                 );
                 let _ = request.reply.send(response);
