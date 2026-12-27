@@ -9,6 +9,58 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Track human approvals of golden snapshots
+
+### game: track human approvals of golden snapshots and archive approved copies
+
+- Added `snapshot-tool approve <dir> [--reviewer NAME] [--note TEXT]`, which
+  checks that `screen.txt` matches the current render, archives the approved
+  bytes under `<dir>/approved/screen-<hash>.txt`, and appends reviewer/date/note
+  metadata to `<dir>/approval.json`.
+- `snapshot-tool approvals [<dir>...]` lists human-approved fixtures and flags
+  ones changed since approval; `bless` warns when overwriting an approved
+  fixture while retaining the archived approved copy for comparison.
+- Documented the occasional-review workflow in `AGENTS.md`; new fixtures still
+  bless without approval friction.
+
+---
+
+## 2026-12-27 — Keep both terrain layers in mixed portal cells
+
+### game: paint every visibility layer's raised top in mixed portal cells
+
+- Changed `load_screen_buffer_from_terrain` to iterate every visibility layer
+  per relative cell instead of only the resolved layer, matched shifted tops
+  via `matching_target_visibility` clipped to the target owning mask, and
+  built each top from its own column drawable. Fixes missing direct tops and
+  holes in mixed portal-edge cells (issue 0058).
+- Recorded which view frames painted each partially covered screen cell so
+  portal-void background can composite the complementary half over partial
+  terrain without overwriting the resolved frame's own terrain.
+- Added `raised_mixed_portal_cells_keep_both_terrain_layers` (verified to fail
+  pre-fix), saved the 0058 pre-fix render, and re-blessed the affected solved
+  portal-edge fixtures. Workspace tests, snapshot diff, and all issue fixtures
+  pass; refined the 0057 background rule to be frame/paint aware.
+
+---
+
+## 2026-12-27 — Fill void background above shifted raised-terrain tops
+
+### game: fill void background above vertically shifted raised terrain
+
+- Kept the flat-path world-occupancy guard but skipped it for
+  `draw_portal_void_background` and `Starfield::draw` when the raised terrain
+  forward pass is active, trusting the foreground `drawn` set instead. Column
+  tops shifted down by altitude offset no longer leave black sky cells above
+  them (issue 0057).
+- Added `raised_portal_view_gaps_above_shifted_tops_get_void_background`,
+  verified to fail pre-fix, saved the pre-fix render and re-blessed the 0057
+  fixture.
+- Updated the rendering and line-of-sight notes; workspace tests, snapshot
+  diff, and all 19 previous issue fixtures pass.
+
+---
+
 ## 2026-12-27 — Centralize per-cell visibility plans
 
 ### game: centralize per-cell visibility ownership plans

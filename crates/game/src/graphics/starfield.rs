@@ -123,6 +123,7 @@ impl Starfield {
         fov: Option<&FieldOfViewResult>,
         drawn: &HashSet<ScreenBufferSquare>,
         tint_portals: bool,
+        terrain_forward_pass: bool,
     ) {
         let time_secs = time.as_secs_f32();
         let center = screen.screen_center_as_screen_buffer_character_square();
@@ -235,8 +236,14 @@ impl Starfield {
                             // Board-vs-void must be decided at the square
                             // actually seen: a portal can map this apparent board
                             // cell to off-board void (and the reverse), so the
-                            // naive projection would wrongly cull stars.
-                            if occupied.contains(&visibility.absolute_square()) {
+                            // naive projection would wrongly cull stars. The
+                            // raised forward pass can shift a column's top face
+                            // off this screen cell, though, leaving empty sky
+                            // whose 2D square is still occupied; there `drawn`
+                            // alone marks cells covered by terrain.
+                            if !terrain_forward_pass
+                                && occupied.contains(&visibility.absolute_square())
+                            {
                                 continue;
                             }
                         } else if occupied.contains(&world_square) {
@@ -402,7 +409,7 @@ mod tests {
         screen.set_screen_center_by_world_square(point2(5, 5));
         let before = screen.screen_buffer.clone();
 
-        Starfield::new().draw(&mut screen, &squares_in_extent(GridExtent::new(20, 20)), LogicalTime::ZERO, None, &HashSet::new(), false);
+        Starfield::new().draw(&mut screen, &squares_in_extent(GridExtent::new(20, 20)), LogicalTime::ZERO, None, &HashSet::new(), false, false);
 
         assert_eq!(screen.screen_buffer, before);
     }
@@ -413,7 +420,7 @@ mod tests {
         screen.set_screen_center_by_world_square(point2(5, 5));
         let extent = extent_with_visible_void();
 
-        Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::ZERO, None, &HashSet::new(), false);
+        Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::ZERO, None, &HashSet::new(), false, false);
 
         assert!(count_star_cells(&screen) > 0, "expected some stars");
         for x in 0..screen.terminal_width() {
@@ -453,6 +460,7 @@ mod tests {
             LogicalTime::ZERO,
             Some(&fov),
             &HashSet::new(),
+            false,
             false,
         );
 
@@ -504,6 +512,7 @@ mod tests {
             Some(&fov),
             &everything_drawn,
             false,
+            false,
         );
         assert_eq!(screen.screen_buffer, before);
     }
@@ -515,7 +524,7 @@ mod tests {
         let render = || {
             let mut screen = test_screen();
             screen.set_screen_center_by_world_square(point2(5, 5));
-            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(3.0), None, &HashSet::new(), false);
+            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(3.0), None, &HashSet::new(), false, false);
             screen.screen_buffer
         };
 
@@ -529,7 +538,7 @@ mod tests {
         let render = |time| {
             let mut screen = test_screen();
             screen.set_screen_center_by_world_square(point2(5, 5));
-            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(time), None, &HashSet::new(), false);
+            Starfield::new().draw(&mut screen, &squares_in_extent(extent), LogicalTime::from_secs_f32(time), None, &HashSet::new(), false, false);
             screen.screen_buffer
         };
 

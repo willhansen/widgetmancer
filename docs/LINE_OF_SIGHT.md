@@ -203,6 +203,17 @@ case keeps `W` visible outside the aperture; rule 5 splits the `M` edge cells.
 - Partially visible shifted top faces keep their angled-block representation
   (issue 0044 region 3): those cells are genuinely partial in FOV because
   adjacent staircase blockers shadow each other from the player's altitude.
+- On raised grids the forward pass can shift a column top off its FOV cell,
+  leaving empty sky above it. Portal-void tint and the starfield skip their
+  2D world-occupancy guard when that pass is active and rely on the foreground
+  `drawn` set instead, so those gaps show tinted void/stars rather than black
+  (issue 0057).
+- The raised top pass iterates all visibility layers per relative cell (not
+  only `resolved_visibility`) and matches each layer to the target cell's
+  same-frame visibility mask, so mixed direct/portal cells keep both raised
+  tops rather than dropping the lower layer or rejecting shifted tops (issue
+  0058). Partial terrain paints are tracked per view frame so portal-void
+  background can composite the complementary half over them.
 - The `M` cells above are the target behavior; remaining gaps are height/face
   visibility (hidden faces behind blockers/apertures) rather than mask splitting.
 

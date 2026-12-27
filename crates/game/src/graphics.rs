@@ -20,7 +20,8 @@ use crate::game::{
 };
 use crate::graphics::drawable::{
     ArrowDrawable, BrailleDrawable, ConveyorBeltDrawable, Drawable, DrawableEnum,
-    LayeredDrawable, OffsetSquareDrawable, SolidColorDrawable, TextDrawable,
+    LayeredDrawable, OffsetSquareDrawable, PartialVisibilityDrawable, SolidColorDrawable,
+    TextDrawable,
     remap_floating_square_drawables_through_portals,
 };
 use crate::graphics::screen::{
@@ -253,6 +254,10 @@ fn trace_mask(mask: &SquareVisibility) -> String {
 pub struct Graphics {
     pub screen: Screen,
     draw_buffer: HashMap<WorldSquare, DrawableEnum>,
+    /// Which view frames painted each screen cell during the raised terrain
+    /// forward pass, so partially painted cells can let complementary
+    /// background layers composite over the unpainted half.
+    terrain_painted_frames: HashMap<ScreenBufferSquare, Vec<ViewFrame>>,
     active_animations: Vec<AnimationEnum>,
     floor_animation: Option<AnimationEnum>,
     selectors: Vec<SelectorAnimation>,
@@ -321,6 +326,7 @@ impl Graphics {
         let mut g = Graphics {
             screen: Screen::new(terminal_width, terminal_height),
             draw_buffer: HashMap::default(),
+            terrain_painted_frames: HashMap::default(),
             active_animations: vec![],
             floor_animation: None,
             selectors: vec![],
@@ -715,6 +721,7 @@ impl Graphics {
         field_of_view: &FieldOfViewResult,
     ) -> HashSet<ScreenBufferSquare> {
         self.pending_terrain_layers.clear();
+        self.terrain_painted_frames.clear();
         self.center_occluder_color = None;
         let mut drawn: HashSet<ScreenBufferSquare> = HashSet::new();
         for screen_square in self.screen.all_screen_squares() {
@@ -783,6 +790,7 @@ impl Graphics {
         sight_radius: u32,
     ) -> HashSet<ScreenBufferSquare> {
         let mut drawn: HashSet<ScreenBufferSquare> = HashSet::new();
+        self.terrain_painted_frames.clear();
         // Cells painted by a masked base wall. Supplemental walls from a
         // complementary frame are still allowed to fill the other half.
         let mut partial_base_walls: HashSet<ScreenBufferSquare> = HashSet::new();
@@ -797,10 +805,12 @@ impl Graphics {
             offset.x.abs() <= frame_extent && offset.y.abs() <= frame_extent
         };
 
-        // Draw the terrain per *relative cell*: the FOV resolves each cell to
-        // exactly one topmost visibility, which is the same drawable the flat
-        // composite paints. If that absolute square is a terrain column, draw
-        // the column here. Iterating cells (rather than collapsing each
+        // Draw the terrain per (relative cell, visibility layer): a mixed
+        // direct/portal cell owns complementary half-planes, so both columns
+        // can still be visible in their halves even though only the topmost
+        // layer wins the flat drawable lookup. Each layer's top is clipped to
+        // the target cell's owning visibility (or the source mask when the
+        // target is unseen). Iterating cells (rather than collapsing each
         // absolute column to its single shallowest view) keeps raised terrain
         // in every view it is visible through: a column seen both directly and
         // through a portal is drawn at both cells. Collapsing to the direct
@@ -817,12 +827,16 @@ impl Graphics {
         relative_squares.sort_by_key(|relative| (relative.x, relative.y));
         let mut columns: Vec<(WorldSquare, i32, PositionedSquareVisibilityInFov)> = relative_squares
             .into_iter()
-            .filter_map(|relative| {
+            .flat_map(|relative| {
                 let plan = field_of_view.cell_visibility_plan(relative);
-                let visibility = plan.resolved()?;
-                let square = visibility.absolute_square();
-                let top_voxel = *surface_heights.get(&square)?;
-                Some((square, top_voxel, visibility))
+                plan.layers()
+                    .iter()
+                    .filter_map(|visibility| {
+                        let square = visibility.absolute_square();
+                        let top_voxel = *surface_heights.get(&square)?;
+                        Some((square, top_voxel, *visibility))
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
         let frame_column_key = |square: WorldSquare, visibility: &PositionedSquareVisibilityInFov| {
@@ -838,8 +852,15 @@ impl Graphics {
                 visibility.frame_altitude_offset(),
             )
         };
+        let is_resolved_layer = |visibility: &PositionedSquareVisibilityInFov| {
+            field_of_view
+                .cell_visibility_plan(visibility.relative_square())
+                .resolved()
+                .is_some_and(|resolved| resolved.same_view_frame(visibility))
+        };
         let processed_frame_columns: HashSet<_> = columns
             .iter()
+            .filter(|(_, _, visibility)| is_resolved_layer(visibility))
             .map(|(square, _, visibility)| frame_column_key(*square, visibility))
             .collect();
         // Painter's order: far (small screen row) first, near (large) last, so a
@@ -874,13 +895,16 @@ impl Graphics {
                 .rotate_vector(toward_camera);
             let material = terrain.material_at(square);
             let ramp_z = terrain.ramp_at(square);
+            // Walls stay on the resolved layer; the supplemental pass restores
+            // direct-frame walls hidden by altitude-shifted portal views.
+            let resolved_layer = is_resolved_layer(&visibility);
 
             for z in (FLOOR_LAYER_Z..=top_voxel).rev() {
                 if !terrain.is_solid_at(square.x, square.y, z) {
                     continue;
                 }
                 let neighbor = square + toward_camera_abs;
-                if !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                if resolved_layer && !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell
@@ -968,6 +992,14 @@ impl Graphics {
                         if !target_mask.is_fully_visible() {
                             partial_base_walls.insert(wall_square);
                         }
+                        let painted_frames = self
+                            .terrain_painted_frames
+                            .entry(wall_square)
+                            .or_default();
+                        let frame = visibility.view_frame();
+                        if !painted_frames.contains(&frame) {
+                            painted_frames.push(frame);
+                        }
                     } else {
                         let reason = if !within_frame(wall_square) {
                             "out_of_frame"
@@ -999,23 +1031,34 @@ impl Graphics {
                     let top_target_relative = visibility.relative_square()
                         - toward_camera * (top_altitude - frame_altitude);
                     let top_target_vis = field_of_view.resolved_visibility(top_target_relative);
-                    let top_target_visibility = top_target_vis
-                        .filter(|target| target.same_view_frame(&visibility));
-                    let replace_source_partial_with_full_target = top_target_visibility
-                        .is_some_and(|target| {
-                            target.square_visibility_in_absolute_frame().is_fully_visible()
-                        })
-                        && visibility
-                            .square_visibility_in_relative_frame()
-                            .is_partially_visible();
-                    let top_mask = if replace_source_partial_with_full_target {
-                        top_target_visibility
-                            .expect("target visibility checked above")
-                            .square_visibility_in_relative_frame()
-                    } else {
-                        visibility.square_visibility_in_relative_frame()
+                    let top_target_visibility =
+                        field_of_view.matching_target_visibility(top_target_relative, &visibility);
+                    // The target cell's owning visibility decides which
+                    // half-plane is visible there: a partial target clips the
+                    // full source face, while a full target replaces a partial
+                    // source face (pillar black tops, issues 0037/38/40).
+                    let effective_partial_mask = match top_target_visibility {
+                        Some(target) => {
+                            let mask = target.square_visibility_in_relative_frame();
+                            if mask.is_fully_visible() {
+                                None
+                            } else {
+                                Some(mask)
+                            }
+                        }
+                        None => {
+                            let mask = visibility.square_visibility_in_relative_frame();
+                            if mask.is_fully_visible() {
+                                None
+                            } else {
+                                Some(mask)
+                            }
+                        }
                     };
-                    let top_mask_desc = trace_mask(&top_mask);
+                    let top_mask_desc = match effective_partial_mask {
+                        Some(mask) => trace_mask(&mask),
+                        None => "full".to_string(),
+                    };
                     if !self.terrain_tops {
                         continue;
                     }
@@ -1055,39 +1098,30 @@ impl Graphics {
                         );
                         continue;
                     }
-                    // A raised top shifting into a fully visible target cell
-                    // must not inherit a partial source-cell glyph (pillar
-                    // black tops, issues 0037/38/40). Partial portal-edge
-                    // cells keep the layered flat drawable behavior that
-                    // solved issues 0017/0018/0019 preserve.
-                    let maybe_top = if replace_source_partial_with_full_target {
-                        self.draw_buffer.get(&square).cloned().map(|raw| {
-                            let mut drawable = raw.rotated(
-                                -visibility
-                                    .portal_rotation_from_relative_to_absolute
-                                    .quarter_turns(),
+                    // Build this layer's own top drawable from its absolute
+                    // column; partial visibility is applied in the relative
+                    // frame before the screen rotation below.
+                    let maybe_top = self.draw_buffer.get(&square).cloned().map(|raw| {
+                        let mut drawable = raw.rotated(
+                            -visibility
+                                .portal_rotation_from_relative_to_absolute
+                                .quarter_turns(),
+                        );
+                        if let Some(mask) = effective_partial_mask {
+                            drawable = DrawableEnum::PartialVisibility(
+                                PartialVisibilityDrawable::from_partially_visible_drawable(
+                                    &drawable, mask,
+                                ),
                             );
-                            let tint_strength = if self.tint_portals {
-                                let depth = top_target_visibility
-                                    .map(|target| target.portal_depth())
-                                    .unwrap_or_else(|| visibility.portal_depth());
-                                portal_tint_strength(depth)
-                            } else {
-                                0.0
-                            };
-                            if tint_strength > 0.0 {
-                                drawable = drawable.tinted(RED, tint_strength);
+                        }
+                        if self.tint_portals {
+                            let strength = portal_tint_strength(visibility.portal_depth());
+                            if strength > 0.0 {
+                                drawable = drawable.tinted(RED, strength);
                             }
-                            drawable
-                        })
-                    } else {
-                        field_of_view.drawable_at_relative_square(
-                            visibility.relative_square(),
-                            Some(&self.draw_buffer),
-                            self.tint_portals,
-                            self.render_portals_with_line_of_sight,
-                        )
-                    };
+                        }
+                        drawable
+                    });
                     if let Some(top) = maybe_top {
                         let is_partial = matches!(top, DrawableEnum::PartialVisibility(_));
                         let rotated: DrawableEnum = top.rotated(-rotation);
@@ -1169,6 +1203,14 @@ impl Graphics {
                             glyph_before,
                         );
                         drawn.insert(top_square);
+                        let painted_frames = self
+                            .terrain_painted_frames
+                            .entry(top_square)
+                            .or_default();
+                        let frame = visibility.view_frame();
+                        if !painted_frames.contains(&frame) {
+                            painted_frames.push(frame);
+                        }
                     } else if maybe_top.is_none() {
                         self.record_trace(
                             top_square,
@@ -1383,6 +1425,7 @@ impl Graphics {
     }
 
     pub fn load_screen_buffer_from_absolute_positions_in_draw_buffer(&mut self) {
+        self.terrain_painted_frames.clear();
         // for character squares on screen
         for buffer_x in 0..self.screen.terminal_width() {
             for buffer_y in 0..self.screen.terminal_height() {
@@ -1839,6 +1882,7 @@ impl Graphics {
         occupied: &SquareSet,
         fov: Option<&FieldOfViewResult>,
         drawn: &HashSet<ScreenBufferSquare>,
+        terrain_forward_pass: bool,
     ) {
         if !self.starfield_enabled {
             return;
@@ -1851,6 +1895,7 @@ impl Graphics {
             fov,
             drawn,
             self.tint_portals,
+            terrain_forward_pass,
         );
         self.record_screen_diff_trace(before, LayerKind::Starfield, "starfield draw");
     }
@@ -1865,6 +1910,7 @@ impl Graphics {
         drawn: &HashSet<ScreenBufferSquare>,
         sight_radius: u32,
         blocker_source: &dyn FovBlockerSource,
+        terrain_forward_pass: bool,
     ) {
         if !self.tint_portals || !self.portal_void_background {
             return;
@@ -1872,7 +1918,10 @@ impl Graphics {
         let occupied = terrain.occupied_squares();
         let portal_frames = field_of_view.portal_view_frames();
         for screen_square in self.screen.all_screen_squares() {
-            if drawn.contains(&screen_square) {
+            let painted_frames = self.terrain_painted_frames.get(&screen_square);
+            let may_composite_over_partial_terrain =
+                terrain_forward_pass && painted_frames.is_some();
+            if drawn.contains(&screen_square) && !may_composite_over_partial_terrain {
                 continue;
             }
             let world_square = self
@@ -1880,6 +1929,9 @@ impl Graphics {
                 .screen_buffer_square_to_world_square(screen_square);
             let relative = world_square - field_of_view.root_square();
             let Some(visibility) = field_of_view.resolved_visibility(relative) else {
+                if drawn.contains(&screen_square) {
+                    continue;
+                }
                 let Some((blocker, depth)) = field_of_view.portal_shadow_blocker(
                     relative,
                     sight_radius,
@@ -1911,9 +1963,19 @@ impl Graphics {
                 );
                 continue;
             };
-            if visibility.portal_depth() == 0
-                || occupied.contains(&visibility.absolute_square())
-            {
+            if visibility.portal_depth() == 0 {
+                continue;
+            }
+            // A cell whose resolved frame already painted terrain (even
+            // partially) keeps that foreground; another frame's partial
+            // terrain leaves the resolved frame's half to this background.
+            if painted_frames.is_some_and(|frames| frames.contains(&visibility.view_frame())) {
+                continue;
+            }
+            // The flat composite paints a board square at its 2D FOV cell; the
+            // raised forward pass can shift its top face to another screen row,
+            // leaving this cell empty sky. [0057]
+            if !terrain_forward_pass && occupied.contains(&visibility.absolute_square()) {
                 continue;
             }
             let strength = portal_tint_strength(visibility.portal_depth());

@@ -902,6 +902,7 @@ impl Game {
         self.graphics.screen.fill_screen_buffer(BLACK);
         let layout = self.hud_layout();
         self.graphics.screen.set_viewport(layout.viewport);
+        let mut terrain_forward_pass = false;
         let (player_fov, drawn) = if self.player_is_alive() {
             self.graphics
                 .screen
@@ -916,6 +917,7 @@ impl Game {
             let mut drawn = if self.terrain.max_top_altitude() > 1
                 && self.graphics.terrain_forward_pass
             {
+                terrain_forward_pass = true;
                 // On a raised board the voxel face pass draws the whole scene
                 // (including portal views); no flat underlay is painted, so
                 // there are no unshifted surface ghosts and portal-visible
@@ -944,11 +946,16 @@ impl Game {
                 &drawn,
                 self.player_sight_radius,
                 &blockers,
+                terrain_forward_pass,
             );
         }
         let occupied = self.terrain.occupied_squares();
-        self.graphics
-            .draw_starfield(&occupied, player_fov.as_deref(), &drawn);
+        self.graphics.draw_starfield(
+            &occupied,
+            player_fov.as_deref(),
+            &drawn,
+            terrain_forward_pass,
+        );
         if self.graphics.apply_pending_terrain_layers() {
             if let Some(fov) = player_fov.as_deref() {
                 self.graphics.overlay_floating_entities_at_altitude(fov);

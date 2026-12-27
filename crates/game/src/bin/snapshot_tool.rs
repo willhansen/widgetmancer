@@ -74,11 +74,15 @@ fn glyph_pair_text(value: &serde_json::Value) -> String {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: snapshot_tool <render|diff|bless|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
+        "Usage: snapshot_tool <render|diff|bless|approve|approvals|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
          \n\
          Prefer the repo-root wrapper, which rebuilds from source:\n\
          ./snapshot-tool <args>\n\
          \n\
+         bless <dir>          overwrite <dir>/screen.txt with the render\n\
+         approve <dir> [--reviewer NAME] [--note TEXT]\n\
+                              record human approval and archive screen bytes\n\
+         approvals [<dir>...] list approved / changed-since-approval fixtures\n\
          explain <dir> X Y [--char-col] [--layers]   X,Y are screen-buffer squares unless --char-col\n\
          screen-explain <dir> [--region x0 y0 x1 y1] [--only-visible]\n\
          render <dir> [--no-terrain-pass] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
@@ -104,6 +108,19 @@ fn main() -> ExitCode {
         return usage();
     };
     // `verify-issues` takes optional dirs and defaults to all of `issues/solved`.
+    if command == "approvals" {
+        let dirs: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
+        return match debug::approvals_report(&dirs) {
+            Ok(report) => {
+                print!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if command == "verify-issues" {
         let dirs: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
         return match debug::verify_issues(&dirs) {
@@ -319,11 +336,49 @@ fn main() -> ExitCode {
         "bless" => match debug::bless_snapshot(&dir) {
             Ok(path) => {
                 eprintln!("blessed {}", path.display());
+                if let Ok(Some(status)) = debug::approval_status(&dir) {
+                    if status.starts_with("CHANGED") {
+                        eprintln!(
+                            "warning: previously human-approved golden changed; {}",
+                            status
+                        );
+                    }
+                }
                 ExitCode::SUCCESS
             }
             Err(error) => {
                 eprintln!("error: {error}");
                 ExitCode::FAILURE
+            }
+        },
+        "approve" => {
+            let mut reviewer = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "unknown".to_string());
+            let mut note = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--reviewer" if i + 1 < args.len() => {
+                        reviewer = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--note" if i + 1 < args.len() => {
+                        note = args[i + 1].clone();
+                        i += 2;
+                    }
+                    _ => return usage(),
+                }
+            }
+            match debug::approve_snapshot(&dir, &reviewer, &note) {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
             }
         },
         "cells" => match debug::parse_screen_text_file(&dir.join("screen.txt")) {

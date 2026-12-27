@@ -2833,11 +2833,230 @@ pub mod debug {
         Ok(path)
     }
 
+    /// Stable short content id for an approved golden screen.
+    pub fn golden_screen_hash(contents: &str) -> String {
+        // FNV-1a: enough to key archived copies and detect drift, no crypto need.
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in contents.as_bytes() {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    fn utc_date_from_unix_secs(secs: u64) -> String {
+        let days = (secs / 86_400) as i64;
+        // Howard Hinnant's civil_from_days.
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!("{y:04}-{m:02}-{d:02}")
+    }
+
+    fn approval_entries(dir: &Path) -> Vec<serde_json::Value> {
+        let path = dir.join("approval.json");
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<serde_json::Value>(&contents)
+            .ok()
+            .and_then(|value| value.get("approvals").and_then(|v| v.as_array()).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Latest human approval entry for `dir`, if any.
+    pub fn latest_approval(dir: &Path) -> Option<serde_json::Value> {
+        approval_entries(dir).into_iter().last()
+    }
+
+    /// Record that a human reviewed `dir/screen.txt`; archives the approved
+    /// bytes under `dir/approved/screen-<hash>.txt` so later intentional
+    /// changes stay comparable to the approved view.
+    pub fn record_snapshot_approval(
+        dir: &Path,
+        reviewer: &str,
+        note: &str,
+    ) -> Result<String, String> {
+        let screen_path = dir.join("screen.txt");
+        let contents = std::fs::read_to_string(&screen_path)
+            .map_err(|error| format!("Could not read {}: {error}", screen_path.display()))?;
+        let hash = golden_screen_hash(&contents);
+        let approved_dir = dir.join("approved");
+        std::fs::create_dir_all(&approved_dir)
+            .map_err(|error| format!("Could not create {}: {error}", approved_dir.display()))?;
+        let copy_name = format!("screen-{hash}.txt");
+        let copy_path = approved_dir.join(&copy_name);
+        if !copy_path.exists() {
+            std::fs::write(&copy_path, &contents)
+                .map_err(|error| format!("Could not write {}: {error}", copy_path.display()))?;
+        }
+        let mut entries = approval_entries(dir);
+        let approved_at = utc_date_from_unix_secs(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0),
+        );
+        entries.push(serde_json::json!({
+            "screen_hash": hash,
+            "reviewer": reviewer,
+            "approved_at": approved_at,
+            "note": note,
+            "saved_copy": format!("approved/{copy_name}"),
+        }));
+        let body = serde_json::json!({ "approvals": entries });
+        let body = serde_json::to_string_pretty(&body)
+            .map_err(|error| format!("Could not serialize approval: {error}"))?;
+        let path = dir.join("approval.json");
+        std::fs::write(&path, body + "\n")
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        Ok(format!(
+            "approved {} ({hash}) -> approved/{copy_name}",
+            dir.display()
+        ))
+    }
+
+    /// Approve `dir/screen.txt` after checking it matches the current headless
+    /// render, so an un-blessed stale fixture cannot be marked approved.
+    pub fn approve_snapshot(dir: &Path, reviewer: &str, note: &str) -> Result<String, String> {
+        let rendered = render_snapshot_headless(dir)?;
+        let expected = parse_screen_text_file(&dir.join("screen.txt"))?;
+        let actual = parse_screen_text(&rendered)?;
+        if expected != actual {
+            return Err(format!(
+                "{} does not match the current render; run bless after reviewing first",
+                dir.join("screen.txt").display()
+            ));
+        }
+        record_snapshot_approval(dir, reviewer, note)
+    }
+
+    /// One-line approval status for `dir`: `None` if it was never approved.
+    pub fn approval_status(dir: &Path) -> Result<Option<String>, String> {
+        let Some(entry) = latest_approval(dir) else {
+            return Ok(None);
+        };
+        let screen_path = dir.join("screen.txt");
+        let contents = std::fs::read_to_string(&screen_path)
+            .map_err(|error| format!("Could not read {}: {error}", screen_path.display()))?;
+        let current_hash = golden_screen_hash(&contents);
+        let approved_hash = entry
+            .get("screen_hash")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let reviewer = entry
+            .get("reviewer")
+            .and_then(|value| value.as_str())
+            .unwrap_or("unknown");
+        let approved_at = entry
+            .get("approved_at")
+            .and_then(|value| value.as_str())
+            .unwrap_or("?");
+        let note = entry
+            .get("note")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let saved = entry
+            .get("saved_copy")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if approved_hash == current_hash {
+            let note_suffix = if note.is_empty() {
+                String::new()
+            } else {
+                format!(" note={note}")
+            };
+            Ok(Some(format!(
+                "APPROVED {} hash={} reviewer={reviewer} date={approved_at} copy={saved}{note_suffix}",
+                dir.display(),
+                current_hash
+            )))
+        } else {
+            Ok(Some(format!(
+                "CHANGED  {} approved_hash={approved_hash} current_hash={current_hash} saved_approved={saved}",
+                dir.display()
+            )))
+        }
+    }
+
+    /// Report every recorded human approval (default: solved issues + root
+    /// snapshot), skipping fixtures that were never approved.
+    pub fn approvals_report(dirs: &[PathBuf]) -> Result<String, String> {
+        let targets: Vec<PathBuf> = if dirs.is_empty() {
+            let mut targets = default_issue_snapshot_dirs()?;
+            let root_snapshot = snapshot_dir();
+            if root_snapshot.join("screen.txt").exists() {
+                targets.push(root_snapshot);
+            }
+            targets
+        } else {
+            dirs.to_vec()
+        };
+        let mut out = String::new();
+        for dir in targets {
+            if let Some(line) = approval_status(&dir)? {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        if out.is_empty() {
+            out.push_str("no human-approved golden snapshots recorded\n");
+        }
+        Ok(out)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
         use std::time::Duration;
         use crate::utils_for_tests::{set_up_10x10_game, set_up_game_with_player};
+
+        #[test]
+        fn golden_screen_hash_is_stable_and_content_sensitive() {
+            assert_eq!(golden_screen_hash("abc"), golden_screen_hash("abc"));
+            assert_ne!(golden_screen_hash("abc"), golden_screen_hash("abd"));
+            assert_eq!(golden_screen_hash(""), "cbf29ce484222325");
+        }
+
+        #[test]
+        fn recorded_approval_saves_copy_and_detects_later_changes() {
+            let dir = std::env::temp_dir().join(format!(
+                "golden-approval-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("screen.txt"), "first approved view").unwrap();
+            record_snapshot_approval(&dir, "tester", "looks right").unwrap();
+            let hash = golden_screen_hash("first approved view");
+            let copy = dir.join("approved").join(format!("screen-{hash}.txt"));
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                "first approved view"
+            );
+            assert!(approval_status(&dir).unwrap().unwrap().starts_with("APPROVED"));
+
+            std::fs::write(dir.join("screen.txt"), "intentional later change").unwrap();
+            let changed = approval_status(&dir).unwrap().unwrap();
+            assert!(changed.starts_with("CHANGED"));
+            assert!(changed.contains(&format!("approved_hash={hash}")));
+            // The old approved copy remains available for comparison.
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                "first approved view"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
 
         /// The parser must recover exactly the character/fg/bg trio the screen
         /// buffer held (transparency is not encoded, and is not compared).

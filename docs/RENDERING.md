@@ -92,7 +92,14 @@ The black beyond the grid's extent is filled by a procedural starfield
 the FOV pass did not draw, deciding board-vs-void at the FOV-resolved absolute
 square (so portal views of off-board void get stars and portal views of board
 squares do not); partial visibility halves with angled boundary glyphs are
-skipped. There are three depth layers; each is anchored at a fraction
+skipped. On a raised grid the forward voxel pass shifts column tops vertically,
+so a cell can resolve to an occupied square while its face projects to another
+screen row; when that forward pass is active, both the starfield and
+portal-void tint trust the foreground `drawn` set rather than the 2D occupancy
+check, so the empty sky above shifted tops gets background instead of black
+(issue 0057). Partially painted terrain cells record the view frames that
+painted them, letting portal-void tint composite the complementary half behind
+a partial top without painting over the resolved frame's own terrain. There are three depth layers; each is anchored at a fraction
 (`parallax`) of the **view frame's** motion, so near layers slide further than
 far ones as the player moves, plus a slow linear drift so the field keeps moving
 while standing still. Stars come from an infinite hashed lattice — moving or
@@ -159,12 +166,14 @@ rotation, converted `to_glyphs()`, and written straight into the screen
 buffer.
 
 On a raised grid, the forward voxel pass
-(`Graphics::load_screen_buffer_from_terrain`) uses the same resolved
-visibilities, per relative cell: each cell's topmost view
-(`resolved_visibility`) names the absolute square it shows, and if that square
-holds a voxel stack it is drawn there, with the portal rotation and tint applied
-and the camera-facing wall direction rotated through the portal, so raised
-geometry is re-projected through portals just like flat floor and entities.
+(`Graphics::load_screen_buffer_from_terrain`) draws every visibility layer of
+each relative cell, not only the topmost one: in a mixed direct/portal cell both
+complementary half-planes can hold voxel stacks, so each layer's absolute
+column is drawn with its portal rotation and tint and its top is clipped to the
+target cell's matching-frame visibility mask (issue 0058). Walls still follow
+the resolved layer plus the supplemental direct-wall pass. The camera-facing
+wall direction is rotated through the portal, so raised geometry is
+re-projected through portals just like flat floor and entities.
 Drawing per cell (not per absolute stack) keeps a stack in *every* view it is
 visible through — a cube seen both directly and through a portal is raised at
 both cells, instead of collapsing to the direct view and leaving the portal cell

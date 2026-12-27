@@ -4602,6 +4602,66 @@
     }
 
     #[test]
+    fn raised_mixed_portal_cells_keep_both_terrain_layers() {
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player_with_direction(point2(44, 10), STEP_LEFT);
+        game.draw_headless_now();
+
+        let fov = game.player_field_of_view();
+        let screen = &game.graphics().screen;
+        let cell = |rel: WorldStep| {
+            screen.world_square_to_screen_buffer_square(fov.root_square() + rel)
+        };
+
+        // Issue 0058 region 2: the direct tops of abs(50..52, 8) were dropped
+        // from mixed cells whose resolved layer was the portal view, leaving
+        // black holes a row above the shifted step-top row.
+        for rel in [WorldStep::new(6, -3), WorldStep::new(7, -3), WorldStep::new(8, -3)] {
+            let glyphs = screen.get_glyphs_at_screen_square(cell(rel));
+            assert!(
+                glyphs.iter().all(|glyph| glyph.bg_color != BLACK),
+                "mixed-source direct top missing at {rel:?}: {glyphs:?}"
+            );
+        }
+
+        // Issue 0058 region 1: a full direct top shifting into a mixed target
+        // cell must be clipped to the direct half instead of rejected, with the
+        // portal-void tint composited behind it rather than leaving black.
+        let mixed = screen.get_glyphs_at_screen_square(cell(WorldStep::new(6, 2)));
+        assert!(
+            mixed.iter().all(|glyph| glyph.bg_color != BLACK),
+            "mixed-target direct top/portal void left black: {mixed:?}"
+        );
+    }
+
+    #[test]
+    fn raised_portal_view_gaps_above_shifted_tops_get_void_background() {
+        let mut game = set_up_giant_staircase_game();
+        game.place_player_with_direction(point2(49, 10), STEP_RIGHT);
+        assert_eq!(game.player_altitude(), 1);
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let mut black_cells = vec![];
+        for x in 61..=71 {
+            for y in 12..=13 {
+                let world_square = point2(x, y);
+                let cell = screen.world_square_to_screen_buffer_square(world_square);
+                let glyphs = screen.get_glyphs_at_screen_square(cell);
+                if glyphs[0].bg_color == BLACK && glyphs[1].bg_color == BLACK {
+                    black_cells.push((world_square, cell));
+                }
+            }
+        }
+        assert!(
+            black_cells.is_empty(),
+            "cells above shifted portal-view tops must get void tint/stars, got black at {black_cells:?}"
+        );
+    }
+
+    #[test]
     fn ramp_floor_tile_projects_at_lower_level_from_below() {
         let mut game = set_up_nxn_game(12);
         game.terrain.clear_floor();
