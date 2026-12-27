@@ -17,7 +17,7 @@ use crate::game::{
 };
 use crate::graphics::drawable::{
     ArrowDrawable, BrailleDrawable, ConveyorBeltDrawable, Drawable, DrawableEnum,
-    LayeredDrawable, OffsetSquareDrawable, SolidColorDrawable, TextDrawable,
+    LayeredDrawable, OffsetSquareDrawable, SolidColorDrawable, PartialVisibilityDrawable, TextDrawable,
     remap_floating_square_drawables_through_portals,
 };
 use crate::graphics::screen::{
@@ -222,6 +222,10 @@ pub struct Graphics {
     pending_terrain_layers: Vec<TerrainLayer>,
     /// Opt-in render provenance; `None` during normal gameplay draws.
     frame_trace: Option<FrameTrace>,
+    /// Color of the last non-player world layer painted onto the screen
+    /// center cell, if any. Used to dim/tint the centered player overlay when
+    /// foreground geometry occludes the player (issue 0036).
+    center_occluder_color: Option<RGB8>,
     /// Screen-space overlay for UI content. Composited over the world pass and
     /// under the debug overlays; see `terminal_rendering::ui_layer`.
     ui: UiLayer,
@@ -264,6 +268,7 @@ impl Graphics {
             fov_border: FovBorder::new(),
             pending_terrain_layers: vec![],
             frame_trace: None,
+            center_occluder_color: None,
             ui: UiLayer::new(terminal_width, terminal_height),
         };
         g.screen.fill_screen_buffer(BLACK);
@@ -363,6 +368,24 @@ impl Graphics {
                 glyph_before: Some(before_pair),
                 glyph_after: Some(after_pair),
             });
+        }
+    }
+
+    fn note_center_world_writer(
+        &mut self,
+        cell: ScreenBufferSquare,
+        source_square: Option<WorldSquare>,
+        color: RGB8,
+    ) {
+        let center = self.screen.screen_center_as_screen_buffer_square();
+        if cell != center {
+            return;
+        }
+        let center_world = self.screen.screen_center_as_world_square();
+        if source_square == Some(center_world) {
+            self.center_occluder_color = None;
+        } else {
+            self.center_occluder_color = Some(color);
         }
     }
 
@@ -576,6 +599,7 @@ impl Graphics {
         field_of_view: &FieldOfViewResult,
     ) -> HashSet<ScreenBufferSquare> {
         self.pending_terrain_layers.clear();
+        self.center_occluder_color = None;
         let mut drawn: HashSet<ScreenBufferSquare> = HashSet::new();
         for screen_square in self.screen.all_screen_squares() {
             let world_square = self
@@ -591,8 +615,15 @@ impl Graphics {
                 drawn.insert(screen_square);
                 let rotated: DrawableEnum =
                     unrotated.rotated(-self.screen.rotation().quarter_turns());
+                let flat_glyphs = rotated.to_glyphs();
+                let flat_color = if flat_glyphs[0].has_fg() {
+                    flat_glyphs[0].fg_color
+                } else {
+                    flat_glyphs[0].bg_color
+                };
                 self.screen
-                    .draw_glyphs_straight_to_screen_square(rotated.to_glyphs(), screen_square);
+                    .draw_glyphs_straight_to_screen_square(flat_glyphs, screen_square);
+                self.note_center_world_writer(screen_square, Some(world_square), flat_color);
                 self.record_trace(
                     screen_square,
                     LayerKind::Base,
@@ -804,6 +835,7 @@ impl Graphics {
                         ];
                         self.screen
                             .draw_glyphs_straight_to_screen_square(wall, wall_square);
+                        self.note_center_world_writer(wall_square, Some(square), color);
                         self.record_trace(
                             wall_square,
                             LayerKind::Wall,
@@ -850,9 +882,26 @@ impl Graphics {
                         z + 1
                     };
                     let top_square = apparent_cell + vec2(0, -(top_altitude - frame_altitude));
-                    let top_mask_desc = trace_mask(
-                        &visibility.square_visibility_in_relative_frame(),
-                    );
+                    let top_target_relative = visibility.relative_square()
+                        - toward_camera * (top_altitude - frame_altitude);
+                    let top_target_vis = field_of_view.resolved_visibility(top_target_relative);
+                    let top_target_visibility = top_target_vis
+                        .filter(|target| target.same_view_frame(&visibility));
+                    let replace_source_partial_with_full_target = top_target_visibility
+                        .is_some_and(|target| {
+                            target.square_visibility_in_absolute_frame().is_fully_visible()
+                        })
+                        && visibility
+                            .square_visibility_in_relative_frame()
+                            .is_partially_visible();
+                    let top_mask = if replace_source_partial_with_full_target {
+                        top_target_visibility
+                            .expect("target visibility checked above")
+                            .square_visibility_in_relative_frame()
+                    } else {
+                        visibility.square_visibility_in_relative_frame()
+                    };
+                    let top_mask_desc = trace_mask(&top_mask);
                     if !self.terrain_tops {
                         continue;
                     }
@@ -874,13 +923,7 @@ impl Graphics {
                     // A raised top shifts up into a row belonging to another
                     // relative square; it may only paint there if that target
                     // cell is owned by the same view frame (issue 0009/0033).
-                    let top_target_relative = visibility.relative_square()
-                        - toward_camera * (top_altitude - frame_altitude);
-                    let top_target_vis = field_of_view.resolved_visibility(top_target_relative);
-                    let top_frame_matches = top_target_vis
-                        .map(|target| target.same_view_frame(&visibility))
-                        .unwrap_or(true);
-                    if !top_frame_matches {
+                    if top_target_vis.is_some() && top_target_visibility.is_none() {
                         self.record_trace(
                             top_square,
                             LayerKind::Top,
@@ -898,12 +941,39 @@ impl Graphics {
                         );
                         continue;
                     }
-                    let maybe_top = field_of_view.drawable_at_relative_square(
-                        visibility.relative_square(),
-                        Some(&self.draw_buffer),
-                        self.tint_portals,
-                        self.render_portals_with_line_of_sight,
-                    );
+                    // A raised top shifting into a fully visible target cell
+                    // must not inherit a partial source-cell glyph (pillar
+                    // black tops, issues 0037/38/40). Partial portal-edge
+                    // cells keep the layered flat drawable behavior that
+                    // solved issues 0017/0018/0019 preserve.
+                    let maybe_top = if replace_source_partial_with_full_target {
+                        self.draw_buffer.get(&square).cloned().map(|raw| {
+                            let mut drawable = raw.rotated(
+                                -visibility
+                                    .portal_rotation_from_relative_to_absolute
+                                    .quarter_turns(),
+                            );
+                            let tint_strength = if self.tint_portals {
+                                let depth = top_target_visibility
+                                    .map(|target| target.portal_depth())
+                                    .unwrap_or_else(|| visibility.portal_depth());
+                                (0.1 * depth as f32).min(1.0)
+                            } else {
+                                0.0
+                            };
+                            if tint_strength > 0.0 {
+                                drawable = drawable.tinted(RED, tint_strength);
+                            }
+                            drawable
+                        })
+                    } else {
+                        field_of_view.drawable_at_relative_square(
+                            visibility.relative_square(),
+                            Some(&self.draw_buffer),
+                            self.tint_portals,
+                            self.render_portals_with_line_of_sight,
+                        )
+                    };
                     if let Some(top) = maybe_top {
                         let is_partial = matches!(top, DrawableEnum::PartialVisibility(_));
                         let rotated: DrawableEnum = top.rotated(-rotation);
@@ -959,8 +1029,14 @@ impl Graphics {
                             }
                         }
                         let glyph_before = self.trace_glyph_snapshot(top_square);
+                        let top_color = if glyphs[0].has_fg() {
+                            glyphs[0].fg_color
+                        } else {
+                            glyphs[0].bg_color
+                        };
                         self.screen
                             .draw_glyphs_straight_to_screen_square(glyphs, top_square);
+                        self.note_center_world_writer(top_square, Some(square), top_color);
                         self.record_trace(
                             top_square,
                             LayerKind::Top,
@@ -1157,6 +1233,7 @@ impl Graphics {
             if layer.mask.is_fully_visible() {
                 self.screen
                     .draw_glyphs_straight_to_screen_square(layer.face_glyphs, layer.cell);
+                self.note_center_world_writer(layer.cell, layer.source_square, layer.face_color);
                 self.record_trace(
                     layer.cell,
                     LayerKind::SupplementalWall,
@@ -1217,6 +1294,7 @@ impl Graphics {
             }
             self.screen
                 .draw_glyphs_straight_to_screen_square(glyphs, layer.cell);
+            self.note_center_world_writer(layer.cell, layer.source_square, layer.face_color);
             self.record_trace(
                 layer.cell,
                 LayerKind::SupplementalWall,
@@ -1299,7 +1377,12 @@ impl Graphics {
         let center_cell = self.screen.screen_center_as_screen_buffer_square();
         let glyph_before = self.trace_glyph_snapshot(center_cell);
         let rotation = self.screen.rotation().quarter_turns();
-        let arrow = ArrowDrawable::new(faced_direction.into(), THICK_ARROWS, PLAYER_COLOR)
+        let occluder_color = self.center_occluder_color;
+        let player_color = match occluder_color {
+            Some(foreground) => lerp_rgb(PLAYER_COLOR, foreground, 0.55),
+            None => PLAYER_COLOR,
+        };
+        let arrow = ArrowDrawable::new(faced_direction.into(), THICK_ARROWS, player_color)
             .rotated(-rotation)
             .to_glyphs();
         let center = self.screen.screen_center_as_screen_buffer_square();
@@ -1326,9 +1409,12 @@ impl Graphics {
             None,
             "screen".to_string(),
             format!(
-                "centered player arrow facing ({},{})",
+                "centered player arrow facing ({},{}){}",
                 faced_direction.step().x,
-                faced_direction.step().y
+                faced_direction.step().y,
+                occluder_color
+                    .map(|c| format!(" occluded_by_fg({},{},{})", c.r, c.g, c.b))
+                    .unwrap_or_default()
             ),
             glyph_before,
         );
@@ -1535,6 +1621,7 @@ impl Graphics {
             composited[1].bg_color = below[1].bg_color;
             self.screen
                 .draw_glyphs_straight_to_screen_square(composited, screen_square);
+            self.note_center_world_writer(screen_square, Some(square), composited[0].fg_color);
             self.record_trace(
                 screen_square,
                 LayerKind::FloatingEntity,

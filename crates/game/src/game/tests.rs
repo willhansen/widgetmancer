@@ -4010,6 +4010,61 @@
     }
 
     #[test]
+    fn shifted_pillar_tops_use_full_target_cell_not_partial_source_glyph() {
+        // Issues 0037/0038/0040: a pillar's top projects up into a fully
+        // visible target cell, but the source cell's partial visibility glyph
+        // used to be painted there (black/angled top bits). The target cell's
+        // full visibility must own the shifted top face.
+        let mut game = Game::new(120, 40, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut game, Some("pillars"));
+        game.place_player(point2(3, 6));
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let fov = game.player_field_of_view();
+        let tall_top = screen.world_square_to_screen_buffer_square(
+            fov.root_square() + WorldStep::new(5, 4),
+        );
+        let glyphs = screen.get_glyphs_at_screen_square(tall_top);
+        assert_eq!(
+            glyphs[0].character, UPPER_ONE_EIGHTH_BLOCK,
+            "shifted tall pillar top should use the full target-cell top face"
+        );
+        assert_eq!(glyphs[0].bg_color, glyphs[1].bg_color);
+        assert_ne!(glyphs[0].bg_color, BLACK);
+    }
+
+    #[test]
+    fn player_arrow_dims_and_tints_when_a_pillar_occludes_it() {
+        // Issue 0036: the player arrow stays centered for clarity, but when a
+        // taller pillar stands between the player and the screen it is blended
+        // toward that occluding foreground color instead of staying bright.
+        let mut open = Game::new(120, 40, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut open, Some("pillars"));
+        open.place_player(point2(5, 1));
+        open.draw_headless_now();
+        let open_arrow = open
+            .graphics()
+            .screen
+            .get_glyphs_at_screen_square(
+                open.graphics().screen.screen_center_as_screen_buffer_square(),
+            );
+        assert_eq!(open_arrow[0].fg_color, PLAYER_COLOR);
+
+        let mut occluded = Game::new(120, 40, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut occluded, Some("pillars"));
+        occluded.place_player(point2(5, 6));
+        occluded.draw_headless_now();
+        let screen = &occluded.graphics().screen;
+        let center = screen.screen_center_as_screen_buffer_square();
+        let arrow = screen.get_glyphs_at_screen_square(center);
+        assert!(THICK_ARROWS.contains(arrow[0].character));
+        assert_ne!(
+            arrow[0].fg_color, PLAYER_COLOR,
+            "occluded player arrow should be dimmed/tinted toward foreground"
+        );
+    }
+
+    #[test]
     fn giant_staircase_has_ramps_along_each_step_and_a_three_wide_portal() {
         let game = set_up_giant_staircase_game();
 

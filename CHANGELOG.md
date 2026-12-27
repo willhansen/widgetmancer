@@ -9,6 +9,35 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Dim centered player arrow behind foreground geometry
+
+### game: dim player arrow when occluded by foreground
+
+- Track the last non-player world layer painted into the screen-center cell;
+  when foreground geometry (e.g. a pillar side) covers the player, draw the
+  centered arrow blended 55% toward that foreground color instead of bright
+  player blue. Trace records `occluded_by_fg` detail (issue 0036).
+- Added regression `player_arrow_dims_and_tints_when_a_pillar_occludes_it`
+  (shown to fail pre-fix).
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
+## 2026-12-27 — Fix pillar top faces inheriting source partial glyphs
+
+### game: use full target top face for shifted raised columns
+
+- When a raised column top projects into a fully visible target cell, render
+  its own drawable from the absolute column instead of inheriting the source
+  cell's partial visibility glyph. This fixes the black/angled bits on pillar
+  tops (issues 0037/0038/0040) while retaining layered partial portal-edge
+  drawables for solved 0017/0018/0019 fixtures.
+- Added regression `shifted_pillar_tops_use_full_target_cell_not_partial_source_glyph`
+  (shown to fail pre-fix).
+- Verified workspace tests, snapshot diff, and all 19 verify-issues fixtures.
+
+---
+
 ## 2026-12-27 — Replay, scripts, overlay trace, and FOV probes
 
 ### game: add replay scripts, overlay trace, and per-cell FOV probing
