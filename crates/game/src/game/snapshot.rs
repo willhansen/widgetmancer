@@ -2621,6 +2621,60 @@ pub mod debug {
         parse_screen_text(&text)
     }
 
+    /// Trim blank margins (invisible `space` cells on black) from an ANSI
+    /// screen stream while preserving glyphs and colors. Used for human paging
+    /// so captures taken on oversized terminals are readable.
+    pub fn cropped_screen_text(text: &str) -> Result<String, String> {
+        let grid = parse_screen_text(text)?;
+        if grid.is_empty() {
+            return Ok(String::new());
+        }
+        let height = grid.len();
+        let width = grid.iter().map(Vec::len).max().unwrap_or(0);
+        let black = RGB8::new(0, 0, 0);
+        let white = RGB8::new(255, 255, 255);
+        let visible = |cell: &Cell| cell.character != ' ' || cell.bg != black;
+        let mut min_x = width;
+        let mut max_x = 0usize;
+        let mut min_y = height;
+        let mut max_y = 0usize;
+        let mut found = false;
+        for (y, row) in grid.iter().enumerate() {
+            for (x, cell) in row.iter().enumerate() {
+                if !visible(cell) {
+                    continue;
+                }
+                found = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        if !found {
+            return Ok(String::new());
+        }
+        let blank = Cell {
+            character: ' ',
+            fg: white,
+            bg: black,
+        };
+        let mut out = String::new();
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let cell = grid
+                    .get(y)
+                    .and_then(|row| row.get(x))
+                    .copied()
+                    .unwrap_or(blank);
+                out.push_str(&Glyph::new(cell.character, cell.fg, cell.bg).to_string());
+            }
+            out.push_str(&Glyph::reset_colors());
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
     #[derive(Clone, Copy, Debug)]
     pub struct CellDiff {
         pub row: usize,
@@ -2986,16 +3040,155 @@ pub mod debug {
         }
     }
 
+    /// Every solved golden snapshot directory (numbered and descriptively
+    /// named), sorted by directory name so numbered issues come first.
+    fn all_solved_snapshot_dirs() -> Result<Vec<PathBuf>, String> {
+        let solved = issues_dir().join("solved");
+        let entries = std::fs::read_dir(&solved)
+            .map_err(|error| format!("read {}: {error}", solved.display()))?;
+        let mut dirs = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let snapshot = path.join("snapshot");
+            if snapshot.join("screen.txt").exists() && snapshot.join("game_state.json").exists() {
+                dirs.push(snapshot);
+            }
+        }
+        dirs.sort();
+        Ok(dirs)
+    }
+
+    /// Display label for a solved fixture: its issue number or descriptive name.
+    fn golden_label(dir: &Path) -> String {
+        dir.parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("?")
+            .to_string()
+    }
+
+    fn golden_review_entry(dir: &Path, current_render: &str) -> Result<String, String> {
+        let screen_path = dir.join("screen.txt");
+        let contents = std::fs::read_to_string(&screen_path)
+            .map_err(|error| format!("Could not read {}: {error}", screen_path.display()))?;
+        let current = parse_screen_text(current_render)?;
+        let saved = parse_screen_text(&contents)?;
+        let matches_current = current == saved;
+        let issue = golden_label(dir);
+        let current_hash = golden_screen_hash(&contents);
+        let latest = latest_approval(dir);
+        let approval_status = match &latest {
+            None => "not yet human-approved".to_string(),
+            Some(entry) => {
+                let approved_hash = entry
+                    .get("screen_hash")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let reviewer = entry
+                    .get("reviewer")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("unknown");
+                let approved_at = entry
+                    .get("approved_at")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("?");
+                if approved_hash == current_hash {
+                    format!("human-approved by {reviewer} on {approved_at}")
+                } else {
+                    format!("saved golden changed since approval by {reviewer} on {approved_at}")
+                }
+            }
+        };
+        let render_status = if matches_current {
+            "current render matches saved golden"
+        } else {
+            "current render DIFFERS from saved golden"
+        };
+        let mut out = format!(
+            "===== {issue} =====\nstatus: {render_status}; {approval_status}\n"
+        );
+        let cropped_saved = cropped_screen_text(&contents)?;
+        out.push_str(&cropped_saved);
+        if !matches_current {
+            out.push_str(&format!(
+                "----- {issue} — current render (DIFFERS from saved golden) -----\n"
+            ));
+            let cropped_current = cropped_screen_text(current_render)?;
+            out.push_str(&cropped_current);
+        }
+        let Some(entry) = latest else {
+            return Ok(out);
+        };
+        let approved_hash = entry
+            .get("screen_hash")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if approved_hash == current_hash {
+            return Ok(out);
+        }
+        let saved_copy = entry
+            .get("saved_copy")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if saved_copy.is_empty() {
+            return Ok(out);
+        }
+        let approved_path = dir.join(saved_copy);
+        let approved = std::fs::read_to_string(&approved_path).map_err(|error| {
+            format!(
+                "Could not read approved snapshot {}: {error}",
+                approved_path.display()
+            )
+        })?;
+        let reviewer = entry
+            .get("reviewer")
+            .and_then(|value| value.as_str())
+            .unwrap_or("unknown");
+        let approved_at = entry
+            .get("approved_at")
+            .and_then(|value| value.as_str())
+            .unwrap_or("?");
+        let note = entry
+            .get("note")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        out.push_str(&format!(
+            "----- {issue} — last human-approved (hash={approved_hash} reviewer={reviewer} date={approved_at}{}) -----\n",
+            if note.is_empty() {
+                String::new()
+            } else {
+                format!(" note={note}")
+            }
+        ));
+        out.push_str(&cropped_screen_text(&approved)?);
+        Ok(out)
+    }
+
+    /// Pager text for `review-golden`: each solved golden's saved view,
+    /// current-code render status (and current view when it differs), plus
+    /// its last human-approved copy when different from the saved golden.
+    pub fn golden_review_text(dirs: &[PathBuf]) -> Result<String, String> {
+        let mut out = String::new();
+        for dir in dirs {
+            let current_render = render_snapshot_headless(dir)?;
+            out.push_str(&golden_review_entry(dir, &current_render)?);
+        }
+        if out.is_empty() {
+            out.push_str("no solved golden snapshots found\n");
+        }
+        Ok(out)
+    }
+
+    /// Pager text for every solved golden fixture (numbered and named).
+    pub fn review_golden_report() -> Result<String, String> {
+        golden_review_text(&all_solved_snapshot_dirs()?)
+    }
+
     /// Report every recorded human approval (default: solved issues + root
     /// snapshot), skipping fixtures that were never approved.
     pub fn approvals_report(dirs: &[PathBuf]) -> Result<String, String> {
         let targets: Vec<PathBuf> = if dirs.is_empty() {
-            let mut targets = default_issue_snapshot_dirs()?;
-            let root_snapshot = snapshot_dir();
-            if root_snapshot.join("screen.txt").exists() {
-                targets.push(root_snapshot);
-            }
-            targets
+            default_issue_snapshot_dirs()?
         } else {
             dirs.to_vec()
         };
@@ -3017,6 +3210,73 @@ pub mod debug {
         use super::*;
         use std::time::Duration;
         use crate::utils_for_tests::{set_up_10x10_game, set_up_game_with_player};
+
+        #[test]
+        fn golden_review_shows_status_changed_approval_and_current_mismatch() {
+            let root = std::env::temp_dir().join(format!(
+                "golden-review-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let cell = |ch: char| {
+                format!("\x1b[48;2;0;0;0m\x1b[38;2;255;255;255m{ch}\x1b[49m\x1b[39m\n")
+            };
+            let approved_dir = root.join("0001/snapshot");
+            let named_dir = root.join("black-diagonal/snapshot");
+            for dir in [&approved_dir, &named_dir] {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::write(dir.join("screen.txt"), cell('A')).unwrap();
+            }
+            record_snapshot_approval(&approved_dir, "tester", "old approval").unwrap();
+            std::fs::write(approved_dir.join("screen.txt"), cell('B')).unwrap();
+
+            let text = golden_review_entry(&approved_dir, &cell('B')).unwrap();
+            assert!(text.contains("===== 0001 ====="));
+            assert!(text.contains("current render matches saved golden"));
+            assert!(text.contains("saved golden changed since approval"));
+            assert!(text.contains("last human-approved"));
+            assert!(text.contains("old approval"));
+
+            let named = golden_review_entry(&named_dir, &cell('C')).unwrap();
+            assert!(named.contains("===== black-diagonal ====="));
+            assert!(named.contains("current render DIFFERS from saved golden"));
+            assert!(named.contains("current render (DIFFERS from saved golden)"));
+            assert!(named.contains("not yet human-approved"));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn cropped_screen_text_trims_blank_margins() {
+            let cell = |ch: char, bg: RGB8| {
+                Glyph::new(ch, RGB8::new(255, 255, 255), bg).to_string()
+            };
+            let black = RGB8::new(0, 0, 0);
+            let red = RGB8::new(50, 0, 0);
+            let mut text = String::new();
+            for row in [
+                [cell(' ', black), cell(' ', black), cell(' ', black), cell(' ', black), cell(' ', black)],
+                [cell(' ', black), cell('A', black), cell('B', red), cell(' ', black), cell(' ', black)],
+                [cell(' ', black), cell('C', black), cell(' ', black), cell(' ', black), cell(' ', black)],
+                [cell(' ', black), cell(' ', black), cell(' ', black), cell(' ', black), cell(' ', black)],
+            ] {
+                for glyph in row {
+                    text.push_str(&glyph);
+                }
+                text.push_str(&Glyph::reset_colors());
+                text.push('\n');
+            }
+            let cropped = cropped_screen_text(&text).unwrap();
+            let grid = parse_screen_text(&cropped).unwrap();
+            assert_eq!(grid.len(), 2, "blank top/bottom rows should be trimmed");
+            assert!(grid.iter().all(|row| row.len() == 2));
+            assert_eq!(grid[0][0].character, 'A');
+            assert_eq!(grid[0][1].character, 'B');
+            assert_eq!(grid[0][1].bg, red);
+            assert_eq!(grid[1][0].character, 'C');
+        }
 
         #[test]
         fn golden_screen_hash_is_stable_and_content_sensitive() {

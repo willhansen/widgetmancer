@@ -99,7 +99,10 @@ portal-void tint trust the foreground `drawn` set rather than the 2D occupancy
 check, so the empty sky above shifted tops gets background instead of black
 (issue 0057). Partially painted terrain cells record the view frames that
 painted them, letting portal-void tint composite the complementary half behind
-a partial top without painting over the resolved frame's own terrain. There are three depth layers; each is anchored at a fraction
+a partial top without painting over the resolved frame's own terrain.
+Degenerate partial masks that cover no visible characters (the empty
+complement of a cell another frame fully covers) are ignored rather than
+painting invisible glyphs. There are three depth layers; each is anchored at a fraction
 (`parallax`) of the **view frame's** motion, so near layers slide further than
 far ones as the player moves, plus a slow linear drift so the field keeps moving
 while standing still. Stars come from an infinite hashed lattice — moving or

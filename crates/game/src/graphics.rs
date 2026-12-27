@@ -251,6 +251,13 @@ fn trace_mask(mask: &SquareVisibility) -> String {
     }
 }
 
+/// A partial half-plane can be the degenerate complement of a cell that is
+/// fully covered by another frame (as_string renders it as spaces); it owns no
+/// visible character area and must not paint or count as a terrain layer.
+fn visibility_has_visible_characters(mask: &SquareVisibility) -> bool {
+    mask.is_fully_visible() || !mask.as_string().trim().is_empty()
+}
+
 pub struct Graphics {
     pub screen: Screen,
     draw_buffer: HashMap<WorldSquare, DrawableEnum>,
@@ -1059,6 +1066,32 @@ impl Graphics {
                         Some(mask) => trace_mask(&mask),
                         None => "full".to_string(),
                     };
+                    if let (Some(target), Some(mask)) =
+                        (top_target_visibility, effective_partial_mask)
+                    {
+                        if !visibility_has_visible_characters(&mask)
+                            || !visibility_has_visible_characters(
+                                &target.square_visibility_in_relative_frame(),
+                            )
+                        {
+                            self.record_trace(
+                                top_square,
+                                LayerKind::Top,
+                                LayerAction::Rejected,
+                                Some(square),
+                                Some(visibility.relative_square()),
+                                Some(trace_frame_of(&visibility)),
+                                Some(z),
+                                top_mask_desc,
+                                format!(
+                                    "empty_target_mask target_rel({},{})",
+                                    top_target_relative.x, top_target_relative.y
+                                ),
+                                None,
+                            );
+                            continue;
+                        }
+                    }
                     if !self.terrain_tops {
                         continue;
                     }
@@ -1970,6 +2003,10 @@ impl Graphics {
             // partially) keeps that foreground; another frame's partial
             // terrain leaves the resolved frame's half to this background.
             if painted_frames.is_some_and(|frames| frames.contains(&visibility.view_frame())) {
+                continue;
+            }
+            let resolved_mask = screen_oriented_mask(&visibility, self.screen.rotation().quarter_turns());
+            if !visibility_has_visible_characters(&resolved_mask) {
                 continue;
             }
             // The flat composite paints a board square at its 2D FOV cell; the

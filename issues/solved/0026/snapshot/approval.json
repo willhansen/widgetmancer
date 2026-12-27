@@ -1,0 +1,11 @@
+{
+  "approvals": [
+    {
+      "approved_at": "2026-12-27",
+      "note": "Reviewed: go with current render as better; previous golden had more cube edges sticking out. Portal blackness remains a known issue.",
+      "reviewer": "will",
+      "saved_copy": "approved/screen-2870b1ab085c66c8.txt",
+      "screen_hash": "2870b1ab085c66c8"
+    }
+  ]
+}

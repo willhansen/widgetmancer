@@ -30,3 +30,9 @@ still leaves painted terrain alone. Added regression test
 `raised_mixed_portal_cells_keep_both_terrain_layers` (shown to fail pre-fix),
 saved `screen.pre-fix.txt`, re-blessed this fixture and the affected solved
 portal-edge fixtures, and kept the 0057 background behavior intact.
+
+Follow-up: degenerate partial target masks (the empty complement of a cell
+covered by another frame) are now treated as owning no visible characters, so
+they neither paint invisible glyphs nor count as painted terrain for the
+background pass. Added `raised_terrain_tops_with_visible_targets_never_fall_through_to_black`,
+a projected-top coverage invariant that also fails pre-fix.

@@ -4634,6 +4634,93 @@
             mixed.iter().all(|glyph| glyph.bg_color != BLACK),
             "mixed-target direct top/portal void left black: {mixed:?}"
         );
+        assert!(
+            mixed.iter().any(|glyph| glyph.fg_color == rgb::RGB8::new(26, 0, 0)),
+            "mixed cell should keep the portal-depth tint layer: {mixed:?}"
+        );
+        assert!(
+            mixed
+                .iter()
+                .any(|glyph| glyph.bg_color == rgb::RGB8::new(96, 104, 128)),
+            "mixed cell should keep the stair material color behind the tint: {mixed:?}"
+        );
+    }
+
+    #[test]
+    fn raised_terrain_tops_with_visible_targets_never_fall_through_to_black() {
+        // For every visibility layer whose absolute square is raised terrain
+        // and whose shifted top face lands on a target cell owned by the same
+        // frame with visible area, the target cell must receive the clipped
+        // top (or another foreground layer), never pure black. This covers
+        // both mixed source cells (dropped layers) and mixed target cells.
+        let cases = [
+            (point2(44, 10), STEP_LEFT),
+            (point2(49, 10), STEP_RIGHT),
+            (point2(7, 10), STEP_LEFT),
+            (point2(35, 10), STEP_UP),
+        ];
+        for (player, facing) in cases {
+            let mut game = Game::new(212, 58, LogicalTime::ZERO);
+            game.set_hud_enabled(true);
+            crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+            game.place_player_with_direction(player, facing);
+            game.draw_headless_now();
+
+            let fov = game.player_field_of_view();
+            let screen = &game.graphics().screen;
+            let mut checked = 0usize;
+            for relative in fov.at_least_partially_visible_relative_squares_including_subviews() {
+                let plan = fov.cell_visibility_plan(relative);
+                for &visibility in plan.layers() {
+                    let square = visibility.absolute_square();
+                    let Some(top_voxel) = game.terrain.top_voxel(square) else {
+                        continue;
+                    };
+                    let top_altitude = if game.terrain.ramp_at(square) == Some(top_voxel) {
+                        top_voxel
+                    } else {
+                        top_voxel + 1
+                    };
+                    let frame_altitude =
+                        game.player_altitude() + visibility.frame_altitude_offset();
+                    let top_target_relative = relative
+                        - game
+                            .graphics()
+                            .screen
+                            .screen_step_to_world_step(SCREEN_STEP_DOWN)
+                            * (top_altitude - frame_altitude);
+                    let Some(target) =
+                        fov.matching_target_visibility(top_target_relative, &visibility)
+                    else {
+                        continue;
+                    };
+                    let target_mask = target.square_visibility_in_relative_frame();
+                    if !target_mask.is_fully_visible()
+                        && target_mask.as_string().trim().is_empty()
+                    {
+                        continue;
+                    }
+                    let apparent_cell = screen.world_square_to_screen_buffer_square(
+                        fov.root_square() + relative,
+                    );
+                    let cell = apparent_cell
+                        + ScreenBufferStep::new(0, -(top_altitude - frame_altitude));
+                    let glyphs = screen.get_glyphs_at_screen_square(cell);
+                    assert!(
+                        !glyphs.iter().all(|glyph| {
+                            glyph.bg_color == BLACK && glyph.character == ' '
+                        }),
+                        "visible terrain top for {square:?} at relative ({},{}) projected to black cell {cell:?} at player {player:?} facing {facing:?}: {glyphs:?}",
+                        relative.x, relative.y
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(
+                checked > 0,
+                "test setup should find visible terrain tops at player {player:?}"
+            );
+        }
     }
 
     #[test]

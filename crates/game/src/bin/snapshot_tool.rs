@@ -35,6 +35,7 @@
 //!       --keep-portals      keep all portals instead of minimizing them
 
 use std::env;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -74,7 +75,7 @@ fn glyph_pair_text(value: &serde_json::Value) -> String {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: snapshot_tool <render|diff|bless|approve|approvals|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
+        "Usage: snapshot_tool <render|diff|bless|approve|approvals|review-golden|cells|heights|fov-trace|fov-trace-json|explain|screen-explain|explain-diff|invariants|visibility-pairs|render-at|render-diff-json|diff-files-json|trace-frame|simulate|verify-issues|serve|query|capture-map|minimize> <dir> [args]\n\
          \n\
          Prefer the repo-root wrapper, which rebuilds from source:\n\
          ./snapshot-tool <args>\n\
@@ -83,6 +84,7 @@ fn usage() -> ExitCode {
          approve <dir> [--reviewer NAME] [--note TEXT]\n\
                               record human approval and archive screen bytes\n\
          approvals [<dir>...] list approved / changed-since-approval fixtures\n\
+         review-golden        page all numbered golden screens plus changed approvals\n\
          explain <dir> X Y [--char-col] [--layers]   X,Y are screen-buffer squares unless --char-col\n\
          screen-explain <dir> [--region x0 y0 x1 y1] [--only-visible]\n\
          render <dir> [--no-terrain-pass] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
@@ -108,6 +110,35 @@ fn main() -> ExitCode {
         return usage();
     };
     // `verify-issues` takes optional dirs and defaults to all of `issues/solved`.
+    if command == "review-golden" {
+        if args.len() > 1 {
+            return usage();
+        }
+        let report = match debug::review_golden_report() {
+            Ok(report) => report,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if std::io::stdout().is_terminal() {
+            use std::io::Write as _;
+            use std::process::{Command, Stdio};
+            if let Ok(mut child) = Command::new("less")
+                .arg("-R")
+                .stdin(Stdio::piped())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(report.as_bytes());
+                }
+                let _ = child.wait();
+                return ExitCode::SUCCESS;
+            }
+        }
+        print!("{report}");
+        return ExitCode::SUCCESS;
+    }
     if command == "approvals" {
         let dirs: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
         return match debug::approvals_report(&dirs) {

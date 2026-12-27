@@ -9,6 +9,100 @@ Newest first.
 
 ---
 
+## 2026-12-27 — Remove unclear leftover-portal golden
+
+### docs: remove leftover-portal-rendering-artifact-after-jump fixture
+
+- Deleted `issues/solved/leftover-portal-rendering-artifact-after-jump/`; its
+  correctness was unclear during golden review, so it is not useful as a
+  reference fixture.
+
+---
+
+## 2026-12-27 — Record human golden review approvals
+
+### game: record human golden review approvals and re-bless preferred renders
+
+- Re-blessed 0026, black-block-deep-in-portal, and player-border-rotation to
+  their current renders after human review preferred them over the stale saved
+  goldens.
+- Recorded human approvals (with review notes) for 0003, 0004, 0005, 0006,
+  0026, black-block-deep-in-portal, player-border-rotation, and
+  touching-floating-square-background; archived each approved screen copy.
+- Left 0007–0025, 0057, 0058 unapproved after review noted portal spikes,
+  blackness, and invisible cube sides, and left leftover-portal-rendering-
+  artifact-after-jump unapproved pending clarification.
+
+---
+
+## 2026-12-27 — Crop blank margins in review-golden views
+
+### game: crop blank margins in review-golden pager output
+
+- Added `cropped_screen_text`, which trims invisible space-on-black margins
+  from ANSI screen streams while preserving glyphs and colors.
+- Applied it to saved, current, and approved views in `review-golden` so
+  captures from oversized terminals fit the pager; stored goldens and
+  render comparisons are unchanged.
+- Added a unit test for margin trimming.
+
+---
+
+## 2026-12-27 — Broaden golden review to all solved fixtures
+
+### game: show all solved goldens and current-render status in review-golden
+
+- `review-golden` now pages every solved golden (numbered and named), labels
+  each fixture, compares the current render against its saved `screen.txt`,
+  and prints the current render section when they differ; approved-copy
+  sections still appear only when the saved golden differs from the last
+  human approval.
+- Dropped the gitignored root `snapshot/` from the golden/approval workflow and
+  updated verification docs to use `verify-issues` plus `review-golden`.
+- Added a unit test covering match/mismatch status and changed-approval output.
+
+---
+
+## 2026-12-27 — Add review-golden pager
+
+### game: add snapshot-tool review-golden pager
+
+- Added `snapshot-tool review-golden`, which collects every numbered solved
+  golden's current `screen.txt` and appends its last human-approved snapshot
+  when that differs, then pages the combined text through `less -R` on a
+  terminal (plain stdout when piped).
+- Documented it in the approval workflow notes and added a unit test covering
+  changed-only approved copies and issue headers.
+
+---
+
+## 2026-12-27 — Remove applied proposal patch sets
+
+### docs: remove applied proposal patch sets
+
+- Deleted `proposals/` now that all three exported series are in the codebase.
+  Verified earlier that `from-ee60a` (34 patches) is fully present—reverse-applying
+  the series to the seed succeeds cleanly—and the other two sets are suffixes
+  (patches 28–34 and 30–34) of the same work.
+
+---
+
+## 2026-12-27 — Add raised-terrain top coverage tests
+
+### game: guard raised tops against degenerate masks and assert coverage
+
+- Added `raised_terrain_tops_with_visible_targets_never_fall_through_to_black`,
+  a projected-top coverage invariant across giant-staircase positions; verified
+  it fails against the pre-0058 revision. Strengthened the mixed-cell
+  regression to assert both terrain material and portal tint survive.
+- Ignored degenerate partial masks that cover no visible characters in top
+  drawing and portal-void tinting, so empty complements neither paint invisible
+  glyphs nor block the background pass with a false painted-frame record.
+- Re-blessed affected portal-edge fixtures; workspace tests, snapshot diff, and
+  all 21 issue fixtures pass.
+
+---
+
 ## 2026-12-27 — Track human approvals of golden snapshots
 
 ### game: track human approvals of golden snapshots and archive approved copies

@@ -28,8 +28,10 @@ turn/world clock) is restored, so the session continues where it left off.
 Transient visuals that are not serialized (in-flight animations, selectors)
 reset. Snapshots can be combined with `--map` only when not loading.
 
-The repo-root `snapshot/` directory is still used by `snapshot_tool` and manual
-dumps; `Ctrl-P` files captures under `issues/` instead.
+The repo-root `snapshot/` directory is a gitignored local scratch dump for
+`snapshot_tool` and manual dumps; it is not a tracked golden reference.
+`Ctrl-P` files captures under `issues/` instead, and solved golden fixtures
+live under `issues/solved/*/snapshot/`.
 
 ### `snapshot-tool` (headless debug)
 

@@ -47,10 +47,10 @@ reason, and first assert it is newer than `crates/game/src`
 
 ## Verify changes
 
-Run the workspace tests and snapshot fixture check before committing:
+Run the workspace tests and solved-golden fixture check before committing:
 
 - `cargo test --workspace --features game/debug-tools`
-- `./snapshot-tool diff snapshot/`
+- `./snapshot-tool verify-issues`
 
 ### Golden snapshot approvals
 
@@ -63,8 +63,14 @@ This archives the approved bytes under `<dir>/approved/screen-<hash>.txt` and
 appends an entry to `<dir>/approval.json`. Re-blessing a fixture whose screen
 no longer matches its latest approval prints a `CHANGED` warning while keeping
 the old approved copy for comparison; run `./snapshot-tool approvals` to see
-approved/stale fixtures. New issue fixtures do not need approval to be blessed;
-approval is occasional review, not a gate on every fix.
+approved/stale fixtures. `./snapshot-tool review-golden` pages every solved
+golden (numbered and descriptively named), showing its saved `screen.txt`
+(cropped to its visible bounds), whether the current render matches it (and the
+current render when it differs), plus its last human-approved copy when
+different. New issue fixtures
+do not need approval to be blessed; approval is occasional review, not a gate
+on every fix. The gitignored root `snapshot/` directory is a local scratch
+dump, not a golden reference.
 
 ## Regression tests must fail on the pre-fix revision
 
