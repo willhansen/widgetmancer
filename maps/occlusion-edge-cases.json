@@ -1,0 +1,10 @@
+{
+  "board": [10, 10],
+  "facing": "left",
+  "ops": [
+    { "op": "column", "x": 2, "y": 5, "height": 1 },
+    { "op": "column", "x": 5, "y": 5, "height": 3 },
+    { "op": "column", "x": 8, "y": 5, "height": 5 }
+  ],
+  "player": [3, 2]
+}

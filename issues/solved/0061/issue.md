@@ -10,3 +10,11 @@ Black bits on the outside of the portal. Probably not right. Likely related to p
 ## Flagged regions
 
 1. world(5, 12)..(6, 13) — screen(22, 26)..(23, 27)
+
+## Appended note (2026-12-27)
+
+Appears fixed.
+
+## Resolution (2026-12-27)
+
+Human review confirmed the reported black bits are fixed.

@@ -4010,6 +4010,29 @@
     }
 
     #[test]
+    fn occlusion_edge_cases_map_pillar_wall_does_not_cover_visible_floor_half() {
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("occlusion-edge-cases"));
+        game.draw_headless_now();
+
+        let fov = game.player_field_of_view();
+        let screen = &game.graphics().screen;
+        let cell = screen.world_square_to_screen_buffer_square(
+            fov.root_square() + WorldStep::new(2, 5),
+        );
+        let glyphs = screen.get_glyphs_at_screen_square(cell);
+        assert_ne!(
+            glyphs[0].character, '█',
+            "pillar wall must not paint over the floor's visible filled half: {glyphs:?}"
+        );
+        assert_ne!(
+            glyphs[1].character, ' ',
+            "pillar wall must still appear on the occluded half: {glyphs:?}"
+        );
+    }
+
+    #[test]
     fn pillars_middle_occludes_tall_pillar_behind_it() {
         // Issue 0039: from (3, 5), the height-3 pillar at (5, 5) fully hides
         // the height-5 pillar at (8, 5) along the same row; no FOV visibility

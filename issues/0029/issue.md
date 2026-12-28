@@ -101,3 +101,7 @@ polarities at once.
 3. Re-run `./snapshot-tool verify-issues`, `visibility-pairs`, and
    `./issue-review 0020 0022 0024` after each step; archive each capture once its
    own report reads fixed.
+
+## Appended note (2026-12-27)
+
+There's definitely cube wall missing below the marked region. Appears unchanged before and after. selected region may be incorrect?

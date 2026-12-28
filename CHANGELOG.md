@@ -9,6 +9,122 @@ Newest first.
 
 ---
 
+## 2026-12-28 — Make FOV guide self-contained and rule-focused
+
+### docs: remove failure examples and glossary from FOV guide
+
+- Dropped the common-failures table and glossary from
+  `docs/FOV_PRESENTATION_GUIDE.md`.
+- Defined direct/portal views and projection inline so the guide reads without
+  lookup terms, leaving only the conceptual model and visibility rules.
+
+---
+
+## 2026-12-28 — Simplify FOV guide to the conceptual visibility model
+
+### docs: trim FOV guide to conceptual visibility rules
+
+- Removed diagrams, the staircase worked example, and terminal
+  character/glyph breakdown from `docs/FOV_PRESENTATION_GUIDE.md`.
+- Kept the guide focused on character visibility vs. screen presentation,
+  partial/shared visibility, ownership/occlusion rules, failure shapes, and a
+  compact glossary; noted that partial-glyph color/animation fidelity belongs
+  to rendering representation docs.
+- Shortened the guide to roughly 120 lines.
+
+---
+
+## 2026-12-28 — Add illustrative diagrams to FOV guide
+
+### docs: add text diagrams to the FOV presentation guide
+
+- Added plain-text schematics for character FOV versus oblique screen
+  presentation, split direct/portal screen squares, the staircase/portal
+  worked example's P/W/M cell ownership grid, and missing-versus-extra-side
+  failure shapes.
+- Kept diagrams monochrome with legends so they stay readable in plain
+  editors, terminals, and diffs without raw ANSI escape codes.
+
+---
+
+## 2026-12-28 — Remove redundant line-of-sight technical reference
+
+### docs: remove LINE_OF_SIGHT.md and point rendering docs to the guide
+
+- Deleted `docs/LINE_OF_SIGHT.md`; its conceptual material lives in
+  `docs/FOV_PRESENTATION_GUIDE.md`, pipeline status in `docs/RENDERING.md`, and
+  remaining implementation work in `docs/OCCLUSION_MODEL_PLAN.md`.
+- Updated the `RENDERING.md` link to point to the conceptual guide and occlusion
+  plan.
+
+---
+
+## 2026-12-28 — Refine conceptual FOV guide
+
+### docs: add staircase example and clarify intended-model framing in FOV guide
+
+- Added a plain-language worked example of a staircase beside a portal showing
+  source-column visibility, projected wall faces, portal ownership, and split
+  edge squares.
+- Clarified that the guide describes intended behavior and pointed to
+  `RENDERING.md` for current pipeline mechanics and `OCCLUSION_MODEL_PLAN.md`
+  for active raised-geometry work.
+
+---
+
+## 2026-12-28 — Add conceptual FOV and presentation guide
+
+### docs: add conceptual guide to field of view and screen presentation
+
+- Added `docs/FOV_PRESENTATION_GUIDE.md` explaining character visibility versus
+  the oblique screen camera, world objects, split screen squares, ownership and
+  occlusion rules, open-issue failure shapes, a debugging checklist, and a
+  glossary in plain language.
+- Linked the guide from `docs/LINE_OF_SIGHT.md` and `docs/RENDERING.md`.
+
+---
+
+## 2026-12-28 — Fix same-frame pillar wall shadow and add edge-case map
+
+### game: clip same-frame walls to the occluded half of partial tops
+
+- When a wall projects into a partially visible target cell owned by a
+  different column in the same frame, clip it to the complement of the target
+  top's visible mask rather than repainting the top with a wall-colored shadow
+  (0056).
+- Added `maps/occlusion-edge-cases.json` reproducing the pillar self-shadow
+  configuration and regression
+  `occlusion_edge_cases_map_pillar_wall_does_not_cover_visible_floor_half`
+  (verified to fail pre-fix); re-blessed affected solved fixtures.
+- Workspace tests and all 47 issue fixtures pass; remaining cross-frame wall
+  occlusion cases stay tracked in docs/OCCLUSION_MODEL_PLAN.md.
+
+---
+
+## 2026-12-28 — Document raised-geometry occlusion model plan
+
+### docs: add occlusion model plan for remaining cube/pillar issues
+
+- Documented the shared decision missing from the raised forward pass, the
+  four cases that must be distinguished (dropped wall, wall over void same-frame
+  wall-over-top, residual complementary tops), proposed projected-coverage
+  ownership rules, and the regression/verification matrix for
+  0022/0024/0027/0029/0056.
+
+---
+
+## 2026-12-27 — Archive 0060/0061 and track 0060 tint-leak follow-up
+
+### docs(issues): archive 0060/0061 and add 0063 follow-up capture
+
+- Committed new captures 0059–0062 and the human notes on 0020/0029/0060/0061.
+- Archived 0060 and 0061 after review confirmed their flagged regions fixed,
+  saving original captures as screen.pre-fix.txt and blessing current renders.
+- Filed issue 0063 for the residual 0060 portal bottom-edge tint leak using a
+  fresh current render of the 0060 state.
+
+---
+
 ## 2026-12-27 — Improve headless debug tooling discoverability
 
 ### docs: make snapshot-tool and headless protocol discoverable

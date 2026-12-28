@@ -171,3 +171,7 @@ This capture is part of the "direct cube column shadowed by portal" cluster
 `issues/0029/snapshot`. Do not fix this report in isolation; re-check it with
 `./issue-review 0020` (or the matching number) after the 0029 work and archive
 it once its own picture reads fixed.
+
+## Appended note (2026-12-27)
+
+The problem appears improved, but not fully fixed. Above the portal is black chunks cut out of what should be visible cube wall. And below the portal, there is missing cube wall as well as tint leakage from the portal edge.

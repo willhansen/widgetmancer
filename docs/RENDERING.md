@@ -2,7 +2,9 @@
 
 How a frame goes from game state to terminal escape codes. For the broader
 crate layout see [ARCHITECTURE.md](ARCHITECTURE.md); for the coordinate
-frames named below see [COORDINATE_FRAMES.md](COORDINATE_FRAMES.md).
+frames named below see [COORDINATE_FRAMES.md](COORDINATE_FRAMES.md); for a
+plain-language guide to field of view and screen presentation see
+[FOV_PRESENTATION_GUIDE.md](FOV_PRESENTATION_GUIDE.md).
 
 ## Overview
 
@@ -143,9 +145,10 @@ overlays, and it exists so terminal-space content does not turn with the view.
 
 ## FOV-aware compositing (the portal part)
 
-For the rules deciding whether a cell shows direct terrain, a projected wall,
-or a portal view when they overlap, see
-[LINE_OF_SIGHT.md](LINE_OF_SIGHT.md).
+For the conceptual rules deciding whether a cell shows direct terrain, a
+projected wall, or a portal view when they overlap, see
+[FOV_PRESENTATION_GUIDE.md](FOV_PRESENTATION_GUIDE.md); remaining raised-terrain
+occlusion gaps are tracked in [OCCLUSION_MODEL_PLAN.md](OCCLUSION_MODEL_PLAN.md).
 
 `FieldOfViewResult::drawable_at_relative_square`
 (`crates/game/src/fov_stuff.rs`) answers "what does the player see at this
@@ -177,7 +180,10 @@ target cell's matching-frame visibility mask (issue 0058). Partial top layers
 composite per character half over the existing cell: angled foreground shapes
 keep their layer color while taking the existing layer's visible color as
 background, and foreground-less halves preserve existing visible content
-instead of overwriting it with black (0020/0029/0060/0061). Walls still follow
+instead of overwriting it with black (0020/0029/0060/0061). A same-frame wall
+projecting onto a partially visible target top clips to the complement of that
+top's visible mask, so it occupies the occluded half instead of repainting the
+visible half as a wall-colored shadow (0056). Walls still follow
 the resolved layer plus the supplemental direct-wall pass. The camera-facing
 wall direction is rotated through the portal, so raised geometry is
 re-projected through portals just like flat floor and entities.

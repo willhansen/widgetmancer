@@ -969,9 +969,21 @@ impl Graphics {
                         // layer instead of painting the whole cell, so a
                         // complementary frame (direct vs portal edge) can
                         // occupy the other side (issue 0043).
-                        let target_mask = resolved
+                        let mut target_mask = resolved
                             .map(|target| screen_oriented_mask(&target, rotation))
                             .unwrap_or_else(SquareVisibility::new_fully_visible);
+                        if base_frame_matches
+                            && target_mask.is_partially_visible()
+                            && resolved.is_some_and(|target| target.absolute_square() != square)
+                        {
+                            if let Some(portion) = target_mask.visible_portion() {
+                                if let Some(complement) =
+                                    SquareVisibility::from_visible_half_plane(portion.complement())
+                                {
+                                    target_mask = complement;
+                                }
+                            }
+                        }
                         let glyph_before = self.trace_glyph_snapshot(wall_square);
                         let glyphs =
                             self.terrain_wall_glyphs_for_mask(wall_square, color, target_mask);
