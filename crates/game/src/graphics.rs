@@ -258,6 +258,30 @@ fn visibility_has_visible_characters(mask: &SquareVisibility) -> bool {
     mask.is_fully_visible() || !mask.as_string().trim().is_empty()
 }
 
+/// The altitude a square's top surface is presented at. A ramp tile is a floor
+/// tile at its lower altitude, so its solid top voxel does not stand at the
+/// upper landing's height for walls or drop-off rims.
+fn rendered_surface_altitude(terrain: &VoxelGrid, square: WorldSquare) -> Option<i32> {
+    match terrain.ramp_at(square) {
+        Some(ramp_z) => Some(ramp_z),
+        None => terrain.surface_at(square),
+    }
+}
+
+/// Whether the camera-facing side of `square` at voxel layer `z` is exposed
+/// toward `neighbor`. A ramp tile is solid at its voxel layer but presents its
+/// floor one level lower, so it does not hide a regular column's riser above
+/// it; two ramp tiles on the same floor stay joined.
+fn wall_face_is_exposed(
+    terrain: &VoxelGrid,
+    square: WorldSquare,
+    neighbor: WorldSquare,
+    z: i32,
+) -> bool {
+    !terrain.is_solid_at(neighbor.x, neighbor.y, z)
+        || (terrain.ramp_at(neighbor) == Some(z) && terrain.ramp_at(square) != Some(z))
+}
+
 pub struct Graphics {
     pub screen: Screen,
     draw_buffer: HashMap<WorldSquare, DrawableEnum>,
@@ -916,7 +940,7 @@ impl Graphics {
                     continue;
                 }
                 let neighbor = square + toward_camera_abs;
-                if resolved_layer && !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                if resolved_layer && wall_face_is_exposed(terrain, square, neighbor, z) {
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell
@@ -1213,9 +1237,9 @@ impl Graphics {
                                 // tops (no glyph of their own) get the rim.
                                 if !glyphs[0].has_fg() && !glyphs[1].has_fg() {
                                     let far_neighbor = square - toward_camera_abs;
-                                    let far_is_lower = terrain
-                                        .surface_at(far_neighbor)
-                                        .map_or(true, |height| height < z + 1);
+                                    let far_is_lower =
+                                        rendered_surface_altitude(terrain, far_neighbor)
+                                            .map_or(true, |height| height < z + 1);
                                     if far_is_lower {
                                         let rim = terrain_rim_color(color);
                                         for glyph in glyphs.iter_mut() {
@@ -1348,7 +1372,7 @@ impl Graphics {
                         continue;
                     }
                     let neighbor = square + toward_camera_abs;
-                    if terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                    if !wall_face_is_exposed(terrain, square, neighbor, z) {
                         continue;
                     }
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));

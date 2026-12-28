@@ -9,6 +9,35 @@ Newest first.
 
 ---
 
+## 2026-12-28 — Share ramp floor rules across renderer passes
+
+### game: centralize ramp surface altitude and wall exposure checks
+
+- Extracted `rendered_surface_altitude` and `wall_face_is_exposed` helpers so
+  both the base terrain wall pass and the supplemental portal wall pass use
+  the same ramp-floor rule, and drop-off rims use the shared rendered altitude.
+- Keeps the rotated giant-staircase fixes consistent for portal/mixed-frame
+  walls and adjacent ramp bands.
+
+---
+
+## 2026-12-28 — Fix rotated staircase ramp rim and step-front gap
+
+### game: treat ramp lower floor as the rendered surface for walls and rims
+
+- Rendered the camera-facing wall of a regular column above an adjacent ramp
+  floor instead of treating the ramp's solid top voxel as a full-height
+  neighbor; this fills the black step-front row when up-stairs is up-screen.
+- Compared drop-off rims against a ramp neighbor's lower rendered altitude, so
+  the far step edge keeps its highlight when down-stairs is up-screen.
+- Added regressions
+  `giant_staircase_rotated_downstairs_up_keeps_step_rim` and
+  `giant_staircase_rotated_upstairs_up_renders_step_front_not_black`, both
+  verified to fail pre-fix.
+- Workspace tests and all 47 issue fixtures pass.
+
+---
+
 ## 2026-12-28 — Derive gameplay legend hotkeys from input bindings
 
 ### game: generate legend hotkeys from input constants

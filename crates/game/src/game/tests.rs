@@ -4316,6 +4316,40 @@
     }
 
     #[test]
+    fn giant_staircase_rotated_downstairs_up_keeps_step_rim() {
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(35, 10));
+        game.rotate_view(3);
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let top = screen.world_square_and_altitude_to_screen_buffer_square(point2(37, 10), 3);
+        let glyphs = screen.get_glyphs_at_screen_square(top);
+        assert_eq!(
+            glyphs[0].character, UPPER_ONE_EIGHTH_BLOCK,
+            "step edge toward the down-stairs ramp should carry the rim highlight"
+        );
+    }
+
+    #[test]
+    fn giant_staircase_rotated_upstairs_up_renders_step_front_not_black() {
+        let mut game = Game::new(212, 58, LogicalTime::ZERO);
+        game.set_hud_enabled(true);
+        crate::set_up_map_by_name(&mut game, Some("giant-staircase"));
+        game.place_player(point2(35, 10));
+        game.rotate_view(1);
+        game.draw_headless_now();
+        let screen = &game.graphics().screen;
+        let front = screen.world_square_and_altitude_to_screen_buffer_square(point2(38, 10), 3);
+        let glyphs = screen.get_glyphs_at_screen_square(front);
+        assert_eq!(
+            glyphs[0].character, '▒',
+            "the camera-facing front of the step should render, not be left black"
+        );
+    }
+
+    #[test]
     fn ramp_issues_0046_0047_0048_project_at_floor_level_without_black_holes() {
         // 0046: from above, the ramp's floor-level row is its ramp glyph, not a
         // half wall with a black gap.
