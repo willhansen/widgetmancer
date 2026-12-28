@@ -8,9 +8,42 @@ use terminal_rendering::screen::{
 };
 use utility::coordinate_frame_conversions::*;
 
+pub const ROTATE_CLOCKWISE_KEY: char = 'q';
+pub const ROTATE_COUNTERCLOCKWISE_KEY: char = 'e';
+pub const RADIAL_ATTACK_KEY: char = ' ';
+pub const SMITE_KEY: char = 'f';
+pub const SPEAR_KEY: char = 'g';
+pub const ARROW_KEY: char = 't';
+pub const TOP_DOWN_VIEW_KEY: char = 'v';
+pub const FOV_SHADOWS_KEY: char = 'o';
+
 pub struct InputMap {
     prev_mouse_square: WorldSquare,
     terminal_size: (u16, u16), // (width, height)
+}
+
+/// Legend rows for the live controls. Hotkey characters come from the same
+/// constants the input handler matches, so a key change updates the legend.
+pub fn legend_control_hints() -> Vec<(&'static str, String)> {
+    vec![
+        ("Move", "WASD/hjkl/arrows".to_string()),
+        ("Blink", "Shift+move".to_string()),
+        (
+            "Rotate",
+            format!("{ROTATE_CLOCKWISE_KEY}/{ROTATE_COUNTERCLOCKWISE_KEY}"),
+        ),
+        (
+            "View",
+            format!("{TOP_DOWN_VIEW_KEY} flat, {FOV_SHADOWS_KEY} shadows"),
+        ),
+        ("Radial", "Space".to_string()),
+        ("Spear", SPEAR_KEY.to_string()),
+        ("Arrow", ARROW_KEY.to_string()),
+        ("Smite", SMITE_KEY.to_string()),
+        ("Report", "Ctrl-P".to_string()),
+        ("Quit", "Esc/Ctrl-C".to_string()),
+        ("Mouse", "click/drag".to_string()),
+    ]
 }
 
 impl InputMap {
@@ -62,12 +95,14 @@ impl InputMap {
         match evt {
             Event::Key(ke) => match ke {
                 Key::Esc | Key::Ctrl('c') => game.quit(),
-                Key::Char('q') => game.rotate_view(1),
-                Key::Char('e') => game.rotate_view(-1),
-                Key::Char(' ') => game.do_player_radial_attack(),
-                Key::Char('f') => game.smite_selected_square(),
-                Key::Char('g') => game.do_player_spear_attack(),
-                Key::Char('t') => game.do_player_shoot_arrow(),
+                Key::Char(ROTATE_CLOCKWISE_KEY) => game.rotate_view(1),
+                Key::Char(ROTATE_COUNTERCLOCKWISE_KEY) => game.rotate_view(-1),
+                Key::Char(RADIAL_ATTACK_KEY) => game.do_player_radial_attack(),
+                Key::Char(SMITE_KEY) => game.smite_selected_square(),
+                Key::Char(SPEAR_KEY) => game.do_player_spear_attack(),
+                Key::Char(ARROW_KEY) => game.do_player_shoot_arrow(),
+                Key::Char(TOP_DOWN_VIEW_KEY) => game.toggle_top_down_view(),
+                Key::Char(FOV_SHADOWS_KEY) => game.toggle_fov_shadows(),
                 _ => {
                     if let Some(screen_direction) = Self::key_to_screen_direction(ke) {
                         if Self::is_shifted_key(ke) {
@@ -117,6 +152,35 @@ mod tests {
     use pretty_assertions::{assert_eq, assert_ne};
 
     use super::*;
+
+    #[test]
+    fn legend_hints_use_the_input_key_constants() {
+        let hints = legend_control_hints();
+        let rotate = hints.iter().find(|(key, _)| *key == "Rotate").unwrap();
+        assert!(rotate
+            .1
+            .contains(&format!("{ROTATE_CLOCKWISE_KEY}/{ROTATE_COUNTERCLOCKWISE_KEY}")));
+        let view = hints.iter().find(|(key, _)| *key == "View").unwrap();
+        assert!(view.1.contains(&format!(
+            "{TOP_DOWN_VIEW_KEY} flat, {FOV_SHADOWS_KEY} shadows"
+        )));
+    }
+
+    #[test]
+    fn v_and_o_toggle_top_down_view_and_shadows() {
+        let mut game = crate::utils_for_tests::set_up_game_with_player();
+        let mut input = InputMap::new(40, 20);
+        assert!(!game.top_down_view());
+        assert!(game.fov_shadows_enabled());
+        input.handle_event(&mut game, Event::Key(Key::Char('v')));
+        assert!(game.top_down_view());
+        input.handle_event(&mut game, Event::Key(Key::Char('v')));
+        assert!(!game.top_down_view());
+        input.handle_event(&mut game, Event::Key(Key::Char('o')));
+        assert!(!game.fov_shadows_enabled());
+        input.handle_event(&mut game, Event::Key(Key::Char('o')));
+        assert!(game.fov_shadows_enabled());
+    }
 
     #[test]
     fn test_screen_to_world_lower_left() {

@@ -70,10 +70,13 @@ missing visibility per view frame (radius, blocker on ray, target blocker, or
 arc/occlusion).
 
 Debug pass toggles (`terrain_tops`, `terrain_walls`, `supplemental_walls`,
-`portal_void_background`, `starfield`, plus the existing terrain/tint/LOS
-switches) are intentionally debug-only and may produce incomplete frames when
-disabled. `fov_diagnostics` reports each view frame's altitude offset and
-blocker columns.
+`portal_void_background`, `starfield`, `top_down_view`, `fov_shadows`, plus
+the existing terrain/tint/LOS switches) are intentionally debug-only and may
+produce incomplete frames when disabled. `top_down_view` flattens the raised
+terrain presentation (no altitude shifts or column sides); `fov_shadows=false`
+ignores solid-column sight blockers when computing the FOV. In the live game,
+`v` toggles top-down view and `o` toggles sight shadows. `fov_diagnostics`
+reports each view frame's altitude offset and blocker columns.
 
 `explain_cell` with `"layers": true` (or `trace_cell`) returns the ordered
 terrain/flat render trace for that cell: layer kind/action, source column and

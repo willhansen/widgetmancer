@@ -280,6 +280,10 @@ pub struct Graphics {
     /// (`snapshot_tool render --no-terrain-pass`): disabling it falls back to
     /// the legacy inverse composite so the forward pass can be isolated.
     pub terrain_forward_pass: bool,
+    /// Pure top-down presentation: flatten altitude shifts and draw no
+    /// camera-facing column sides. The flat FOV composite supplies the top
+    /// surfaces at their world-square screen positions.
+    pub top_down_view: bool,
     /// Debug-only pass isolation toggles (all on by default).
     pub terrain_tops: bool,
     pub terrain_walls: bool,
@@ -343,6 +347,7 @@ impl Graphics {
             tint_portals: true,
             render_portals_with_line_of_sight: true,
             terrain_forward_pass: true,
+            top_down_view: false,
             terrain_tops: true,
             terrain_walls: true,
             supplemental_walls: true,

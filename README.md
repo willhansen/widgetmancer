@@ -12,6 +12,10 @@ https://github.com/willhansen/rust_roguelike/assets/2918280/4b05359b-7560-4e56-9
 
 https://github.com/willhansen/rust_roguelike/assets/2918280/8e103e14-6331-4321-ba14-a2c3e64b4405
 
+View toggles: `v` switches between the oblique view and a flat top-down view
+with no column sides; `o` toggles FOV shadows (whether solid columns block
+sight).
+
 ## Debug snapshots
 
 Press `Ctrl-P` while playing to file a bug from a live session. The game pauses,

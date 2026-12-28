@@ -201,6 +201,9 @@ pub struct Game {
     /// Transient status message (e.g. report filed). Drawn as a bottom toast
     /// for the live game and cleared on the next input event.
     status_message: Option<String>,
+    /// Whether solid columns block the player's sight and cast FOV shadows.
+    /// Off for the debug view that reveals what lies behind blockers.
+    fov_shadows_enabled: bool,
     fov_cache_enabled: bool,
     // The cache key is only the player square, valid because the FOV is a pure
     // function of the player square plus the static map. Grid/portals are
@@ -219,6 +222,7 @@ pub const GAME_RNG_SEED: u64 = 5;
 struct FrameFovBlockers<'a> {
     terrain: &'a VoxelGrid,
     player_altitude: i32,
+    shadows_enabled: bool,
     /// One blocker set per distinct view-frame altitude. The recursive FOV
     /// asks for the same offsets many times across portal paths; rebuilding
     /// the terrain scan each time dominated raised-map FOVs.
@@ -226,10 +230,11 @@ struct FrameFovBlockers<'a> {
 }
 
 impl<'a> FrameFovBlockers<'a> {
-    fn new(terrain: &'a VoxelGrid, player_altitude: i32) -> Self {
+    fn new(terrain: &'a VoxelGrid, player_altitude: i32, shadows_enabled: bool) -> Self {
         FrameFovBlockers {
             terrain,
             player_altitude,
+            shadows_enabled,
             cache: RefCell::new(HashMap::new()),
         }
     }
@@ -237,6 +242,9 @@ impl<'a> FrameFovBlockers<'a> {
 
 impl crate::fov_stuff::FovBlockerSource for FrameFovBlockers<'_> {
     fn blockers_for_offset(&self, frame_altitude_offset: i32) -> Rc<SquareSet> {
+        if !self.shadows_enabled {
+            return Rc::new(SquareSet::new());
+        }
         if let Some(cached) = self.cache.borrow().get(&frame_altitude_offset) {
             return Rc::clone(cached);
         }
@@ -281,6 +289,7 @@ impl Game {
             player_sight_radius: PLAYER_SIGHT_RADIUS,
             hud_enabled: false,
             status_message: None,
+            fov_shadows_enabled: true,
             fov_cache_enabled: true,
             fov_cache: None,
         };
@@ -916,6 +925,7 @@ impl Game {
             let fov = self.player_fov_for_draw();
             let mut drawn = if self.terrain.max_top_altitude() > 1
                 && self.graphics.terrain_forward_pass
+                && !self.graphics.top_down_view
             {
                 terrain_forward_pass = true;
                 // On a raised board the voxel face pass draws the whole scene
@@ -939,7 +949,11 @@ impl Game {
         };
 
         if let Some(fov) = player_fov.as_deref() {
-            let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
+            let blockers = FrameFovBlockers::new(
+                &self.terrain,
+                self.player_altitude(),
+                self.fov_shadows_enabled,
+            );
             self.graphics.draw_portal_void_background(
                 fov,
                 &self.terrain,
@@ -1906,9 +1920,17 @@ impl Game {
     }
 
     fn compute_player_field_of_view(&self, trace: Option<&mut FovTrace>) -> FieldOfViewResult {
-        let block_squares = self.fov_blockers();
+        let block_squares = if self.fov_shadows_enabled {
+            self.fov_blockers()
+        } else {
+            SquareSet::new()
+        };
         let portal_altitude_deltas = self.portal_altitude_deltas();
-        let blockers = FrameFovBlockers::new(&self.terrain, self.player_altitude());
+        let blockers = FrameFovBlockers::new(
+            &self.terrain,
+            self.player_altitude(),
+            self.fov_shadows_enabled,
+        );
         crate::fov_stuff::portal_aware_field_of_view_from_point_traced_with_altitude(
             self.player_square().to_f32(),
             self.player_sight_radius,
@@ -1930,6 +1952,36 @@ impl Game {
     /// on a cube top the cube is underfoot, so the player sees across it.
     fn fov_blockers(&self) -> SquareSet {
         self.terrain.sight_blockers_above(self.player_altitude())
+    }
+
+    /// Whether solid columns block the player's sight and cast FOV shadows.
+    pub fn fov_shadows_enabled(&self) -> bool {
+        self.fov_shadows_enabled
+    }
+
+    /// Toggle solid-column sight blocking / FOV shadows for inspection.
+    pub fn set_fov_shadows_enabled(&mut self, enabled: bool) {
+        if self.fov_shadows_enabled != enabled {
+            self.fov_shadows_enabled = enabled;
+            self.invalidate_fov_cache();
+        }
+    }
+
+    pub fn toggle_fov_shadows(&mut self) {
+        self.set_fov_shadows_enabled(!self.fov_shadows_enabled);
+    }
+
+    /// Whether the screen uses the flattened, side-free top-down presentation.
+    pub fn top_down_view(&self) -> bool {
+        self.graphics.top_down_view
+    }
+
+    pub fn set_top_down_view(&mut self, enabled: bool) {
+        self.graphics.top_down_view = enabled;
+    }
+
+    pub fn toggle_top_down_view(&mut self) {
+        self.graphics.top_down_view = !self.graphics.top_down_view;
     }
 
     /// Enable/disable the per-player-square FOV cache.

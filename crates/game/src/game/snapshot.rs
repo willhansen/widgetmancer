@@ -1565,6 +1565,8 @@ pub mod debug {
     #[derive(Debug, Clone, Copy)]
     pub struct RenderToggles {
         pub terrain_forward_pass: bool,
+        pub top_down_view: bool,
+        pub fov_shadows: bool,
         pub terrain_tops: bool,
         pub terrain_walls: bool,
         pub supplemental_walls: bool,
@@ -1578,6 +1580,8 @@ pub mod debug {
         fn default() -> Self {
             Self {
                 terrain_forward_pass: true,
+                top_down_view: false,
+                fov_shadows: true,
                 terrain_tops: true,
                 terrain_walls: true,
                 supplemental_walls: true,
@@ -1592,6 +1596,7 @@ pub mod debug {
     fn apply_render_toggles(game: &mut Game, toggles: &RenderToggles) {
         let graphics = game.borrow_graphics_mut();
         graphics.terrain_forward_pass = toggles.terrain_forward_pass;
+        graphics.top_down_view = toggles.top_down_view;
         graphics.terrain_tops = toggles.terrain_tops;
         graphics.terrain_walls = toggles.terrain_walls;
         graphics.supplemental_walls = toggles.supplemental_walls;
@@ -1599,6 +1604,7 @@ pub mod debug {
         graphics.starfield_enabled = toggles.starfield;
         graphics.tint_portals = toggles.tint_portals;
         graphics.render_portals_with_line_of_sight = toggles.render_portals_with_line_of_sight;
+        game.set_fov_shadows_enabled(toggles.fov_shadows);
     }
 
     /// Bounds and filter for [`screen_explain`]. `region` is inclusive
@@ -3578,6 +3584,71 @@ pub mod debug {
                 default, no_pass,
                 "no-terrain-pass should fall back to the inverse composite"
             );
+        }
+
+        #[test]
+        fn top_down_toggle_removes_column_sides() {
+            use euclid::point2;
+
+            let mut game = set_up_game_with_player();
+            game.fill_column(point2(6, 5), 3);
+            game.world_time = game.world_start_time;
+            let dir = write_loaded_temp_snapshot(&game, "top_down_toggle");
+
+            let default = parse_screen_text(&render_snapshot_headless(&dir).expect("default render"))
+                .expect("parse default");
+            let top_down = parse_screen_text(
+                &render_snapshot_headless_with(
+                    &dir,
+                    &RenderToggles {
+                        top_down_view: true,
+                        ..RenderToggles::default()
+                    },
+                )
+                .expect("top-down render"),
+            )
+            .expect("parse top-down");
+            std::fs::remove_dir_all(&dir).ok();
+
+            assert!(
+                default.iter().flatten().any(|cell| cell.character == '▒'),
+                "default raised render should contain column side walls"
+            );
+            assert!(
+                !top_down.iter().flatten().any(|cell| cell.character == '▒'),
+                "top-down view should not draw column sides"
+            );
+        }
+
+        #[test]
+        fn fov_shadows_toggle_reveals_cells_behind_a_blocker() {
+            use euclid::point2;
+
+            let mut game = set_up_10x10_game();
+            game.place_player(point2(5, 5));
+            game.place_block(point2(5, 4));
+            let behind_block = point2(5, 3);
+            game.world_time = game.world_start_time;
+            let dir = write_loaded_temp_snapshot(&game, "fov_shadows_toggle");
+
+            let blocked = render_snapshot_headless(&dir).expect("default render");
+            let revealed = render_snapshot_headless_with(
+                &dir,
+                &RenderToggles {
+                    fov_shadows: false,
+                    ..RenderToggles::default()
+                },
+            )
+            .expect("no-shadows render");
+            std::fs::remove_dir_all(&dir).ok();
+
+            assert_ne!(blocked, revealed, "shadow toggle should change the render");
+            let mut check = set_up_10x10_game();
+            check.place_player(point2(5, 5));
+            check.place_block(point2(5, 4));
+            assert!(!check.square_is_fully_visible_to_player(behind_block));
+            check.set_fov_shadows_enabled(false);
+            assert!(check.square_is_fully_visible_to_player(behind_block));
         }
 
         /// Issue 0026: a portal sub-view that resolves to *void* must not paint

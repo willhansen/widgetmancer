@@ -6,6 +6,8 @@
 //! Subcommands:
 //!   render <dir>          print the headless render of <dir>/game_state.json
 //!       --no-terrain-pass   skip the raised-terrain forward column pass
+//!       --top-down          flat top-down view with no column sides
+//!       --no-shadows        ignore sight blockers when computing the FOV
 //!       --no-portal-tint    do not tint portal-depth views red
 //!       --no-portal-los     composite portal views per absolute square
 //!   screen-explain <dir>  per-screen-square FOV resolution, one TSV line each
@@ -86,7 +88,7 @@ fn usage_text() -> &'static str {
      review-golden        page all solved golden screens plus changed approvals\n\
      explain <dir> X Y [--char-col] [--layers]   X,Y are screen-buffer squares unless --char-col\n\
      screen-explain <dir> [--region x0 y0 x1 y1] [--only-visible]\n\
-     render <dir> [--no-terrain-pass] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
+     render <dir> [--no-terrain-pass] [--top-down] [--no-shadows] [--no-tops] [--no-walls] [--no-supplemental-walls] [--no-void-background] [--no-starfield] [--no-portal-tint] [--no-portal-los]\n\
      render-at <dir> [--player X Y] [--rotate N]\n\
      simulate  <dir> --keys <chars> [--render-each]\n\
      verify-issues [<dir>...]         render must match screen.txt and differ from screen.pre-fix.txt\n\
@@ -276,6 +278,8 @@ fn main() -> ExitCode {
             for arg in args.iter().skip(2) {
                 match arg.as_str() {
                     "--no-terrain-pass" => toggles.terrain_forward_pass = false,
+                    "--top-down" => toggles.top_down_view = true,
+                    "--no-shadows" => toggles.fov_shadows = false,
                     "--no-tops" => toggles.terrain_tops = false,
                     "--no-walls" => toggles.terrain_walls = false,
                     "--no-supplemental-walls" => toggles.supplemental_walls = false,

@@ -1184,6 +1184,23 @@
     }
 
     #[test]
+    fn fov_shadows_toggle_ignores_sight_blockers_and_clears_cache() {
+        let mut game = set_up_10x10_game();
+        game.place_player(point2(5, 5));
+        game.place_block(point2(5, 4));
+        let behind_block = point2(5, 3);
+        assert!(!game.square_is_fully_visible_to_player(behind_block));
+        game.set_fov_cache_enabled(true);
+        let _ = game.player_fov_for_draw();
+        assert!(game.fov_cache.is_some());
+        game.set_fov_shadows_enabled(false);
+        assert!(game.fov_cache.is_none(), "shadow toggle must invalidate cached FOV");
+        assert!(game.square_is_fully_visible_to_player(behind_block));
+        game.set_fov_shadows_enabled(true);
+        assert!(!game.square_is_fully_visible_to_player(behind_block));
+    }
+
+    #[test]
     fn test_can_fail_to_walk_into_block_without_crashing() {
         let mut game = set_up_10x10_game();
         game.place_player(point2(5, 5));

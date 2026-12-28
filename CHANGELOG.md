@@ -9,6 +9,38 @@ Newest first.
 
 ---
 
+## 2026-12-28 — Derive gameplay legend hotkeys from input bindings
+
+### game: generate legend hotkeys from input constants
+
+- Centralized action hotkey characters as constants in `inputmap.rs` and used
+  them for both input dispatch and `legend_control_hints()`, which now feeds
+  the HUD gameplay legend.
+- Added the top-down/shadows toggle line (`v flat, o shadows`) to the legend
+  automatically from those constants and a test that the legends match the
+  binding constants.
+- Re-blessed the 27 HUD-bearing solved fixtures whose legend box changed.
+
+---
+
+## 2026-12-28 — Add top-down view and FOV shadow toggles
+
+### game: add live top-down view and FOV shadow toggles
+
+- Added a `top_down_view` render mode that uses the flat FOV composite to
+  present visible columns at their map positions with no altitude shift or
+  camera-facing sides.
+- Added `fov_shadows_enabled` to the game FOV path; disabling it passes empty
+  blocker sets in root and portal frames so solid columns no longer cast
+  vision shadows, and invalidates the cached FOV.
+- Bound `v` to top-down view and `o` to FOV shadows in the live input map; added
+  `top_down_view`/`fov_shadows` to headless `set_render_toggles` and
+  `snapshot_tool render --top-down` / `--no-shadows`.
+- Added unit/headless tests and documented the keys/toggles in README and
+  `docs/HEADLESS_API.md`.
+
+---
+
 ## 2026-12-28 — Make FOV guide self-contained and rule-focused
 
 ### docs: remove failure examples and glossary from FOV guide

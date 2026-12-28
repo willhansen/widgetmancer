@@ -197,15 +197,19 @@ impl HeadlessSession {
     }
 
     pub fn set_render_toggles(&mut self, toggles: RenderToggles) {
-        let graphics = self.game.borrow_graphics_mut();
-        graphics.terrain_forward_pass = toggles.terrain_forward_pass;
-        graphics.terrain_tops = toggles.terrain_tops;
-        graphics.terrain_walls = toggles.terrain_walls;
-        graphics.supplemental_walls = toggles.supplemental_walls;
-        graphics.portal_void_background = toggles.portal_void_background;
-        graphics.starfield_enabled = toggles.starfield;
-        graphics.tint_portals = toggles.tint_portals;
-        graphics.render_portals_with_line_of_sight = toggles.render_portals_with_line_of_sight;
+        {
+            let graphics = self.game.borrow_graphics_mut();
+            graphics.terrain_forward_pass = toggles.terrain_forward_pass;
+            graphics.top_down_view = toggles.top_down_view;
+            graphics.terrain_tops = toggles.terrain_tops;
+            graphics.terrain_walls = toggles.terrain_walls;
+            graphics.supplemental_walls = toggles.supplemental_walls;
+            graphics.portal_void_background = toggles.portal_void_background;
+            graphics.starfield_enabled = toggles.starfield;
+            graphics.tint_portals = toggles.tint_portals;
+            graphics.render_portals_with_line_of_sight = toggles.render_portals_with_line_of_sight;
+        }
+        self.game.set_fov_shadows_enabled(toggles.fov_shadows);
         self.dirty = true;
     }
 
@@ -433,6 +437,8 @@ fn dispatch_session(session: &mut HeadlessSession, request: &Value) -> Result<Va
             let mut toggles = RenderToggles::default();
             for (key, field) in [
                 ("terrain_forward_pass", &mut toggles.terrain_forward_pass),
+                ("top_down_view", &mut toggles.top_down_view),
+                ("fov_shadows", &mut toggles.fov_shadows),
                 ("terrain_tops", &mut toggles.terrain_tops),
                 ("terrain_walls", &mut toggles.terrain_walls),
                 ("supplemental_walls", &mut toggles.supplemental_walls),
@@ -451,6 +457,8 @@ fn dispatch_session(session: &mut HeadlessSession, request: &Value) -> Result<Va
             session.set_render_toggles(toggles);
             return Ok(json!({
                 "terrain_forward_pass": toggles.terrain_forward_pass,
+                "top_down_view": toggles.top_down_view,
+                "fov_shadows": toggles.fov_shadows,
                 "terrain_tops": toggles.terrain_tops,
                 "terrain_walls": toggles.terrain_walls,
                 "supplemental_walls": toggles.supplemental_walls,
@@ -1235,16 +1243,7 @@ mod tests {
     #[test]
     fn overlay_trace_records_player_and_ui_events() {
         let mut session = HeadlessSession::from_map("pillars", 60, 24);
-        session.set_render_toggles(RenderToggles {
-            terrain_forward_pass: true,
-            terrain_tops: true,
-            terrain_walls: true,
-            supplemental_walls: true,
-            portal_void_background: true,
-            starfield: true,
-            tint_portals: true,
-            render_portals_with_line_of_sight: true,
-        });
+        session.set_render_toggles(RenderToggles::default());
         let response = session.handle_json(json!({"id": 1, "cmd": "trace_frame"}));
         assert_eq!(response["ok"], true);
         let events = response["result"]["events"].as_array().unwrap();
@@ -1264,10 +1263,14 @@ mod tests {
             "id": 2,
             "cmd": "set_render_toggles",
             "terrain_tops": false,
-            "starfield": false
+            "starfield": false,
+            "top_down_view": true,
+            "fov_shadows": false
         }));
         assert_eq!(toggles["result"]["terrain_tops"], false);
         assert_eq!(toggles["result"]["starfield"], false);
+        assert_eq!(toggles["result"]["top_down_view"], true);
+        assert_eq!(toggles["result"]["fov_shadows"], false);
         let _ = session.render_text();
     }
 

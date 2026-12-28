@@ -239,18 +239,10 @@ pub fn control_lines(pairs: &[(&str, &str)]) -> Vec<String> {
 }
 
 pub fn gameplay_legend_lines() -> Vec<String> {
-    control_lines(&[
-        ("Move", "WASD/hjkl/arrows"),
-        ("Blink", "Shift+move"),
-        ("Rotate", "q/e"),
-        ("Radial", "Space"),
-        ("Spear", "g"),
-        ("Arrow", "t"),
-        ("Smite", "f"),
-        ("Report", "Ctrl-P"),
-        ("Quit", "Esc/Ctrl-C"),
-        ("Mouse", "click/drag"),
-    ])
+    crate::inputmap::legend_control_hints()
+        .into_iter()
+        .map(|(key, action)| format!("{key:<KEY_COLUMN_WIDTH$} {action}"))
+        .collect()
 }
 
 pub fn gameplay_legend_widget(rect: ScreenRect) -> HudWidget {
