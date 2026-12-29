@@ -20,7 +20,3 @@ In region 3, why are there angled blocks here?
 ## Appended note (2026-12-27)
 
 The specified issues appear to have been fixed, though there is still an apparent portal height problem (that I believe is specified in another issue)
-
-## Resolution (2026-12-27)
-
-Human review confirmed the reported issues are fixed: region 1 black areas, region 2 missing stair side, and region 3 angled tops. The remaining portal-height issue is tracked separately.

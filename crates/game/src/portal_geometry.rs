@@ -123,13 +123,33 @@ impl Default for RigidTransform {
 pub struct Portal {
     entrance: SquareWithOrthogonalDir,
     exit: SquareWithOrthogonalDir,
+    entrance_elevation: i32,
+    exit_elevation: i32,
 }
 
 impl Portal {
     pub fn new(entrance: SquareWithOrthogonalDir, exit: SquareWithOrthogonalDir) -> Self {
+        Self::with_elevations(entrance, exit, 0, 0)
+    }
+
+    pub fn with_elevations(
+        entrance: SquareWithOrthogonalDir,
+        exit: SquareWithOrthogonalDir,
+        entrance_elevation: i32,
+        exit_elevation: i32,
+    ) -> Self {
         //assert!( *entrance.direction() == *exit.direction() || *entrance.direction() == -*exit.direction() );
         assert_ne!(exit, entrance.stepped());
-        Portal { entrance, exit }
+        Portal {
+            entrance,
+            exit,
+            entrance_elevation,
+            exit_elevation,
+        }
+    }
+
+    pub fn vertical_delta(&self) -> i32 {
+        self.exit_elevation - self.entrance_elevation
     }
     pub fn get_transform(&self) -> RigidTransform {
         RigidTransform::from_start_and_end_poses(self.entrance, self.exit.stepped_back())
@@ -142,23 +162,29 @@ impl Portal {
 #[derive(Constructor, Default, Debug)]
 pub struct PortalGeometry {
     portal_exits_by_entrance: HashMap<SquareWithOrthogonalDir, SquareWithOrthogonalDir>,
+    portal_elevations_by_entrance: HashMap<SquareWithOrthogonalDir, (i32, i32)>,
 }
 
 impl PortalGeometry {
     pub fn from_entrances_and_reverse_entrances(
         entrances_and_reverse_entrances: HashMap<([i32; 2], i32), ([i32; 2], i32)>,
     ) -> Self {
+        let portal_exits_by_entrance: HashMap<_, _> = entrances_and_reverse_entrances
+            .into_iter()
+            .map(|(entrance, reverse_entrance)| {
+                (
+                    SquareWithOrthogonalDir::from_square_and_turns(entrance.0.into(), QuarterTurnsAnticlockwise::new(entrance.1)),
+                    SquareWithOrthogonalDir::from_square_and_turns(reverse_entrance.0.into(), QuarterTurnsAnticlockwise::new(reverse_entrance.1))
+                        .reversed(),
+                )
+            })
+            .collect();
         PortalGeometry {
-            portal_exits_by_entrance: entrances_and_reverse_entrances
-                .into_iter()
-                .map(|(entrance, reverse_entrance)| {
-                    (
-                        SquareWithOrthogonalDir::from_square_and_turns(entrance.0.into(), QuarterTurnsAnticlockwise::new(entrance.1)),
-                        SquareWithOrthogonalDir::from_square_and_turns(reverse_entrance.0.into(), QuarterTurnsAnticlockwise::new(reverse_entrance.1))
-                            .reversed(),
-                    )
-                })
+            portal_elevations_by_entrance: portal_exits_by_entrance
+                .keys()
+                .map(|&entrance| (entrance, (0, 0)))
                 .collect(),
+            portal_exits_by_entrance,
         }
     }
     pub fn create_portal(
@@ -166,19 +192,48 @@ impl PortalGeometry {
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
+        self.create_portal_with_elevations(entrance_step, exit_step, 0, 0);
+    }
+    pub fn create_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: i32,
+        exit_elevation: i32,
+    ) {
         assert_false!(self.portal_exits_by_entrance.contains_key(&entrance_step));
         self.portal_exits_by_entrance
             .insert(entrance_step, exit_step);
+        self.portal_elevations_by_entrance.insert(
+            entrance_step,
+            (entrance_elevation, exit_elevation),
+        );
     }
     pub fn create_double_sided_one_way_portal(
         &mut self,
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.create_portal(entrance_step, exit_step);
-        self.create_portal(
+        self.create_double_sided_one_way_portal_with_elevations(entrance_step, exit_step, 0, 0);
+    }
+    pub fn create_double_sided_one_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: i32,
+        exit_elevation: i32,
+    ) {
+        self.create_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.create_portal_with_elevations(
             entrance_step.stepped().turned_back(),
             exit_step.turned_back().stepped(),
+            entrance_elevation,
+            exit_elevation,
         );
     }
     pub fn create_single_sided_two_way_portal(
@@ -186,18 +241,53 @@ impl PortalGeometry {
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.create_portal(entrance_step, exit_step);
-        self.create_portal(exit_step.reversed(), entrance_step.reversed());
+        self.create_single_sided_two_way_portal_with_elevations(entrance_step, exit_step, 0, 0);
+    }
+    pub fn create_single_sided_two_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: i32,
+        exit_elevation: i32,
+    ) {
+        self.create_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.create_portal_with_elevations(
+            exit_step.reversed(),
+            entrance_step.reversed(),
+            exit_elevation,
+            entrance_elevation,
+        );
     }
     pub fn create_double_sided_two_way_portal(
         &mut self,
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.create_single_sided_two_way_portal(entrance_step, exit_step);
-        self.create_single_sided_two_way_portal(
+        self.create_double_sided_two_way_portal_with_elevations(entrance_step, exit_step, 0, 0);
+    }
+    pub fn create_double_sided_two_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: i32,
+        exit_elevation: i32,
+    ) {
+        self.create_single_sided_two_way_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.create_single_sided_two_way_portal_with_elevations(
             entrance_step.stepped().reversed(),
             exit_step.reversed().stepped(),
+            entrance_elevation,
+            exit_elevation,
         );
     }
 
@@ -205,13 +295,24 @@ impl PortalGeometry {
         &self,
         start: SquareWithKingDir,
     ) -> Result<SquareWithKingDir, ()> {
+        self.portal_aware_single_step_with_altitude_delta(start)
+            .map(|(pose, _, _)| pose)
+    }
+
+    /// Returns the destination pose and the total vertical delta from any
+    /// portals crossed (plus the number of portal crossings).
+    pub fn portal_aware_single_step_with_altitude_delta(
+        &self,
+        start: SquareWithKingDir,
+    ) -> Result<(SquareWithKingDir, i32, u32), ()> {
         let Ok(ortho_start) = SquareWithOrthogonalDir::try_from(start) else {
-            return self.diagonal_portal_aware_step(start);
+            return self.diagonal_portal_aware_step_with_altitude_delta(start);
         };
         if let Some(&exit) = self.portal_exits_by_entrance.get(&ortho_start) {
-            Ok(exit.into())
+            let portal = self.get_portal_by_entrance(ortho_start).unwrap();
+            Ok((exit.into(), portal.vertical_delta(), 1))
         } else {
-            Ok(start.stepped())
+            Ok((start.stepped(), 0, 0))
         }
     }
 
@@ -219,6 +320,14 @@ impl PortalGeometry {
         &self,
         start: SquareWithKingDir,
     ) -> Result<SquareWithKingDir, ()> {
+        self.diagonal_portal_aware_step_with_altitude_delta(start)
+            .map(|(pose, _, _)| pose)
+    }
+
+    fn diagonal_portal_aware_step_with_altitude_delta(
+        &self,
+        start: SquareWithKingDir,
+    ) -> Result<(SquareWithKingDir, i32, u32), ()> {
         let diagonal_step = start.direction();
         let x_step = WorldStep::new(diagonal_step.step().x, 0);
         let y_step = WorldStep::new(0, diagonal_step.step().y);
@@ -253,9 +362,10 @@ impl PortalGeometry {
                 first_x_portal.exit.square() + first_y_portal.exit.direction().step();
             let dest_dir = first_x_portal.exit.direction().step()
                 + first_y_portal.exit.direction().step();
-            return Ok(SquareWithKingDir::from_square_and_step(
-                dest_square,
-                dest_dir,
+            return Ok((
+                SquareWithKingDir::from_square_and_step(dest_square, dest_dir),
+                first_x_portal.vertical_delta() + first_y_portal.vertical_delta(),
+                2,
             ));
         }
 
@@ -267,22 +377,23 @@ impl PortalGeometry {
                 let dest_square = second_x_portal.exit.square();
                 let dest_dir = second_x_portal.exit.direction().step()
                     + second_y_portal.exit.direction().step();
-                Ok(SquareWithKingDir::from_square_and_step(
-                    dest_square,
-                    dest_dir,
+                Ok((
+                    SquareWithKingDir::from_square_and_step(dest_square, dest_dir),
+                    second_x_portal.vertical_delta() + second_y_portal.vertical_delta(),
+                    2,
                 ))
             }
-            (Some(second_x_portal), None) => Ok(self.corner_side_step_exit(
-                second_x_portal,
-                y_step,
-                x_step,
+            (Some(second_x_portal), None) => Ok((
+                self.corner_side_step_exit(second_x_portal, y_step, x_step),
+                second_x_portal.vertical_delta(),
+                1,
             )),
-            (None, Some(second_y_portal)) => Ok(self.corner_side_step_exit(
-                second_y_portal,
-                x_step,
-                y_step,
+            (None, Some(second_y_portal)) => Ok((
+                self.corner_side_step_exit(second_y_portal, x_step, y_step),
+                second_y_portal.vertical_delta(),
+                1,
             )),
-            (None, None) => Ok(start.stepped()),
+            (None, None) => Ok((start.stepped(), 0, 0)),
         }
     }
 
@@ -311,9 +422,14 @@ impl PortalGeometry {
     }
 
     pub fn get_portal_by_entrance(&self, entrance: SquareWithOrthogonalDir) -> Option<Portal> {
-        self.portal_exits_by_entrance
-            .get(&entrance)
-            .map(|&exit| Portal::new(entrance, exit))
+        self.portal_exits_by_entrance.get(&entrance).map(|&exit| {
+            let (entrance_elevation, exit_elevation) = self
+                .portal_elevations_by_entrance
+                .get(&entrance)
+                .copied()
+                .unwrap_or((0, 0));
+            Portal::with_elevations(entrance, exit, entrance_elevation, exit_elevation)
+        })
     }
 
     /// Every registered portal. Two-way and double-sided portal placements
@@ -322,8 +438,8 @@ impl PortalGeometry {
     pub fn iter_portals(&self) -> impl Iterator<Item = Portal> + '_ {
         let mut portals: Vec<Portal> = self
             .portal_exits_by_entrance
-            .iter()
-            .map(|(&entrance, &exit)| Portal::new(entrance, exit))
+            .keys()
+            .map(|&entrance| self.get_portal_by_entrance(entrance).unwrap())
             .collect();
         // Deterministic order: callers (e.g. floating-entity remapping) must
         // not depend on hash-map iteration order.
@@ -336,9 +452,23 @@ impl PortalGeometry {
         start: SquareWithKingDir,
         num_steps: u32,
     ) -> Result<SquareWithKingDir, ()> {
-        (0..num_steps).fold(Ok(start), |current_square_and_dir, _| {
-            self.portal_aware_single_step(current_square_and_dir?)
-        })
+        self.multiple_portal_aware_steps_with_altitude_delta(start, num_steps)
+            .map(|(pose, _, _)| pose)
+    }
+
+    pub fn multiple_portal_aware_steps_with_altitude_delta(
+        &self,
+        start: SquareWithKingDir,
+        num_steps: u32,
+    ) -> Result<(SquareWithKingDir, i32, u32), ()> {
+        (0..num_steps).try_fold(
+            (start, 0, 0),
+            |(current_square_and_dir, altitude_delta, crossings), _| {
+                let (next_pose, delta, crossed) =
+                    self.portal_aware_single_step_with_altitude_delta(current_square_and_dir)?;
+                Ok((next_pose, altitude_delta + delta, crossings + crossed))
+            },
+        )
     }
 
     pub fn square_has_portal_entrance(&self, square: WorldSquare) -> bool {
@@ -356,11 +486,9 @@ impl PortalGeometry {
                     entrance.square() == square
                 },
             )
-            .map(
-                |(&entrance, &exit): (&SquareWithOrthogonalDir, &SquareWithOrthogonalDir)| {
-                    Portal::new(entrance, exit)
-                },
-            )
+            .map(|(&entrance, _): (&SquareWithOrthogonalDir, &SquareWithOrthogonalDir)| {
+                self.get_portal_by_entrance(entrance).unwrap()
+            })
             .collect();
         // Deterministic order; the FOV builds sub-views by iterating these.
         portals.sort_by_key(|portal| portal.entrance().sort_key());

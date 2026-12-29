@@ -258,30 +258,6 @@ fn visibility_has_visible_characters(mask: &SquareVisibility) -> bool {
     mask.is_fully_visible() || !mask.as_string().trim().is_empty()
 }
 
-/// The altitude a square's top surface is presented at. A ramp tile is a floor
-/// tile at its lower altitude, so its solid top voxel does not stand at the
-/// upper landing's height for walls or drop-off rims.
-fn rendered_surface_altitude(terrain: &VoxelGrid, square: WorldSquare) -> Option<i32> {
-    match terrain.ramp_at(square) {
-        Some(ramp_z) => Some(ramp_z),
-        None => terrain.surface_at(square),
-    }
-}
-
-/// Whether the camera-facing side of `square` at voxel layer `z` is exposed
-/// toward `neighbor`. A ramp tile is solid at its voxel layer but presents its
-/// floor one level lower, so it does not hide a regular column's riser above
-/// it; two ramp tiles on the same floor stay joined.
-fn wall_face_is_exposed(
-    terrain: &VoxelGrid,
-    square: WorldSquare,
-    neighbor: WorldSquare,
-    z: i32,
-) -> bool {
-    !terrain.is_solid_at(neighbor.x, neighbor.y, z)
-        || (terrain.ramp_at(neighbor) == Some(z) && terrain.ramp_at(square) != Some(z))
-}
-
 pub struct Graphics {
     pub screen: Screen,
     draw_buffer: HashMap<WorldSquare, DrawableEnum>,
@@ -930,7 +906,6 @@ impl Graphics {
                 .portal_rotation_from_relative_to_absolute()
                 .rotate_vector(toward_camera);
             let material = terrain.material_at(square);
-            let ramp_z = terrain.ramp_at(square);
             // Walls stay on the resolved layer; the supplemental pass restores
             // direct-frame walls hidden by altitude-shifted portal views.
             let resolved_layer = is_resolved_layer(&visibility);
@@ -940,7 +915,7 @@ impl Graphics {
                     continue;
                 }
                 let neighbor = square + toward_camera_abs;
-                if resolved_layer && wall_face_is_exposed(terrain, square, neighbor, z) {
+                if resolved_layer && !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell
@@ -961,8 +936,9 @@ impl Graphics {
                     // portal sub-view of void painting its cube side over a
                     // directly-drawn cube. Suppression-only, so it cannot add
                     // walls the frame gate had already dropped.
-                    let wall_plan = field_of_view.cell_visibility_plan(wall_relative);
-                    let resolved = wall_plan.resolved();
+                    let wall_layers = field_of_view
+                        .presented_layers_at(wall_relative, toward_camera);
+                    let resolved = wall_layers.last().copied();
                     let base_frame_matches = resolved
                         .map(|topmost| topmost.same_view_frame(&visibility))
                         .unwrap_or(true);
@@ -972,8 +948,7 @@ impl Graphics {
                         })
                         .unwrap_or(false);
                     let wall_frame_matches = if base_frame_matches && deepest_is_void {
-                        let painted_frame_differs = wall_plan
-                            .layers()
+                        let painted_frame_differs = wall_layers
                             .iter()
                             .rev()
                             .find(|candidate| {
@@ -1074,13 +1049,18 @@ impl Graphics {
                 if !terrain.is_solid_at(square.x, square.y, z + 1) {
                     // A ramp is a floor tile at its lower altitude; its column's
                     // top voxel index is that floor altitude.
-                    let top_altitude = if ramp_z == Some(z) { z } else { z + 1 };
+                    let top_altitude = z + 1;
                     let top_square = apparent_cell + vec2(0, -(top_altitude - frame_altitude));
                     let top_target_relative = visibility.relative_square()
                         - toward_camera * (top_altitude - frame_altitude);
-                    let top_target_vis = field_of_view.resolved_visibility(top_target_relative);
-                    let top_target_visibility =
-                        field_of_view.matching_target_visibility(top_target_relative, &visibility);
+                    let top_target_vis = field_of_view
+                        .presented_resolved_visibility(top_target_relative, toward_camera);
+                    let top_target_visibility = field_of_view
+                        .presented_matching_target_visibility(
+                            top_target_relative,
+                            &visibility,
+                            toward_camera,
+                        );
                     // The target cell's owning visibility decides which
                     // half-plane is visible there: a partial target clips the
                     // full source face, while a full target replaces a partial
@@ -1237,9 +1217,9 @@ impl Graphics {
                                 // tops (no glyph of their own) get the rim.
                                 if !glyphs[0].has_fg() && !glyphs[1].has_fg() {
                                     let far_neighbor = square - toward_camera_abs;
-                                    let far_is_lower =
-                                        rendered_surface_altitude(terrain, far_neighbor)
-                                            .map_or(true, |height| height < z + 1);
+                                    let far_is_lower = terrain
+                                        .surface_at(far_neighbor)
+                                        .map_or(true, |height| height < z + 1);
                                     if far_is_lower {
                                         let rim = terrain_rim_color(color);
                                         for glyph in glyphs.iter_mut() {
@@ -1350,6 +1330,7 @@ impl Graphics {
                 visibility.portal_depth = frame_depth;
                 visibility.portal_rotation_from_relative_to_absolute = frame.rotation;
                 visibility.frame_altitude_offset = frame.altitude_offset;
+                visibility.frame_screen_offset = frame.screen_offset;
                 if processed_frame_columns.contains(&frame_column_key(square, &visibility)) {
                     continue;
                 }
@@ -1372,19 +1353,25 @@ impl Graphics {
                         continue;
                     }
                     let neighbor = square + toward_camera_abs;
-                    if !wall_face_is_exposed(terrain, square, neighbor, z) {
+                    if terrain.is_solid_at(neighbor.x, neighbor.y, z) {
                         continue;
                     }
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     let wall_relative =
                         relative_square + toward_camera * (frame_altitude - z);
                     let Some(target_visibility) = field_of_view
-                        .matching_target_visibility(wall_relative, &visibility)
+                        .presented_matching_target_visibility(
+                            wall_relative,
+                            &visibility,
+                            toward_camera,
+                        )
                     else {
                         continue;
                     };
                     let mut rejected_reason: Option<&str> = None;
-                    if let Some(resolved) = field_of_view.resolved_visibility(wall_relative) {
+                    if let Some(resolved) = field_of_view
+                        .presented_resolved_visibility(wall_relative, toward_camera)
+                    {
                         if !resolved.same_view_frame(&visibility) {
                             let both_void_partial = resolved
                                 .square_visibility_in_absolute_frame()
@@ -2008,6 +1995,7 @@ impl Graphics {
         }
         let occupied = terrain.occupied_squares();
         let portal_frames = field_of_view.portal_view_frames();
+        let toward_camera = self.screen.screen_step_to_world_step(SCREEN_STEP_DOWN);
         for screen_square in self.screen.all_screen_squares() {
             let painted_frames = self.terrain_painted_frames.get(&screen_square);
             let may_composite_over_partial_terrain =
@@ -2019,7 +2007,9 @@ impl Graphics {
                 .screen
                 .screen_buffer_square_to_world_square(screen_square);
             let relative = world_square - field_of_view.root_square();
-            let Some(visibility) = field_of_view.resolved_visibility(relative) else {
+            let Some(visibility) =
+                field_of_view.presented_resolved_visibility(relative, toward_camera)
+            else {
                 if drawn.contains(&screen_square) {
                     continue;
                 }

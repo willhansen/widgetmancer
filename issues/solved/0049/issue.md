@@ -10,7 +10,3 @@ Just stepped onto ramp and now can't step up. Should we rething ramps in general
 ## Flagged regions
 
 (none)
-
-## Resolution (2026-12-27)
-
-Fixed by allowing a player standing on a ramp to step up one vertical step onto an adjacent block.

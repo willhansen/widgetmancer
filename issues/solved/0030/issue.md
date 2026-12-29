@@ -24,7 +24,3 @@ Sections 4 and 5 have tinting not lining up with the portal borders
 ## Appended note (2026-12-27)
 
  Not perfect, but the identified problems were fixed
-
-## Resolution (2026-12-27)
-
-Human review confirmed the identified problems in regions 1–5 are fixed (not perfect, but resolved).

@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::fmt::{Debug, Formatter};
@@ -214,6 +214,7 @@ pub struct ViewFrame {
     pub root: WorldSquare,
     pub rotation: QuarterTurnsAnticlockwise,
     pub altitude_offset: i32,
+    pub screen_offset: i32,
 }
 
 impl ViewFrame {
@@ -223,15 +224,17 @@ impl ViewFrame {
             root: WorldSquare::new(center[0], center[1]),
             rotation: visibility.portal_rotation_from_relative_to_absolute,
             altitude_offset: visibility.frame_altitude_offset,
+            screen_offset: visibility.frame_screen_offset,
         }
     }
 
-    pub fn sort_key(self) -> (i32, i32, i32, i32) {
+    pub fn sort_key(self) -> (i32, i32, i32, i32, i32) {
         (
             self.root.x,
             self.root.y,
             self.rotation.quarter_turns(),
             self.altitude_offset,
+            self.screen_offset,
         )
     }
 }
@@ -257,6 +260,16 @@ impl MappedSquare {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PortalAltitudeInfo {
+    /// exit elevation minus entrance elevation (vertical deltas accumulate).
+    pub altitude_delta: i32,
+    /// entrance elevation minus the root camera altitude.
+    pub entrance_altitude_offset: i32,
+    /// exit elevation minus the root camera altitude.
+    pub exit_altitude_offset: i32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PositionedSquareVisibilityInFov {
     pub square_visibility_in_absolute_frame: SquareVisibility,
@@ -265,9 +278,11 @@ pub struct PositionedSquareVisibilityInFov {
     //step_in_fov_sequence: u32,
     pub portal_depth: u32,
     pub portal_rotation_from_relative_to_absolute: QuarterTurnsAnticlockwise,
-    /// Cumulative vertical offset of the view frame this visibility was seen
-    /// through (destination ground altitude minus source ground altitude).
+    /// Cumulative vertical offset of the view frame's effective camera
+    /// altitude relative to the root camera altitude.
     pub frame_altitude_offset: i32,
+    /// Presentation-only screen row shift for this frame's apparent cells.
+    pub frame_screen_offset: i32,
 }
 
 impl PositionedSquareVisibilityInFov {
@@ -307,6 +322,9 @@ impl PositionedSquareVisibilityInFov {
     pub fn frame_altitude_offset(&self) -> i32 {
         self.frame_altitude_offset
     }
+    pub fn frame_screen_offset(&self) -> i32 {
+        self.frame_screen_offset
+    }
     pub fn portal_rotation_from_relative_to_absolute(&self) -> QuarterTurnsAnticlockwise {
         self.portal_rotation_from_relative_to_absolute
     }
@@ -329,6 +347,11 @@ impl PositionedSquareVisibilityInFov {
     pub fn relative_square(&self) -> WorldStep {
         self.relative_square
     }
+    /// The screen-presented apparent cell for this layer, shifted by the
+    /// frame's presentation offset along the screen-down world step.
+    pub fn presented_relative_square(&self, toward_camera: WorldStep) -> WorldStep {
+        self.relative_square + toward_camera * self.frame_screen_offset
+    }
     pub fn new_in_top_view(
         square_visibility: SquareVisibility,
         absolute_square: WorldSquare,
@@ -341,6 +364,7 @@ impl PositionedSquareVisibilityInFov {
             portal_depth: 0,
             portal_rotation_from_relative_to_absolute: Default::default(),
             frame_altitude_offset: 0,
+            frame_screen_offset: 0,
         }
     }
     pub fn square_visibility_in_relative_frame(&self) -> SquareVisibility {
@@ -406,6 +430,8 @@ pub struct FieldOfViewResult {
     transformed_sub_fovs: Vec<FieldOfViewResult>,
     /// Vertical offset of this frame's camera relative to the root frame.
     frame_altitude_offset: i32,
+    /// Presentation-only screen row offset for this frame's apparent cells.
+    frame_screen_offset: i32,
     /// Flattened query index, built on first use. Walking the whole sub-view
     /// tree per screen cell is quadratic in portal-heavy scenes; this turns
     /// every `resolved_visibility`/`drawable_at_relative_square` lookup into a
@@ -413,6 +439,8 @@ pub struct FieldOfViewResult {
     /// rebuild only if queried.
     flattened_visibilities_by_relative_square:
         OnceCell<HashMap<WorldStep, Vec<PositionedSquareVisibilityInFov>>>,
+    presented_visibilities_by_relative_square:
+        RefCell<HashMap<WorldStep, Rc<HashMap<WorldStep, Vec<PositionedSquareVisibilityInFov>>>>>,
 }
 
 impl Clone for FieldOfViewResult {
@@ -427,7 +455,9 @@ impl Clone for FieldOfViewResult {
                 .clone(),
             transformed_sub_fovs: self.transformed_sub_fovs.clone(),
             frame_altitude_offset: self.frame_altitude_offset,
+            frame_screen_offset: self.frame_screen_offset,
             flattened_visibilities_by_relative_square: OnceCell::new(),
+            presented_visibilities_by_relative_square: RefCell::new(HashMap::new()),
         }
     }
 }
@@ -445,7 +475,9 @@ impl FieldOfViewResult {
             visible_relative_squares_in_main_view_only: Default::default(),
             transformed_sub_fovs: vec![],
             frame_altitude_offset: 0,
+            frame_screen_offset: 0,
             flattened_visibilities_by_relative_square: OnceCell::new(),
+            presented_visibilities_by_relative_square: RefCell::new(HashMap::new()),
         }
     }
     pub fn new_empty_fov_at_square(new_center: WorldSquare) -> Self {
@@ -456,6 +488,9 @@ impl FieldOfViewResult {
     }
     pub fn frame_altitude_offset(&self) -> i32 {
         self.frame_altitude_offset
+    }
+    pub fn frame_screen_offset(&self) -> i32 {
+        self.frame_screen_offset
     }
     pub fn root_square_with_direction(&self) -> SquareWithOrthogonalDir {
         SquareWithOrthogonalDir::from_square_and_step(self.center_square, self.key_direction.into())
@@ -665,7 +700,9 @@ impl FieldOfViewResult {
             visible_relative_squares_in_main_view_only: all_visibilities,
             transformed_sub_fovs: vec![],
             frame_altitude_offset: self.frame_altitude_offset,
+            frame_screen_offset: self.frame_screen_offset,
             flattened_visibilities_by_relative_square: OnceCell::new(),
+            presented_visibilities_by_relative_square: RefCell::new(HashMap::new()),
         }
     }
 
@@ -679,12 +716,12 @@ impl FieldOfViewResult {
         // Group by transformed root and emit groups in a deterministic order
         // (BTreeMap on the pose sort key), so `transformed_sub_fovs` order does
         // not depend on hash-map iteration.
-        let mut grouped_by_root: BTreeMap<(i32, i32, i32, i32, i32), Vec<FieldOfViewResult>> =
+        let mut grouped_by_root: BTreeMap<(i32, i32, i32, i32, i32, i32), Vec<FieldOfViewResult>> =
             BTreeMap::new();
         for fov in combined_sub_fovs {
             let (x, y, dx, dy) = fov.root_square_with_direction().sort_key();
             grouped_by_root
-                .entry((x, y, dx, dy, fov.frame_altitude_offset))
+                .entry((x, y, dx, dy, fov.frame_altitude_offset, fov.frame_screen_offset))
                 .or_default()
                 .push(fov);
         }
@@ -745,7 +782,9 @@ impl FieldOfViewResult {
                 .clone(),
             transformed_sub_fovs: vec![],
             frame_altitude_offset: self.frame_altitude_offset,
+            frame_screen_offset: self.frame_screen_offset,
             flattened_visibilities_by_relative_square: OnceCell::new(),
+            presented_visibilities_by_relative_square: RefCell::new(HashMap::new()),
         }
     }
 
@@ -801,6 +840,71 @@ impl FieldOfViewResult {
             .matching_frame(source.view_frame())
     }
 
+    /// Visibility layers presented at a screen-space relative cell after each
+    /// frame's presentation screen offset is applied. Ordered bottom-to-top by
+    /// the same draw-order key as the map-space plan.
+    fn presented_visibilities(
+        &self,
+        toward_camera: WorldStep,
+    ) -> Rc<HashMap<WorldStep, Vec<PositionedSquareVisibilityInFov>>> {
+        if let Some(cached) = self
+            .presented_visibilities_by_relative_square
+            .borrow()
+            .get(&toward_camera)
+        {
+            return Rc::clone(cached);
+        }
+        let mut presented: HashMap<WorldStep, Vec<PositionedSquareVisibilityInFov>> =
+            HashMap::new();
+        for visibility in self.flattened_visibilities().values().flatten() {
+            presented
+                .entry(visibility.presented_relative_square(toward_camera))
+                .or_default()
+                .push(*visibility);
+        }
+        for layers in presented.values_mut() {
+            layers.sort_by_key(Self::draw_order_key);
+        }
+        let presented = Rc::new(presented);
+        self.presented_visibilities_by_relative_square
+            .borrow_mut()
+            .insert(toward_camera, Rc::clone(&presented));
+        presented
+    }
+
+    pub fn presented_layers_at(
+        &self,
+        presented_relative: WorldStep,
+        toward_camera: WorldStep,
+    ) -> Vec<PositionedSquareVisibilityInFov> {
+        self.presented_visibilities(toward_camera)
+            .get(&presented_relative)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn presented_resolved_visibility(
+        &self,
+        presented_relative: WorldStep,
+        toward_camera: WorldStep,
+    ) -> Option<PositionedSquareVisibilityInFov> {
+        self.presented_layers_at(presented_relative, toward_camera)
+            .last()
+            .copied()
+    }
+
+    pub fn presented_matching_target_visibility(
+        &self,
+        presented_relative: WorldStep,
+        source: &PositionedSquareVisibilityInFov,
+        toward_camera: WorldStep,
+    ) -> Option<PositionedSquareVisibilityInFov> {
+        self.presented_layers_at(presented_relative, toward_camera)
+            .into_iter()
+            .rev()
+            .find(|visibility| visibility.view_frame() == source.view_frame())
+    }
+
     /// Distinct view frames present in this result, with the deepest portal
     /// depth seen through each frame. Deterministic order.
     pub fn view_frame_depths(&self) -> Vec<(ViewFrame, u32)> {
@@ -808,6 +912,7 @@ impl FieldOfViewResult {
             root: self.root_square(),
             rotation: QuarterTurnsAnticlockwise::default(),
             altitude_offset: self.frame_altitude_offset,
+            screen_offset: self.frame_screen_offset,
         };
         let mut frames: HashMap<ViewFrame, u32> = HashMap::new();
         frames.insert(root_frame, 0);
@@ -948,6 +1053,7 @@ impl FieldOfViewResult {
                 rel_square,
             );
             visibility.frame_altitude_offset = self.frame_altitude_offset;
+            visibility.frame_screen_offset = self.frame_screen_offset;
             visibilities.push(visibility);
         }
 
@@ -1016,6 +1122,7 @@ impl FieldOfViewResult {
                 portal_depth,
                 portal_rotation_from_relative_to_absolute: rotation_from_root,
                 frame_altitude_offset: self.frame_altitude_offset,
+                frame_screen_offset: self.frame_screen_offset,
             };
             out.entry(root_relative_square).or_default().push(visibility);
         }
@@ -1419,6 +1526,7 @@ pub fn field_of_view_within_arc_in_single_octant(
         starting_step_in_fov_sequence,
         depth,
         0,
+        0,
         &HashMap::new(),
         &fixed_blockers,
         trace,
@@ -1442,7 +1550,8 @@ fn field_of_view_within_arc_in_single_octant_impl(
     starting_step_in_fov_sequence: u32,
     depth: u32,
     frame_altitude_offset: i32,
-    portal_altitude_deltas: &HashMap<Portal, i32>,
+    frame_screen_offset: i32,
+    portal_altitude_infos: &HashMap<Portal, PortalAltitudeInfo>,
     blocker_source: &dyn FovBlockerSource,
     mut trace: Option<&mut FovTrace>,
 ) -> FieldOfViewResult {
@@ -1450,6 +1559,7 @@ fn field_of_view_within_arc_in_single_octant_impl(
     fov_result.center_offset = center_offset;
     fov_result.view_arcs = vec![view_arc];
     fov_result.frame_altitude_offset = frame_altitude_offset;
+    fov_result.frame_screen_offset = frame_screen_offset;
 
     // TODO: Stop being an iterator, just be a function
     let rel_squares_in_fov_sequence =
@@ -1581,8 +1691,14 @@ fn field_of_view_within_arc_in_single_octant_impl(
                             rotation_quarter_turns: transform.rotation().quarter_turns(),
                         });
                     }
+                    let portal_info = portal_altitude_infos
+                        .get(&portal)
+                        .copied()
+                        .unwrap_or_default();
                     let child_altitude_offset =
-                        frame_altitude_offset + portal_altitude_deltas.get(&portal).copied().unwrap_or(0);
+                        frame_altitude_offset + portal_info.altitude_delta;
+                    let child_screen_offset =
+                        frame_altitude_offset - portal_info.entrance_altitude_offset;
                     let child_blockers = blocker_source.blockers_for_offset(child_altitude_offset);
                     let sub_arc_fov = field_of_view_within_arc_in_single_octant_impl(
                         &child_blockers,
@@ -1596,7 +1712,8 @@ fn field_of_view_within_arc_in_single_octant_impl(
                         next_step_in_fov_sequence,
                         depth + 1,
                         child_altitude_offset,
-                        portal_altitude_deltas,
+                        child_screen_offset,
+                        portal_altitude_infos,
                         blocker_source,
                         trace.as_deref_mut(),
                     );
@@ -1645,7 +1762,8 @@ fn field_of_view_within_arc_in_single_octant_impl(
                         next_step_in_fov_sequence,
                         depth,
                         frame_altitude_offset,
-                        portal_altitude_deltas,
+                        frame_screen_offset,
+                        portal_altitude_infos,
                         blocker_source,
                         trace.as_deref_mut(),
                     );
@@ -1706,7 +1824,7 @@ pub fn single_octant_field_of_view_traced_with_altitude(
     octant: Octant,
     sight_blockers: &HashSet<WorldSquare>,
     portal_geometry: &PortalGeometry,
-    portal_altitude_deltas: &HashMap<Portal, i32>,
+    portal_altitude_infos: &HashMap<Portal, PortalAltitudeInfo>,
     blocker_source: &dyn FovBlockerSource,
     mut trace: Option<&mut FovTrace>,
 ) -> FieldOfViewResult {
@@ -1724,7 +1842,8 @@ pub fn single_octant_field_of_view_traced_with_altitude(
         0,
         0,
         0,
-        portal_altitude_deltas,
+        0,
+        portal_altitude_infos,
         blocker_source,
         trace.as_deref_mut(),
     );
@@ -1754,7 +1873,7 @@ pub fn portal_aware_field_of_view_from_square_with_altitude(
     radius: u32,
     sight_blockers: &SquareSet,
     portal_geometry: &PortalGeometry,
-    portal_altitude_deltas: &HashMap<Portal, i32>,
+    portal_altitude_infos: &HashMap<Portal, PortalAltitudeInfo>,
     blocker_source: &dyn FovBlockerSource,
 ) -> FieldOfViewResult {
     portal_aware_field_of_view_from_point_traced_with_altitude(
@@ -1762,7 +1881,7 @@ pub fn portal_aware_field_of_view_from_square_with_altitude(
         radius,
         sight_blockers,
         portal_geometry,
-        portal_altitude_deltas,
+        portal_altitude_infos,
         blocker_source,
         None,
     )
@@ -1790,7 +1909,7 @@ pub fn portal_aware_field_of_view_from_square_traced_with_altitude(
     radius: u32,
     sight_blockers: &SquareSet,
     portal_geometry: &PortalGeometry,
-    portal_altitude_deltas: &HashMap<Portal, i32>,
+    portal_altitude_infos: &HashMap<Portal, PortalAltitudeInfo>,
     blocker_source: &dyn FovBlockerSource,
 ) -> (FieldOfViewResult, FovTrace) {
     let mut trace = FovTrace::default();
@@ -1799,7 +1918,7 @@ pub fn portal_aware_field_of_view_from_square_traced_with_altitude(
         radius,
         sight_blockers,
         portal_geometry,
-        portal_altitude_deltas,
+        portal_altitude_infos,
         blocker_source,
         Some(&mut trace),
     );
@@ -1845,7 +1964,7 @@ pub fn portal_aware_field_of_view_from_point_traced_with_altitude(
     radius: u32,
     sight_blockers: &SquareSet,
     portal_geometry: &PortalGeometry,
-    portal_altitude_deltas: &HashMap<Portal, i32>,
+    portal_altitude_infos: &HashMap<Portal, PortalAltitudeInfo>,
     blocker_source: &dyn FovBlockerSource,
     mut trace: Option<&mut FovTrace>,
 ) -> FieldOfViewResult {
@@ -1868,7 +1987,7 @@ pub fn portal_aware_field_of_view_from_point_traced_with_altitude(
                     Octant::new(octant_number),
                     sight_blockers,
                     portal_geometry,
-                    portal_altitude_deltas,
+                    portal_altitude_infos,
                     blocker_source,
                     trace.as_deref_mut(),
                 );
@@ -2786,6 +2905,7 @@ mod tests {
             root: center,
             rotation: QuarterTurnsAnticlockwise::default(),
             altitude_offset: 0,
+            screen_offset: 0,
         };
         assert_eq!(
             plan.matching_frame(root_frame).unwrap().portal_depth(),

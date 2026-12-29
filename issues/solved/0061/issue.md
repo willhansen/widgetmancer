@@ -14,7 +14,3 @@ Black bits on the outside of the portal. Probably not right. Likely related to p
 ## Appended note (2026-12-27)
 
 Appears fixed.
-
-## Resolution (2026-12-27)
-
-Human review confirmed the reported black bits are fixed.

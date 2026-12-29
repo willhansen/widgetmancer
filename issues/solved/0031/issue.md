@@ -20,7 +20,3 @@ Region 5: Outside of portal, but can't see side of stairs.
 3. world(-10, 1)..(2, 4) — screen(8, 34)..(20, 37)
 4. world(-8, 17)..(3, 20) — screen(10, 18)..(21, 21)
 5. world(4, -1)..(7, 5) — screen(22, 33)..(25, 39)
-
-## Resolution (2026-12-27)
-
-Fixed by the raised voxel-face renderer and per-frame portal altitude offsets; the supplemental wall pass restores the stair side in region 5.

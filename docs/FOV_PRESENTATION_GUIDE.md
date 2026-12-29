@@ -33,6 +33,10 @@ if it appears over places the character does not directly see as surfaces.
 - **Columns, pillars, and ledges** are stacks of solid cells. Only the side
   facing the bottom of the screen is exposed to the screen camera; a side is
   exposed where the neighboring column in that direction is lower or empty.
+- **Ramps** are non-solid pass-through voxels above a required supporting
+  floor, shown as one bottom-face glyph painted on that floor. The supporting
+  floor is the only surface; standing on a ramp allows stepping up one block to
+  an adjacent surface, while other moves follow normal level/down rules.
 - **Void** is empty or off-board space with no surface. It may show background
   but contains no solid object.
 - **Portals** are openings in a solid face. Inside the opening the screen shows
@@ -52,7 +56,34 @@ if it appears over places the character does not directly see as surfaces.
   their source column. That area may represent another world square, empty
   space, or another view; landing there does not give the face ownership of it.
 
-## 3. Rules for what should be visible
+## 3. Portal elevation and traversal
+
+Each portal face has an elevation: the height where its opening sits. By
+default this is the supporting floor altitude at that square; maps may specify
+explicit entrance and exit elevations. A portal is a pose transform: planar
+rotation/translation plus the height change from entrance to exit.
+
+Movement stays portal-agnostic. The player has a start square and a relative
+end square; local movement rules decide whether that relative step is allowed,
+with or without a portal. Passing through a portal changes the absolute pose,
+including height, but there is no special portal step-up rule. Local floor is
+authoritative for standing: for a traversable portal, the transformed arrival
+must land on valid local support. An exit with no floor, or an elevation that
+does not land on support, makes the portal view-only rather than creating an
+invisible floor.
+
+For presentation, a portal view frame has an effective camera altitude equal to
+the viewer altitude shifted by the portal height changes along the chain. The
+portal opening projects at its entrance-face elevation relative to the viewer.
+The opening’s held screen area and the destination terrain inside it must shift
+together. Character FOV visibility masks remain map-space regions; when a face
+at a given height is presented, its mask is projected with that face.
+
+The current model does not give an opening a finite vertical extent or model a
+separate eye height; elevation positions the opening plane. Deeper portals
+compose these transforms.
+
+## 4. Rules for what should be visible
 
 1. **Character visibility selects columns and views.** Only columns the
    character can perceive contribute tops or sides, including columns seen only

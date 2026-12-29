@@ -22,9 +22,12 @@ issue_review goldens [--issues-dir DIR]
 - One or more numbers or paths — review those issues in order. Numbers may
   omit leading zeros and resolve to `issues/<NNNN>` first, then
   `issues/solved/<NNNN>`. Explicit solved paths are allowed for review.
-- `goldens` / `--goldens` — page every solved golden's saved `screen.txt`
-  (cropped to visible bounds), current-render match status, current render when
-  different, approval state, and last human-approved copy when different.
+- `goldens` / `--goldens` — interactively review every solved golden against
+  its approved reference/current render. Drag on the current image pane to
+  create a screen-square region, mark it `g`ood/`b`ad/`i`gnore, remove with
+  `x`, and approve the current render with the current regions via `Ctrl+G`
+  (double-press confirmation). Human notes live in `issue.md`; LLM analysis
+  lives in `analysis.md`, and both are shown separately in the document pane.
 - `--help` / `-h` — print usage and exit successfully.
 - `--issues-dir DIR` — base for discovery and numeric resolution. Defaults to
   `snapshot::issues_dir()`. It also lets the tool review a checkout elsewhere,

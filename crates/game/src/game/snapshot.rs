@@ -397,6 +397,8 @@ fn portals_json(game: &Game) -> String {    let mut portals: Vec<_> = game.porta
         json_object([
             ("entrance", pose_json(portal.entrance())),
             ("exit", pose_json(portal.exit())),
+            ("entrance_elevation", portal.entrance_elevation().to_string()),
+            ("exit_elevation", portal.exit_elevation().to_string()),
         ])
     }))
 }
@@ -752,6 +754,10 @@ struct DroneDto {
 struct PortalDto {
     entrance: PoseDto,
     exit: PoseDto,
+    #[serde(default)]
+    entrance_elevation: Option<i32>,
+    #[serde(default)]
+    exit_elevation: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -1083,8 +1089,22 @@ impl Game {
         // Every registered portal face is dumped, so replaying each as an
         // entrance reconstructs the exact entrance->exit map.
         for portal in &data.portals {
-            game.portal_geometry
-                .create_portal(pose_from_dto(&portal.entrance), pose_from_dto(&portal.exit));
+            let entrance_pose = pose_from_dto(&portal.entrance);
+            let exit_pose = pose_from_dto(&portal.exit);
+            let entrance_elevation = portal
+                .entrance_elevation
+                .or_else(|| game.terrain.surface_at(entrance_pose.square()))
+                .unwrap_or(crate::game::FLOOR_TOP);
+            let exit_elevation = portal
+                .exit_elevation
+                .or_else(|| game.terrain.surface_at(exit_pose.square()))
+                .unwrap_or(entrance_elevation);
+            game.portal_geometry.create_portal_with_elevations(
+                entrance_pose,
+                exit_pose,
+                entrance_elevation,
+                exit_elevation,
+            );
         }
 
         // Counters aren't serialized; recover them from the highest id in use
@@ -1948,9 +1968,73 @@ pub mod debug {
         Ok(out)
     }
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct GoldenRegion {
+        /// Inclusive screen-buffer square bounds `[x0, y0, x1, y1]`.
+        pub bounds: [i32; 4],
+        /// `"good"`, `"bad"`, or `"ignore"`.
+        pub status: String,
+        pub note: Option<String>,
+        pub linked_issue: Option<String>,
+        pub reason: Option<String>,
+    }
+
+    impl GoldenRegion {
+        pub fn json(&self) -> serde_json::Value {
+            serde_json::json!({
+                "bounds": self.bounds,
+                "status": self.status,
+                "note": self.note,
+                "linked_issue": self.linked_issue,
+                "reason": self.reason,
+            })
+        }
+
+        pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+            let b = value.get("bounds")?.as_array()?;
+            if b.len() != 4 {
+                return None;
+            }
+            let bounds = [
+                b[0].as_i64()? as i32,
+                b[1].as_i64()? as i32,
+                b[2].as_i64()? as i32,
+                b[3].as_i64()? as i32,
+            ];
+            let status = value.get("status")?.as_str()?.to_string();
+            Some(GoldenRegion {
+                bounds,
+                status,
+                note: value.get("note").and_then(|v| v.as_str()).map(str::to_owned),
+                linked_issue: value
+                    .get("linked_issue")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                reason: value.get("reason").and_then(|v| v.as_str()).map(str::to_owned),
+            })
+        }
+
+        fn contains_screen_square(&self, x: i32, y: i32) -> bool {
+            x >= self.bounds[0]
+                && x <= self.bounds[2]
+                && y >= self.bounds[1]
+                && y <= self.bounds[3]
+        }
+    }
+
+    pub fn approval_regions(entry: &serde_json::Value) -> Vec<GoldenRegion> {
+        entry
+            .get("regions")
+            .and_then(|v| v.as_array())
+            .map(|items| items.iter().filter_map(GoldenRegion::from_json).collect())
+            .unwrap_or_default()
+    }
+
     /// The two-sided fixture check: for every solved capture with a
     /// `screen.pre-fix.txt`, the headless render must match the blessed
-    /// `screen.txt` **and** differ from `screen.pre-fix.txt`. The second half is
+    /// `screen.txt` **and** differ from `screen.pre-fix.txt`. If a human
+    /// approval exists, the approved copy is the reference and `bad`/`ignore`
+    /// regions carve out known exceptions. The second half is
     /// what makes a regression test non-vacuous — a fixture that renders the
     /// same before and after proves nothing. With no `dirs`, walks
     /// `issues/solved/*/snapshot`.
@@ -1974,21 +2058,63 @@ pub mod debug {
                 continue;
             }
             let rendered = parse_screen_text(&render_snapshot_headless(dir)?)?;
-            let fixed = parse_screen_text_file(&fixed_path)?;
+            let latest = latest_approval(dir);
+            let (reference_path, regions, approved) = match latest.as_ref() {
+                Some(entry) => {
+                    let copy = entry.get("saved_copy").and_then(|v| v.as_str()).unwrap_or("");
+                    let path = if copy.is_empty() { fixed_path.clone() } else { dir.join(copy) };
+                    (path, approval_regions(entry), true)
+                }
+                None => (fixed_path.clone(), Vec::new(), false),
+            };
+            let fixed = parse_screen_text_file(&reference_path)?;
             let pre_fix = parse_screen_text_file(&pre_fix_path)?;
             checked += 1;
-            let matches_fixed = rendered == fixed;
+            let diffs = diff_cells(&fixed, &rendered);
+            let mut gated_diffs = Vec::new();
+            let mut bad_diffs = 0usize;
+            let mut ignored_diffs = 0usize;
+            for diff in &diffs {
+                let sx = (diff.col / 2) as i32;
+                let sy = diff.row as i32;
+                let status = regions
+                    .iter()
+                    .filter(|region| region.contains_screen_square(sx, sy))
+                    .map(|region| region.status.as_str())
+                    .min_by_key(|status| match *status {
+                        "ignore" => 0,
+                        "bad" => 1,
+                        "good" => 2,
+                        _ => 3,
+                    });
+                match status {
+                    Some("ignore") => ignored_diffs += 1,
+                    Some("bad") => bad_diffs += 1,
+                    _ => gated_diffs.push(diff),
+                }
+            }
+            // Legacy fixtures without approval still compare against screen.txt;
+            // approved fixtures fail only on cells outside bad/ignore regions.
+            let matches_fixed = gated_diffs.is_empty();
             let differs_from_pre_fix = rendered != pre_fix;
             if matches_fixed && differs_from_pre_fix {
                 out.push_str(&format!(
-                    "OK {} ({} cells differ from pre-fix)\n",
+                    "OK {} ({} cells differ from pre-fix{}{}{})\n",
                     dir.display(),
-                    diff_cells(&pre_fix, &rendered).len()
+                    diff_cells(&pre_fix, &rendered).len(),
+                    if approved { "; approved reference" } else { "" },
+                    if bad_diffs > 0 { format!("; {bad_diffs} known-bad diff cells") } else { String::new() },
+                    if ignored_diffs > 0 { format!("; {ignored_diffs} ignored diff cells") } else { String::new() },
                 ));
             } else {
                 failures += 1;
                 if !matches_fixed {
-                    out.push_str(&format!("FAIL {}: render != screen.txt\n", dir.display()));
+                    out.push_str(&format!(
+                        "FAIL {}: render != {} ({} gated cells differ)\n",
+                        dir.display(),
+                        reference_path.display(),
+                        gated_diffs.len()
+                    ));
                 }
                 if !differs_from_pre_fix {
                     out.push_str(&format!(
@@ -2944,6 +3070,15 @@ pub mod debug {
         reviewer: &str,
         note: &str,
     ) -> Result<String, String> {
+        record_snapshot_approval_with_regions(dir, reviewer, note, &[])
+    }
+
+    pub fn record_snapshot_approval_with_regions(
+        dir: &Path,
+        reviewer: &str,
+        note: &str,
+        regions: &[GoldenRegion],
+    ) -> Result<String, String> {
         let screen_path = dir.join("screen.txt");
         let contents = std::fs::read_to_string(&screen_path)
             .map_err(|error| format!("Could not read {}: {error}", screen_path.display()))?;
@@ -2970,6 +3105,7 @@ pub mod debug {
             "approved_at": approved_at,
             "note": note,
             "saved_copy": format!("approved/{copy_name}"),
+            "regions": regions.iter().map(GoldenRegion::json).collect::<Vec<_>>(),
         }));
         let body = serde_json::json!({ "approvals": entries });
         let body = serde_json::to_string_pretty(&body)
@@ -2986,6 +3122,15 @@ pub mod debug {
     /// Approve `dir/screen.txt` after checking it matches the current headless
     /// render, so an un-blessed stale fixture cannot be marked approved.
     pub fn approve_snapshot(dir: &Path, reviewer: &str, note: &str) -> Result<String, String> {
+        approve_snapshot_with_regions(dir, reviewer, note, &[])
+    }
+
+    pub fn approve_snapshot_with_regions(
+        dir: &Path,
+        reviewer: &str,
+        note: &str,
+        regions: &[GoldenRegion],
+    ) -> Result<String, String> {
         let rendered = render_snapshot_headless(dir)?;
         let expected = parse_screen_text_file(&dir.join("screen.txt"))?;
         let actual = parse_screen_text(&rendered)?;
@@ -2995,7 +3140,7 @@ pub mod debug {
                 dir.join("screen.txt").display()
             ));
         }
-        record_snapshot_approval(dir, reviewer, note)
+        record_snapshot_approval_with_regions(dir, reviewer, note, regions)
     }
 
     /// One-line approval status for `dir`: `None` if it was never approved.
@@ -3808,6 +3953,59 @@ pub mod debug {
 
             let verbose = format_review_step(2, "removed pieces[0]", &game, &anchor, true, false);
             assert!(verbose.contains("explain ("), "{verbose}");
+        }
+
+        #[test]
+        fn verified_issue_respects_approved_bad_regions() {
+            use euclid::point2;
+            use utility::STEP_RIGHT;
+
+            let mut game = set_up_game_with_player();
+            game.world_time = game.world_start_time;
+            let dir = write_loaded_temp_snapshot(&game, "region_verify");
+            bless_snapshot(&dir).expect("bless candidate");
+
+            // A valid, distinct pre-fix render.
+            let mut other = set_up_10x10_game();
+            other.place_player(point2(3, 3));
+            other.world_time = other.world_start_time;
+            let other_dir = write_loaded_temp_snapshot(&other, "region_verify_pre");
+            let pre = render_snapshot_headless(&other_dir).expect("pre-fix render");
+            std::fs::write(dir.join("screen.pre-fix.txt"), pre).unwrap();
+            std::fs::remove_dir_all(&other_dir).ok();
+
+            // Changing the state makes the current render differ from the
+            // approved copy.
+            game.place_block(game.player_square() + STEP_RIGHT);
+            game.world_time = game.world_start_time;
+            std::fs::write(
+                dir.join("game_state.json"),
+                game_state_json(&game, Some("test")),
+            )
+            .unwrap();
+
+            let full = GoldenRegion {
+                bounds: [0, 0, 1000, 1000],
+                status: "bad".to_string(),
+                note: Some("known".to_string()),
+                linked_issue: None,
+                reason: None,
+            };
+            record_snapshot_approval_with_regions(&dir, "tester", "", &[full]).unwrap();
+            let out = verify_issues(&[dir.clone()]).expect("known-bad diffs are exempt");
+            assert!(out.contains("known-bad"), "{out}");
+
+            // A region that does not cover the changed area cannot exempt it.
+            let unrelated = GoldenRegion {
+                bounds: [0, 0, 0, 0],
+                status: "bad".to_string(),
+                note: None,
+                linked_issue: None,
+                reason: None,
+            };
+            record_snapshot_approval_with_regions(&dir, "tester", "", &[unrelated]).unwrap();
+            assert!(verify_issues(&[dir.clone()]).is_err());
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 }

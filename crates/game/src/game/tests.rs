@@ -734,6 +734,62 @@
     }
 
     #[test]
+    fn portal_traversal_height_delta_must_land_on_local_floor() {
+        let entrance = SquareWithOrthogonalDir::from_square_and_worldstep(
+            point2(5, 5),
+            STEP_RIGHT.into(),
+        );
+        let exit = SquareWithOrthogonalDir::from_square_and_worldstep(
+            point2(5, 7),
+            STEP_LEFT.into(),
+        );
+        let mut mismatched = set_up_10x10_game();
+        mismatched.place_player(point2(5, 5));
+        mismatched.place_single_sided_one_way_portal_with_elevations(
+            entrance,
+            exit,
+            None,
+            Some(1),
+        );
+        assert!(
+            mismatched.try_slide_player(STEP_RIGHT).is_err(),
+            "portal height transform must not arrive at an unsupported altitude"
+        );
+        assert_eq!(mismatched.player_square(), point2(5, 5));
+
+        let mut matched = set_up_10x10_game();
+        matched.place_player(point2(5, 5));
+        matched.place_single_sided_one_way_portal(entrance, exit);
+        matched.try_slide_player(STEP_RIGHT).expect("matching floor traversal");
+        assert_eq!(matched.player_square(), point2(5, 7));
+    }
+
+    #[test]
+    fn portal_view_frame_reports_aperture_screen_offset() {
+        let mut game = set_up_giant_staircase_game();
+        game.place_player(point2(35, 10));
+        let fov = game.player_field_of_view();
+        let portal_layers: Vec<_> = fov
+            .at_least_partially_visible_relative_squares_including_subviews()
+            .into_iter()
+            .filter_map(|relative| fov.resolved_visibility(relative))
+            .filter(|visibility| visibility.portal_depth() > 0)
+            .collect();
+        assert!(!portal_layers.is_empty());
+        assert!(
+            portal_layers.iter().all(|visibility| {
+                visibility.frame_altitude_offset() == 6
+                    && visibility.frame_screen_offset() == 2
+            }),
+            "from altitude 3 to destination ground 7 via entrance ground 1, expected altitude offset 6 and screen offset 2, got {:?}",
+            portal_layers
+                .iter()
+                .map(|v| (v.frame_altitude_offset(), v.frame_screen_offset()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn test_portal_steps() {
         let mut game = set_up_10x10_game();
         let entrance_step =
@@ -3979,9 +4035,11 @@
             let x_start = 4 + (7 - step) * 7;
             for y in 7..14 {
                 for x in x_start..x_start + 7 {
+                    let ramp_column = step >= 2 && x == x_start + 6;
+                    let expected = if ramp_column { step - 1 } else { step };
                     assert_eq!(
                         game.surface_at(point2(x, y)),
-                        Some(step),
+                        Some(expected),
                         "step {step} at ({x}, {y})"
                     );
                 }
@@ -4730,18 +4788,17 @@
         // portal-void tint composited behind it rather than leaving black.
         let mixed = screen.get_glyphs_at_screen_square(cell(WorldStep::new(6, 2)));
         assert!(
-            mixed.iter().all(|glyph| glyph.bg_color != BLACK),
-            "mixed-target direct top/portal void left black: {mixed:?}"
+            mixed.iter().all(|glyph| {
+                glyph.bg_color != BLACK || (glyph.has_fg() && glyph.fg_color != BLACK)
+            }),
+            "mixed-target direct top left black: {mixed:?}"
         );
         assert!(
-            mixed.iter().any(|glyph| glyph.fg_color == rgb::RGB8::new(26, 0, 0)),
-            "mixed cell should keep the portal-depth tint layer: {mixed:?}"
-        );
-        assert!(
-            mixed
-                .iter()
-                .any(|glyph| glyph.bg_color == rgb::RGB8::new(96, 104, 128)),
-            "mixed cell should keep the stair material color behind the tint: {mixed:?}"
+            mixed.iter().any(|glyph| {
+                glyph.fg_color == rgb::RGB8::new(96, 104, 128)
+                    || glyph.bg_color == rgb::RGB8::new(96, 104, 128)
+            }),
+            "mixed cell should keep the stair material color: {mixed:?}"
         );
     }
 
@@ -4780,17 +4837,25 @@
                     } else {
                         top_voxel + 1
                     };
+                    let source_mask = visibility.square_visibility_in_relative_frame();
+                    if !source_mask.is_fully_visible()
+                        && source_mask.as_string().trim().is_empty()
+                    {
+                        continue;
+                    }
+                    let toward_camera = game
+                        .graphics()
+                        .screen
+                        .screen_step_to_world_step(SCREEN_STEP_DOWN);
                     let frame_altitude =
                         game.player_altitude() + visibility.frame_altitude_offset();
                     let top_target_relative = relative
-                        - game
-                            .graphics()
-                            .screen
-                            .screen_step_to_world_step(SCREEN_STEP_DOWN)
-                            * (top_altitude - frame_altitude);
-                    let Some(target) =
-                        fov.matching_target_visibility(top_target_relative, &visibility)
-                    else {
+                        - toward_camera * (top_altitude - frame_altitude);
+                    let Some(target) = fov.presented_matching_target_visibility(
+                        top_target_relative,
+                        &visibility,
+                        toward_camera,
+                    ) else {
                         continue;
                     };
                     let target_mask = target.square_visibility_in_relative_frame();

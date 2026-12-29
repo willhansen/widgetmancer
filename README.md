@@ -87,8 +87,12 @@ appends the note to `issue.md` under a dated `## Appended note` header (an empty
 note is skipped) and moves on; `Ctrl+G` re-blesses a solved golden's current
 render (press twice to confirm); `Ctrl+R` toggles its last-approved reference
 pane; `Ctrl+P` cancels; `PageUp`/`PageDown` scroll the document.
-`./issue-review goldens` pages saved solved goldens with current-render and
-approval status.
+`./issue-review goldens` opens solved goldens interactively: the image pane
+supports drag-to-create regions (`Tab` focuses it), `g`/`b`/`i` mark the
+selected region good/bad/ignore, `x` removes it, and `Ctrl+G` approves the
+current render (with the current regions) as the new archived golden after
+confirmation. Issue text is split into human-authored `issue.md` and
+LLM-generated `analysis.md`; both are shown labeled in the document pane.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
 command is `cargo run -p game --features debug-tools --bin issue_review --`.

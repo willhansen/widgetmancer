@@ -82,7 +82,7 @@ fn usage_text() -> &'static str {
      ./snapshot-tool --help | -h | help   print this help and exit 0\n\
      \n\
      bless <dir>          overwrite <dir>/screen.txt with the render\n\
-     approve <dir> [--reviewer NAME] [--note TEXT]\n\
+     approve <dir> [--reviewer NAME] [--note TEXT] [--regions JSON]\n\
                           record human approval and archive screen bytes\n\
      approvals [<dir>...] list approved / changed-since-approval fixtures\n\
      review-golden        page all solved golden screens plus changed approvals\n\
@@ -399,6 +399,7 @@ fn main() -> ExitCode {
                 .or_else(|_| std::env::var("USERNAME"))
                 .unwrap_or_else(|_| "unknown".to_string());
             let mut note = String::new();
+            let mut regions_path: Option<PathBuf> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -410,10 +411,38 @@ fn main() -> ExitCode {
                         note = args[i + 1].clone();
                         i += 2;
                     }
+                    "--regions" if i + 1 < args.len() => {
+                        regions_path = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
                     _ => return usage(),
                 }
             }
-            match debug::approve_snapshot(&dir, &reviewer, &note) {
+            let regions: Vec<debug::GoldenRegion> = match regions_path {
+                Some(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(value) => value
+                            .as_array()
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(debug::GoldenRegion::from_json)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        Err(error) => {
+                            eprintln!("error: bad regions JSON {}: {error}", path.display());
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!("error: could not read {}: {error}", path.display());
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => Vec::new(),
+            };
+            match debug::approve_snapshot_with_regions(&dir, &reviewer, &note, &regions) {
                 Ok(message) => {
                     println!("{message}");
                     ExitCode::SUCCESS

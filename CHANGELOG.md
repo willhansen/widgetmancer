@@ -9,6 +9,126 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Interactive golden review UI with region approvals
+
+### tooling: add interactive golden region marking and region-aware approval
+
+- Replaced the non-interactive `issue_review goldens` pager with the review TUI
+  over solved goldens; shows human `issue.md` and LLM `analysis.md` labeled in
+  the document pane.
+- Added mouse-drag screen-square region creation in the current image pane,
+  Tab focus switching to the image, `g`/`b`/`i` status marking, `x` removal,
+  region tint overlays, and a selected-region status line.
+- `Ctrl+G` now confirms and atomically blesses the current render and records
+  a region-aware human approval using the current bad/ignore regions; first
+  press summarizes changed cells and region counts.
+- Added region-aware verification tests and updated README /
+  `docs/ISSUE_REVIEW_PLAN.md`; workspace tests and all 47 fixtures pass.
+
+---
+
+## 2026-12-29 — Split human/LLM issue notes and add region-scoped golden approvals
+
+### docs(tooling): split issue files and support golden approval regions
+
+- Migrated all issue captures to human-only `issue.md` (Description,
+  Flagged regions, Appended notes) and LLM-only `analysis.md` (hypotheses,
+  root causes, investigations, resolutions, re-bless notes); `issue_review`
+  displays both clearly labeled in the document pane.
+- Added `GoldenRegion` entries (`good`/`bad`/`ignore`, bounds, note, optional
+  linked issue/reason) to snapshot approval records, serialized under
+  `approval.json`.
+- `verify-issues` now compares approved goldens against the archived approved
+  copy and gates only differences outside `bad`/`ignore` regions; bad-region
+  diffs are reported as known-bad and ignore-region diffs are excluded.
+- Added `snapshot-tool approve --regions <json>` and
+  `approve_snapshot_with_regions` / `record_snapshot_approval_with_regions`
+  APIs for region-aware approval.
+- Interactive region-marking UI and fixture recovery triage remain follow-up
+  work.
+
+---
+
+## 2026-12-28 — Implement portal elevations, traversal height delta, and presented FOV masks
+
+### game: add portal face elevations and presented portal visibility
+
+- Added absolute `entrance_elevation` / `exit_elevation` to directional portals,
+  resolving defaults from local supporting floor at placement, applying optional
+  map-op `entrance_z` / `exit_z`, and serializing/loading them in snapshots
+  (older snapshots derive missing elevations from terrain).
+- Portal traversal now carries the height delta from crossed portals and
+  validates the transformed arrival altitude against local supporting floor;
+  mismatched or void exits are rejected normally.
+- Added per-frame presentation metadata (`frame_screen_offset`, `frame_ground`
+  via effective altitude minus screen offset, and `ViewFrame.screen_offset`)
+  propagated through recursive FOV results, diagnostics, and starfield.
+- Added presented visibility lookup keyed by map cell shifted by each frame’s
+  screen offset; terrain tops/walls, supplemental walls, portal-void background,
+  and starfield now query presented ownership so portal terrain and aperture
+  masks move together.
+- Updated regression expectations for the new ramp/presentation model, added
+  portal height-delta and screen-offset tests, and re-blessed solved portal
+  fixtures 0035, 0044, and 0058. Workspace tests and all 47 issue fixtures pass.
+
+---
+
+## 2026-12-28 — Model ramps as pass-through voxels above supporting floor
+
+### game: make ramps non-solid voxels painted on supporting floor
+
+- Ramps are now a pass-through voxel volume whose bottom face renders as a
+  floor glyph on the required solid floor directly beneath it; placing a ramp
+  removes a previously solid voxel in that volume and asserts support below.
+- Removed ramp surface-altitude special cases from player altitude, walls,
+  rims, and the renderer: `surface_at` now naturally reports the supporting
+  floor altitude for ramp squares.
+- Kept the local movement rule: being on a ramp allows stepping up one block to
+  an adjacent surface.
+- Updated ramp map-op expectations and the giant-staircase layout test; all
+  workspace tests pass and 20 affected solved fixtures were re-blessed.
+
+---
+
+## 2026-12-28 — Document ramp voxels and portal elevation model
+
+### docs: add ramp voxel and portal elevation rules to FOV guide
+
+- Documented ramps as non-solid pass-through voxels above supporting floor,
+  rendered as a single bottom-face floor glyph, with local one-block step-up
+  movement.
+- Added a portal elevation/traversal section: explicit/default face elevation,
+  portal pose transform with height delta, portal-agnostic local step rules,
+  local support deciding traversability, view-only void exits, frame camera
+  altitude and aperture projection moving masks/terrain together, and the
+  current no-finite-opening-height limitation.
+
+---
+
+## 2026-12-28 — Track portal elevation and edge captures 0064/0065
+
+### docs(issues): add captures 0064 and 0065
+
+- Recorded the staircase portal captures for the still-floating portal
+  entrance/edge artifact (`0064`) and the partial portal-edge cut (`0065`).
+
+---
+
+## 2026-12-28 — Revert destination-anchored portal elevation change
+
+### game: revert portal frame destination-ground anchoring
+
+- Reverted `8ddf9e8`: anchoring portal frames to absolute destination ground
+  aligned terrain with unshifted map cells but ignored the portal aperture's
+  own vertical screen offset (viewer altitude minus entrance ground), leaving
+  portal images floating above ground (`0064`) and edge masks mismatched
+  (`0065`).
+- Restored the previous relative portal altitude accumulation until the
+  aperture mask/ownership shift is implemented consistently with destination
+  terrain projection.
+
+---
+
 ## 2026-12-28 — Share ramp floor rules across renderer passes
 
 ### game: centralize ramp surface altitude and wall exposure checks

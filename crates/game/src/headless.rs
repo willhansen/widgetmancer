@@ -960,6 +960,7 @@ fn fov_probe_value(game: &Game, x: usize, y: usize) -> Result<Value, String> {
                 "absolute_square": [v.absolute_square().x, v.absolute_square().y],
                 "rotation_quarter_turns": v.portal_rotation_from_relative_to_absolute().quarter_turns(),
                 "frame_altitude_offset": v.frame_altitude_offset(),
+                "frame_screen_offset": v.frame_screen_offset(),
                 "fully_visible": v.square_visibility_in_absolute_frame().is_fully_visible(),
             })).collect::<Vec<_>>(),
         }));

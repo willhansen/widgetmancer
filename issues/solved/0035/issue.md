@@ -10,7 +10,3 @@ view shifted as though player stepped down, but the player icon is still at the 
 ## Flagged regions
 
 1. world(34, 4)..(42, 16) — screen(21, 22)..(29, 34)
-
-## Resolution (2026-12-27)
-
-Fixed by drawing the player at the visible center on ramp altitude and rendering sloped ramp side faces.

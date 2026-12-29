@@ -14,7 +14,3 @@ Why is this portal edge not smooth?
 ## Appended note (2026-12-27)
 
 fixed
-
-## Resolution (2026-12-27)
-
-Human review confirmed the portal edge is fixed.

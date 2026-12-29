@@ -99,15 +99,41 @@ fn main() -> std::process::ExitCode {
             }
             i += 1;
         }
-        let report = match debug::golden_review_report_in(&base) {
-            Ok(report) => report,
+        let snapshot_dirs = match debug::all_solved_snapshot_dirs_in(&base) {
+            Ok(dirs) => dirs,
             Err(error) => {
                 eprintln!("error: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
-        return match debug::page_text(&report) {
-            Ok(()) => std::process::ExitCode::SUCCESS,
+        let issue_dirs: Vec<PathBuf> = snapshot_dirs
+            .iter()
+            .filter_map(|snapshot| snapshot.parent().map(Path::to_path_buf))
+            .collect();
+        if issue_dirs.is_empty() {
+            eprintln!("error: no solved golden snapshots found");
+            return std::process::ExitCode::FAILURE;
+        }
+        let mut views = Vec::new();
+        for issue_dir in &issue_dirs {
+            match load_view(issue_dir) {
+                Ok(view) => views.push(view),
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+        }
+        let mut app = ReviewApp::new_golden(views);
+        return match run_tui(&mut app) {
+            Ok(outcomes) => {
+                for outcome in &outcomes {
+                    if !matches!(outcome, NoteOutcome::Skipped { .. }) {
+                        println!("{outcome}");
+                    }
+                }
+                std::process::ExitCode::SUCCESS
+            }
             Err(error) => {
                 eprintln!("error: {error}");
                 std::process::ExitCode::FAILURE
@@ -190,7 +216,8 @@ struct IssueView {
     approval_detail: String,
     approved: Option<Vec<Vec<Glyph>>>,
     regions: Vec<Region>,
-    /// The issue's `issue.md`, shown (re-flowed) beside the pictures.
+    golden_regions: Vec<debug::GoldenRegion>,
+    /// The issue's human notes plus LLM analysis, shown beside the pictures.
     document: String,
 }
 
@@ -436,9 +463,13 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
     let matches_golden = before == after;
     let (approval_state, approval_detail, approved) =
         approval_fields(&snapshot_dir, &saved_text)?;
-    let raw_document = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap_or_default();
+    let golden_regions = debug::latest_approval(&snapshot_dir)
+        .map(|entry| debug::approval_regions(&entry))
+        .unwrap_or_default();
+    let raw_human = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap_or_default();
+    let raw_analysis = std::fs::read_to_string(issue_dir.join("analysis.md")).unwrap_or_default();
     let document = format!(
-        "Status: {}; {}; {}\nHuman approval: {}\n\n{raw_document}",
+        "Status: {}; {}; {}\nHuman approval: {}\n\n=== HUMAN NOTES (issue.md) ===\n{raw_human}{}",
         if solved { "SOLVED" } else { "OPEN" },
         if matches_golden {
             "current render matches saved golden"
@@ -447,6 +478,11 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
         },
         approval_state,
         approval_detail,
+        if raw_analysis.is_empty() {
+            String::new()
+        } else {
+            format!("\n=== LLM ANALYSIS (analysis.md — not human-approved) ===\n{raw_analysis}")
+        }
     );
     Ok(IssueView {
         number,
@@ -459,6 +495,7 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
         approval_detail,
         approved,
         regions,
+        golden_regions,
         document,
     })
 }
@@ -564,20 +601,49 @@ fn in_region(regions: &[Region], cx: usize, cy: usize) -> bool {
 /// (capture with the flagged regions tinted), and `after` (clean current
 /// render). Only the marked pane carries the region tint, so `before` and
 /// `after` can be compared directly.
+fn golden_region_tint(region: &debug::GoldenRegion) -> (RGB8, usize) {
+    match region.status.as_str() {
+        "good" => (RGB8::new(60, 220, 90), 1),
+        "bad" => (RGB8::new(255, 80, 60), 2),
+        "ignore" => (RGB8::new(140, 140, 140), 0),
+        _ => (FLAG_TINT, 3),
+    }
+}
+
+fn in_golden_region(regions: &[debug::GoldenRegion], cx: usize, cy: usize) -> Option<(RGB8, usize)> {
+    let sx = (cx / 2) as i32;
+    let sy = cy as i32;
+    regions
+        .iter()
+        .rev()
+        .find(|region| {
+            sx >= region.bounds[0]
+                && sx <= region.bounds[2]
+                && sy >= region.bounds[1]
+                && sy <= region.bounds[3]
+        })
+        .map(golden_region_tint)
+}
+
 fn build_panes(
     before: &[Vec<Glyph>],
     after: &[Vec<Glyph>],
     crop: &Crop,
     regions: &[Region],
+    golden_regions: &[debug::GoldenRegion],
 ) -> ([Vec<Vec<Glyph>>; 3], u16, u16) {
     let width = crop.width();
     let height = crop.height();
-    let build = |source: &[Vec<Glyph>], with_regions: bool| {
+    let build = |source: &[Vec<Glyph>], with_regions: bool, only_golden: bool| {
         let mut pane = vec![vec![blank_glyph(); height]; width];
         for cx in crop.x0..crop.x1 {
             for cy in crop.y0..crop.y1 {
                 let mut glyph = source[cx][cy];
-                if with_regions && in_region(regions, cx, cy) {
+                if let Some((color, strength)) = in_golden_region(golden_regions, cx, cy) {
+                    if strength > 0 {
+                        glyph = tint_glyph(glyph, color, 0.35 * strength as f32);
+                    }
+                } else if with_regions && !only_golden && in_region(regions, cx, cy) {
                     glyph = tint_glyph(glyph, FLAG_TINT, FLAG_STRENGTH);
                 }
                 pane[cx - crop.x0][cy - crop.y0] = glyph;
@@ -586,9 +652,9 @@ fn build_panes(
         pane
     };
     let panes = [
-        build(before, false),
-        build(before, true),
-        build(after, false),
+        build(before, false, false),
+        build(before, true, false),
+        build(after, false, false),
     ];
     (panes, width as u16, height as u16)
 }
@@ -656,6 +722,25 @@ enum Action {
     Cancel,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewMode {
+    Open,
+    Golden,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Editor,
+    Image,
+}
+
+struct PaneGeometry {
+    origin: (u16, u16),
+    crop: Crop,
+    width: usize,
+    height: usize,
+}
+
 struct ReviewApp {
     views: Vec<IssueView>,
     index: usize,
@@ -669,10 +754,16 @@ struct ReviewApp {
     term_height: u16,
     last: HashMap<(u16, u16), Glyph>,
     dirty: bool,
+    mode: ReviewMode,
+    focus: Focus,
+    selected_golden_region: Option<usize>,
+    drag_anchor: Option<(i32, i32)>,
+    drag_current: Option<(i32, i32)>,
+    after_pane: Option<PaneGeometry>,
 }
 
 impl ReviewApp {
-    fn new(views: Vec<IssueView>) -> Self {
+    fn new_with_mode(views: Vec<IssueView>, mode: ReviewMode) -> Self {
         let (term_width, term_height) = terminal_size().unwrap_or((120, 40));
         ReviewApp {
             views,
@@ -686,7 +777,21 @@ impl ReviewApp {
             term_height,
             last: HashMap::new(),
             dirty: true,
+            mode,
+            focus: if mode == ReviewMode::Golden { Focus::Image } else { Focus::Editor },
+            selected_golden_region: None,
+            drag_anchor: None,
+            drag_current: None,
+            after_pane: None,
         }
+    }
+
+    fn new(views: Vec<IssueView>) -> Self {
+        Self::new_with_mode(views, ReviewMode::Open)
+    }
+
+    fn new_golden(views: Vec<IssueView>) -> Self {
+        Self::new_with_mode(views, ReviewMode::Golden)
     }
 
     fn current(&self) -> &IssueView {
@@ -701,6 +806,10 @@ impl ReviewApp {
         self.show_approved = false;
         self.rebless_armed = false;
         self.message = None;
+        self.selected_golden_region = None;
+        self.drag_anchor = None;
+        self.drag_current = None;
+        self.after_pane = None;
         self.last.clear();
         self.dirty = true;
         self.index < self.views.len()
@@ -717,35 +826,176 @@ impl ReviewApp {
             view.approval_state = state;
             view.approval_detail = detail;
             view.approved = approved;
+            view.golden_regions = debug::latest_approval(&snapshot_dir)
+                .map(|entry| debug::approval_regions(&entry))
+                .unwrap_or_default();
             if view.approved.is_none() {
                 self.show_approved = false;
             }
         }
     }
 
-    fn rebless_current(&mut self) {
+    fn approve_current(&mut self) {
         if !self.current().solved {
-            self.message = Some("re-bless is only available for solved goldens".to_string());
+            self.message = Some("approval is only available for solved goldens".to_string());
             return;
         }
         let issue_dir = self.current().issue_dir.clone();
         let snapshot_dir = issue_dir.join("snapshot");
-        match debug::bless_snapshot(&snapshot_dir) {
-            Ok(path) => {
+        let regions = self.current().golden_regions.clone();
+        let reviewer = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "human".to_string());
+        let result = debug::bless_snapshot(&snapshot_dir).and_then(|_| {
+            debug::approve_snapshot_with_regions(&snapshot_dir, &reviewer, "", &regions)
+        });
+        match result {
+            Ok(_) => {
                 let view = &mut self.views[self.index];
                 view.before = view.after.clone();
                 view.matches_golden = true;
                 self.refresh_approval();
                 let state = self.current().approval_state.clone();
                 self.message = Some(format!(
-                    "blessed current render into {}; human approval: {state}",
-                    path.display()
+                    "approved current render as golden; approval: {state}"
                 ));
             }
             Err(error) => {
-                self.message = Some(format!("bless failed: {error}"));
+                self.message = Some(format!("approval failed: {error}"));
             }
         }
+    }
+
+    fn changed_cell_count(&self) -> usize {
+        let view = self.current();
+        let mut count = 0;
+        for (col, (a, b)) in view.before.iter().zip(view.after.iter()).enumerate() {
+            for (row, (ga, gb)) in a.iter().zip(b.iter()).enumerate() {
+                let _ = (col, row);
+                if ga != gb {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    fn pane_screen_square(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
+        let pane = self.after_pane.as_ref()?;
+        let local_x = (term_x.saturating_sub(1)).checked_sub(pane.origin.0)? as usize;
+        let local_y = (term_y.saturating_sub(1)).checked_sub(pane.origin.1)? as usize;
+        if local_x >= pane.width || local_y >= pane.height {
+            return None;
+        }
+        let char_x = pane.crop.x0 + local_x;
+        let row = pane.crop.y0 + local_y;
+        Some(((char_x / 2) as i32, row as i32))
+    }
+
+    fn golden_region_at(&self, sx: i32, sy: i32) -> Option<usize> {
+        self.current().golden_regions.iter().rposition(|region| {
+            sx >= region.bounds[0]
+                && sx <= region.bounds[2]
+                && sy >= region.bounds[1]
+                && sy <= region.bounds[3]
+        })
+    }
+
+    fn handle_golden_mouse(&mut self, me: termion::event::MouseEvent) -> Action {
+        use termion::event::{MouseButton, MouseEvent};
+        match me {
+            MouseEvent::Press(MouseButton::Left, x, y) => {
+                let Some((sx, sy)) = self.pane_screen_square(x, y) else {
+                    return Action::None;
+                };
+                if let Some(index) = self.golden_region_at(sx, sy) {
+                    self.selected_golden_region = Some(index);
+                    self.drag_anchor = None;
+                    let region = &self.current().golden_regions[index];
+                    self.message = Some(format!(
+                        "selected region #{} {} [{},{},{},{}]",
+                        index + 1,
+                        region.status,
+                        region.bounds[0],
+                        region.bounds[1],
+                        region.bounds[2],
+                        region.bounds[3]
+                    ));
+                } else {
+                    self.drag_anchor = Some((sx, sy));
+                    self.drag_current = Some((sx, sy));
+                    self.selected_golden_region = None;
+                }
+                Action::Redraw
+            }
+            MouseEvent::Hold(x, y) => {
+                if self.drag_anchor.is_some() {
+                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
+                        self.drag_current = Some((sx, sy));
+                        return Action::Redraw;
+                    }
+                }
+                Action::None
+            }
+            MouseEvent::Release(x, y) => {
+                if let Some(anchor) = self.drag_anchor.take() {
+                    let current = self
+                        .pane_screen_square(x, y)
+                        .or(self.drag_current)
+                        .unwrap_or(anchor);
+                    self.drag_current = None;
+                    let bounds = [
+                        anchor.0.min(current.0),
+                        anchor.1.min(current.1),
+                        anchor.0.max(current.0),
+                        anchor.1.max(current.1),
+                    ];
+                    let view = &mut self.views[self.index];
+                    view.golden_regions.push(debug::GoldenRegion {
+                        bounds,
+                        status: "bad".to_string(),
+                        note: None,
+                        linked_issue: None,
+                        reason: None,
+                    });
+                    self.selected_golden_region = Some(view.golden_regions.len() - 1);
+                    self.message = Some(format!(
+                        "new bad region #{}, bounds {bounds:?}; g=good b=bad i=ignore x=remove",
+                        view.golden_regions.len()
+                    ));
+                    return Action::Redraw;
+                }
+                Action::None
+            }
+            MouseEvent::Press(MouseButton::Right, x, y) => {
+                if let Some((sx, sy)) = self.pane_screen_square(x, y) {
+                    if let Some(index) = self.golden_region_at(sx, sy) {
+                        self.current_mut().golden_regions.remove(index);
+                        self.selected_golden_region = None;
+                        self.message = Some("removed region".to_string());
+                        return Action::Redraw;
+                    }
+                }
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+
+    fn current_mut(&mut self) -> &mut IssueView {
+        &mut self.views[self.index]
+    }
+
+    fn set_selected_region_status(&mut self, status: &str) -> Action {
+        let Some(index) = self.selected_golden_region else {
+            self.message = Some("no region selected (drag on the image to create one)".to_string());
+            return Action::Redraw;
+        };
+        if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
+            region.status = status.to_string();
+            self.message = Some(format!("region #{} marked {status}", index + 1));
+        }
+        Action::Redraw
     }
 
     fn editor_rect(&self) -> Rect {
@@ -797,24 +1047,71 @@ impl ReviewApp {
         if !matches!(event, Event::Key(Key::Ctrl('g'))) {
             self.rebless_armed = false;
         }
+        if self.mode == ReviewMode::Golden {
+            match &event {
+                Event::Mouse(me) if self.focus == Focus::Image => {
+                    return self.handle_golden_mouse(*me);
+                }
+                _ => {}
+            }
+        }
         match event {
             Event::Key(Key::Ctrl('p'))
             | Event::Key(Key::Ctrl('c'))
             | Event::Key(Key::Esc) => Action::Cancel,
             Event::Key(Key::Ctrl('s')) => Action::Save,
+            Event::Key(Key::Char('\t')) => {
+                self.focus = if self.focus == Focus::Editor {
+                    Focus::Image
+                } else {
+                    Focus::Editor
+                };
+                self.message = Some(match self.focus {
+                    Focus::Editor => "focus: human note editor".to_string(),
+                    Focus::Image => "focus: image/regions (drag=create, g/b/i=status, x=remove)".to_string(),
+                });
+                Action::Redraw
+            }
+            Event::Key(Key::Char('g')) if self.mode == ReviewMode::Golden && self.focus == Focus::Image => {
+                self.set_selected_region_status("good")
+            }
+            Event::Key(Key::Char('b')) if self.mode == ReviewMode::Golden && self.focus == Focus::Image => {
+                self.set_selected_region_status("bad")
+            }
+            Event::Key(Key::Char('i')) if self.mode == ReviewMode::Golden && self.focus == Focus::Image => {
+                self.set_selected_region_status("ignore")
+            }
+            Event::Key(Key::Char('x')) | Event::Key(Key::Backspace) | Event::Key(Key::Delete)
+                if self.mode == ReviewMode::Golden && self.focus == Focus::Image =>
+            {
+                if let Some(index) = self.selected_golden_region.take() {
+                    if index < self.current().golden_regions.len() {
+                        self.current_mut().golden_regions.remove(index);
+                        self.message = Some("removed region".to_string());
+                    }
+                } else {
+                    self.message = Some("no region selected".to_string());
+                }
+                Action::Redraw
+            }
             Event::Key(Key::Ctrl('g')) => {
                 if !self.current().solved {
                     self.rebless_armed = false;
                     self.message =
-                        Some("re-bless is only available for solved goldens".to_string());
+                        Some("approval is only available for solved goldens".to_string());
                 } else if self.rebless_armed {
                     self.rebless_armed = false;
-                    self.rebless_current();
+                    self.approve_current();
                 } else {
                     self.rebless_armed = true;
-                    self.message = Some(
-                        "press Ctrl+G again to re-bless current render into screen.txt".to_string(),
-                    );
+                    let view = self.current();
+                    let bad = view.golden_regions.iter().filter(|r| r.status == "bad").count();
+                    let unlinked = view.golden_regions.iter().filter(|r| r.status == "bad" && r.linked_issue.is_none()).count();
+                    let ignore = view.golden_regions.iter().filter(|r| r.status == "ignore").count();
+                    let changed = self.changed_cell_count();
+                    self.message = Some(format!(
+                        "Approve current? {changed} changed cells; {bad} bad ({unlinked} unlinked), {ignore} ignore. Press Ctrl+G again to confirm"
+                    ));
                 }
                 Action::Redraw
             }
@@ -890,8 +1187,13 @@ impl ReviewApp {
             pane_height,
             focus_rect(&view.regions),
         );
-        let (panes, pane_width, pane_height) =
-            build_panes(active_before, &view.after, &crop, &view.regions);
+        let (panes, pane_width, pane_height) = build_panes(
+            active_before,
+            &view.after,
+            &crop,
+            &view.regions,
+            &view.golden_regions,
+        );
         let pane_width = pane_width as usize;
         let pane_height = pane_height as usize;
         let origins: Vec<(u16, u16)> = if side_by_side {
@@ -901,6 +1203,12 @@ impl ReviewApp {
                 .map(|i| (0u16, 2 + i as u16 * (pane_height as u16 + 1)))
                 .collect()
         };
+        self.after_pane = Some(PaneGeometry {
+            origin: origins[2],
+            crop,
+            width: pane_width,
+            height: pane_height,
+        });
 
         let labels = if show_approved {
             ["last-approved", "last-approved-marked", "after"]
@@ -932,7 +1240,11 @@ impl ReviewApp {
             EDITOR_COLORS,
         );
         let help = self.message.clone().unwrap_or_else(|| {
-            " magenta: flagged regions  pgup/pgdn: doc  ^S: save&next  ^G: re-bless  ^R: approved ref  ^P: cancel".to_string()
+            if self.mode == ReviewMode::Golden {
+                " tab: image/editor  drag: region  g/b/i: status  x: remove  ^G: approve  ^R: approved ref  ^S: note & next  ^P: quit".to_string()
+            } else {
+                " magenta: flagged regions  pgup/pgdn: doc  ^S: save&next  ^G: approve  ^R: approved ref  ^P: cancel".to_string()
+            }
         });
         self.put_line(
             &mut cells,
@@ -1204,6 +1516,12 @@ mod tests {
             term_height: 24,
             last: HashMap::new(),
             dirty: false,
+            mode: ReviewMode::Open,
+            focus: Focus::Editor,
+            selected_golden_region: None,
+            drag_anchor: None,
+            drag_current: None,
+            after_pane: None,
         };
         app.resize(100, 30);
         assert_eq!((app.term_width, app.term_height), (100, 30));
@@ -1231,6 +1549,7 @@ mod tests {
             approval_detail: "not yet human-approved".to_string(),
             approved: None,
             regions: Vec::new(),
+            golden_regions: Vec::new(),
             document: String::new(),
         }
     }
@@ -1253,6 +1572,32 @@ mod tests {
         assert!(state.starts_with("CHANGED since tester"));
         assert!(detail.contains("last approved copy"));
         assert!(approved.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn golden_mode_drag_creates_and_edits_regions() {
+        use termion::event::{MouseButton, MouseEvent};
+        let dir = temp_dir("golden_regions");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.views[0].golden_regions = Vec::new();
+        app.after_pane = Some(PaneGeometry {
+            origin: (0, 2),
+            crop: Crop { x0: 0, x1: 20, y0: 0, y1: 10 },
+            width: 20,
+            height: 10,
+        });
+        // Drag from screen square (1,1) to (3,2); terminal coords are 1-based.
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, 3, 4)));
+        app.handle_event(Event::Mouse(MouseEvent::Hold(7, 5)));
+        app.handle_event(Event::Mouse(MouseEvent::Release(7, 5)));
+        assert_eq!(app.views[0].golden_regions.len(), 1);
+        assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 3, 2]);
+        assert_eq!(app.views[0].golden_regions[0].status, "bad");
+        app.handle_event(Event::Key(Key::Char('g')));
+        assert_eq!(app.views[0].golden_regions[0].status, "good");
+        app.handle_event(Event::Key(Key::Char('x')));
+        assert!(app.views[0].golden_regions.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1369,7 +1714,7 @@ mod tests {
         let before: Vec<Vec<Glyph>> = vec![vec![blank_glyph(); height]; width];
         let after = before.clone();
         let crop = Crop { x0: 2, x1: 6, y0: 1, y1: 5 };
-        let (panes, pw, ph) = build_panes(&before, &after, &crop, &[]);
+        let (panes, pw, ph) = build_panes(&before, &after, &crop, &[], &[]);
         assert_eq!((pw as usize, ph as usize), (4, 4));
         assert_eq!(panes[0].len(), panes[1].len());
         assert_eq!(panes[1].len(), panes[2].len());
@@ -1383,7 +1728,7 @@ mod tests {
         let after = before.clone();
         let crop = Crop { x0: 0, x1: width, y0: 0, y1: height };
         let regions = [region((1, 1), (1, 1))];
-        let (panes, _, _) = build_panes(&before, &after, &crop, &regions);
+        let (panes, _, _) = build_panes(&before, &after, &crop, &regions, &[]);
         assert_eq!(panes[0][2][1], blank_glyph(), "before pane is unmarked");
         assert_ne!(panes[1][2][1], blank_glyph(), "marked pane tints the flag");
         assert_eq!(panes[2][2][1], blank_glyph(), "after pane is unmarked");

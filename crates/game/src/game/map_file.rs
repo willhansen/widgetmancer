@@ -96,6 +96,10 @@ pub enum MapOp {
         entrance_dir: MapDir,
         exit: [i32; 2],
         exit_dir: MapDir,
+        #[serde(default)]
+        entrance_z: Option<i32>,
+        #[serde(default)]
+        exit_z: Option<i32>,
     },
     /// A stationary death-cube turret.
     DeathTurret { x: i32, y: i32 },
@@ -236,7 +240,9 @@ impl Game {
                 entrance_dir,
                 exit,
                 exit_dir,
-            } => self.place_double_sided_two_way_portal(
+                entrance_z,
+                exit_z,
+            } => self.place_double_sided_two_way_portal_with_elevations(
                 SquareWithOrthogonalDir::from_square_and_worldstep(
                     point2(entrance[0], entrance[1]),
                     entrance_dir.to_step(),
@@ -245,6 +251,8 @@ impl Game {
                     point2(exit[0], exit[1]),
                     exit_dir.to_step(),
                 ),
+                entrance_z,
+                exit_z,
             ),
             MapOp::DeathTurret { x, y } => self.place_death_turret(point2(x, y)),
             MapOp::Widget { x, y, value } => {
@@ -345,8 +353,8 @@ mod tests {
             "ops": [
                 { "op": "column", "x": 1, "y": 1, "height": 2 },
                 { "op": "ramp", "x": 1, "y": 1, "z": 1 },
-                { "op": "column", "x": 2, "y": 2, "height": 1 },
-                { "op": "ramp", "x": 2, "y": 2, "z": 0, "width": 2, "depth": 2 }
+                { "op": "cuboid", "x": 2, "y": 2, "z": 0, "width": 2, "depth": 2, "height": 1 },
+                { "op": "ramp", "x": 2, "y": 2, "z": 1, "width": 2, "depth": 2 }
             ],
             "player": [1, 1]
         }"#;
@@ -355,9 +363,9 @@ mod tests {
         game.apply_map_file(&map);
 
         assert_eq!(game.ramp_at(point2(1, 1)), Some(1));
-        assert_eq!(game.surface_at(point2(1, 1)), Some(2));
-        assert_eq!(game.ramp_at(point2(2, 2)), Some(0));
-        assert_eq!(game.ramp_at(point2(3, 3)), Some(0), "rect fills width/depth");
+        assert_eq!(game.surface_at(point2(1, 1)), Some(1));
+        assert_eq!(game.ramp_at(point2(2, 2)), Some(1));
+        assert_eq!(game.ramp_at(point2(3, 3)), Some(1), "rect fills width/depth");
         assert_eq!(game.ramp_at(point2(4, 2)), None, "outside rect");
         assert_eq!(game.ramp_at(point2(2, 4)), None, "outside rect");
         assert_eq!(game.player_square(), point2(1, 1));

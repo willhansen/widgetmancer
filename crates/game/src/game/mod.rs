@@ -338,17 +338,14 @@ impl Game {
         });
     }
 
-    /// The player's current walking altitude. A ramp is a floor tile at its
-    /// lower altitude; ordinary columns stand on their top surface.
+    /// The player's current walking altitude. Ramps are pass-through volumes
+    /// above their supporting floor, so the normal surface altitude is the
+    /// ramp's floor altitude too.
     fn player_altitude(&self) -> i32 {
-        if let Some(player) = &self.player_optional {
-            if let Some(ramp_z) = self.terrain.ramp_at(player.position) {
-                return ramp_z;
-            }
-            self.surface_at(player.position).unwrap_or(FLOOR_TOP)
-        } else {
-            FLOOR_TOP
-        }
+        self.player_optional
+            .as_ref()
+            .and_then(|player| self.surface_at(player.position))
+            .unwrap_or(FLOOR_TOP)
     }
 
     pub fn mid_square(&self) -> WorldSquare {
@@ -395,13 +392,16 @@ impl Game {
         num_squares: u32,
     ) -> Result<(), ()> {
         let start_square = self.player_square();
-        let (new_pos, new_dir) = self
-            .multiple_portal_aware_steps(
+        let start_altitude = self.player_altitude();
+        let (new_pose, altitude_delta, portal_crossings) = self
+            .portal_geometry
+            .multiple_portal_aware_steps_with_altitude_delta(
                 SquareWithKingDir::new(start_square, direction),
                 num_squares,
-            )?
-            .tuple();
-        let crossed_portal = new_pos != start_square + direction.step() * num_squares as i32
+            )?;
+        let (new_pos, new_dir) = new_pose.tuple();
+        let crossed_portal = portal_crossings > 0
+            || new_pos != start_square + direction.step() * num_squares as i32
             || new_dir != direction;
         //self.raw_set_player_faced_direction(round_to_king_step(movement));
         self.raw_set_player_faced_direction(new_dir);
@@ -417,11 +417,8 @@ impl Game {
             self.try_push_grid_entity(new_pos, new_dir)?;
         }
 
-        // A portal connects levels: arriving at the exit is allowed even when
-        // the destination terrain is higher than the entrance (e.g. the
-        // staircase's bottom-to-top portal).
         if crossed_portal {
-            self.try_set_player_position_through_portal(new_pos)?;
+            self.try_set_player_position_through_portal(new_pos, start_altitude + altitude_delta)?;
         } else {
             self.try_set_player_position(new_pos)?;
         }
@@ -664,11 +661,14 @@ impl Game {
         return Ok(());
     }
 
-    /// Arrive through a portal: the destination must have ground, but its
-    /// altitude may be higher than the entrance's because the portal connects
-    /// different levels. Landing on a ramp uses its lower floor altitude.
-    fn try_set_player_position_through_portal(&mut self, square: WorldSquare) -> Result<(), ()> {
-        if !self.square_in_extent(square) || self.surface_at(square).is_none() {
+    /// Arrive through a portal carrying the pose transform's vertical delta;
+    /// local support must accept the transformed arrival altitude.
+    fn try_set_player_position_through_portal(
+        &mut self,
+        square: WorldSquare,
+        arrival_altitude: i32,
+    ) -> Result<(), ()> {
+        if !self.square_in_extent(square) || self.surface_at(square) != Some(arrival_altitude) {
             return Err(());
         }
         if self.is_non_player_piece_at(square) {
@@ -693,11 +693,6 @@ impl Game {
         to: WorldSquare,
     ) -> Option<i32> {
         let surface = self.surface_at(to)?;
-        if let Some(ramp_z) = self.terrain.ramp_at(to) {
-            // A ramp is a floor tile at its lower altitude; stepping onto it
-            // follows the same level-or-down rule as ordinary floor.
-            return (ramp_z <= current_altitude).then_some(ramp_z);
-        }
         if surface <= current_altitude {
             return Some(surface);
         }
@@ -1151,12 +1146,48 @@ impl Game {
         self.place_piece(Piece::arrow(direction), square);
     }
 
+    fn resolve_portal_elevations(
+        &self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: Option<i32>,
+        exit_elevation: Option<i32>,
+    ) -> (i32, i32) {
+        let entrance = entrance_elevation
+            .or_else(|| self.terrain.surface_at(entrance_step.square()))
+            .unwrap_or(FLOOR_TOP);
+        let exit = exit_elevation
+            .or_else(|| self.terrain.surface_at(exit_step.square()))
+            .unwrap_or(entrance);
+        (entrance, exit)
+    }
+
     pub fn place_single_sided_one_way_portal(
         &mut self,
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.portal_geometry.create_portal(entrance_step, exit_step);
+        self.place_single_sided_one_way_portal_with_elevations(entrance_step, exit_step, None, None);
+    }
+    pub fn place_single_sided_one_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: Option<i32>,
+        exit_elevation: Option<i32>,
+    ) {
+        let (entrance_elevation, exit_elevation) = self.resolve_portal_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.portal_geometry.create_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
         self.invalidate_fov_cache();
     }
     pub fn place_double_sided_one_way_portal(
@@ -1164,8 +1195,27 @@ impl Game {
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.portal_geometry
-            .create_double_sided_one_way_portal(entrance_step, exit_step);
+        self.place_double_sided_one_way_portal_with_elevations(entrance_step, exit_step, None, None);
+    }
+    pub fn place_double_sided_one_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: Option<i32>,
+        exit_elevation: Option<i32>,
+    ) {
+        let (entrance_elevation, exit_elevation) = self.resolve_portal_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.portal_geometry.create_double_sided_one_way_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
         self.invalidate_fov_cache();
     }
     pub fn place_single_sided_two_way_portal(
@@ -1173,8 +1223,27 @@ impl Game {
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.portal_geometry
-            .create_single_sided_two_way_portal(entrance_step, exit_step);
+        self.place_single_sided_two_way_portal_with_elevations(entrance_step, exit_step, None, None);
+    }
+    pub fn place_single_sided_two_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: Option<i32>,
+        exit_elevation: Option<i32>,
+    ) {
+        let (entrance_elevation, exit_elevation) = self.resolve_portal_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.portal_geometry.create_single_sided_two_way_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
         self.invalidate_fov_cache();
     }
     pub fn place_double_sided_two_way_portal(
@@ -1182,8 +1251,27 @@ impl Game {
         entrance_step: SquareWithOrthogonalDir,
         exit_step: SquareWithOrthogonalDir,
     ) {
-        self.portal_geometry
-            .create_double_sided_two_way_portal(entrance_step, exit_step);
+        self.place_double_sided_two_way_portal_with_elevations(entrance_step, exit_step, None, None);
+    }
+    pub fn place_double_sided_two_way_portal_with_elevations(
+        &mut self,
+        entrance_step: SquareWithOrthogonalDir,
+        exit_step: SquareWithOrthogonalDir,
+        entrance_elevation: Option<i32>,
+        exit_elevation: Option<i32>,
+    ) {
+        let (entrance_elevation, exit_elevation) = self.resolve_portal_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
+        self.portal_geometry.create_double_sided_two_way_portal_with_elevations(
+            entrance_step,
+            exit_step,
+            entrance_elevation,
+            exit_elevation,
+        );
         self.invalidate_fov_cache();
     }
     pub fn place_dense_horizontal_portals(
@@ -1901,20 +1989,24 @@ impl Game {
             .visibilities_of_relative_square(target_square_relative_to_player)
             .is_empty()
     }
-    fn portal_altitude_deltas(&self) -> HashMap<Portal, i32> {
+    fn portal_altitude_infos(
+        &self,
+    ) -> HashMap<Portal, crate::fov_stuff::PortalAltitudeInfo> {
+        let root_altitude = self.player_altitude();
         self.portal_geometry
             .iter_portals()
             .into_iter()
             .map(|portal| {
-                let entrance = self
-                    .terrain
-                    .surface_at(portal.entrance().square())
-                    .unwrap_or(FLOOR_TOP);
-                let exit = self
-                    .terrain
-                    .surface_at(portal.exit().square())
-                    .unwrap_or(entrance);
-                (portal, exit - entrance)
+                let entrance = portal.entrance_elevation() - root_altitude;
+                let exit = portal.exit_elevation() - root_altitude;
+                (
+                    portal,
+                    crate::fov_stuff::PortalAltitudeInfo {
+                        altitude_delta: exit - entrance,
+                        entrance_altitude_offset: entrance,
+                        exit_altitude_offset: exit,
+                    },
+                )
             })
             .collect()
     }
@@ -1925,7 +2017,7 @@ impl Game {
         } else {
             SquareSet::new()
         };
-        let portal_altitude_deltas = self.portal_altitude_deltas();
+        let portal_altitude_infos = self.portal_altitude_infos();
         let blockers = FrameFovBlockers::new(
             &self.terrain,
             self.player_altitude(),
@@ -1936,7 +2028,7 @@ impl Game {
             self.player_sight_radius,
             &block_squares,
             &self.portal_geometry,
-            &portal_altitude_deltas,
+            &portal_altitude_infos,
             &blockers,
             trace,
         )

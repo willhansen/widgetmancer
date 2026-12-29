@@ -129,6 +129,9 @@ impl VoxelGrid {
     pub fn place_voxel(&mut self, voxel: WorldVoxel) {
         self.voxels.insert(voxel);
         let square = WorldSquare::new(voxel.x, voxel.y);
+        if self.ramps.get(&square) == Some(&voxel.z) {
+            self.ramps.remove(&square);
+        }
         let entry = self.top_voxels.entry(square).or_insert(voxel.z);
         if voxel.z > *entry {
             *entry = voxel.z;
@@ -249,16 +252,37 @@ impl VoxelGrid {
         self.materials.insert(square, material);
     }
 
-    /// Mark `square`'s top voxel `z` as a ramp. A ramp is both a solid voxel
-    /// (it has an upper surface at `z + 1`) and a traversable slope between
-    /// `z` and `z + 1`. Placing it also ensures the voxel exists; callers may
-    /// only ramp the column's top so there is no solid voxel above the slope.
+    /// Mark `square`'s voxel `z` as a pass-through ramp volume whose bottom
+    /// face is painted on the required floor directly beneath it (`z - 1`).
+    /// The ramp volume itself is not solid; a solid voxel previously occupying
+    /// that voxel (e.g. carved from a cuboid's top layer) is removed.
     pub fn place_ramp(&mut self, square: WorldSquare, z: i32) {
-        self.place_voxel(WorldVoxel::new(square.x, square.y, z));
+        let voxel = WorldVoxel::new(square.x, square.y, z);
+        self.voxels.remove(&voxel);
+        if self.top_voxel(square) == Some(z) {
+            let remaining_top = self
+                .voxels
+                .iter()
+                .filter(|v| v.x == square.x && v.y == square.y)
+                .map(|v| v.z)
+                .max();
+            match remaining_top {
+                Some(top) => {
+                    self.top_voxels.insert(square, top);
+                }
+                None => {
+                    self.top_voxels.remove(&square);
+                }
+            }
+        }
+        assert!(
+            self.is_solid_at(square.x, square.y, z - 1),
+            "a ramp at {square:?} (z={z}) requires a supporting floor directly beneath"
+        );
         assert_eq!(
             self.top_voxel(square),
-            Some(z),
-            "a ramp must be the top voxel at {square:?} (z={z})"
+            Some(z - 1),
+            "a ramp volume must be clear above its supporting floor at {square:?} (z={z})"
         );
         self.ramps.insert(square, z);
     }

@@ -128,6 +128,7 @@ impl Starfield {
         let time_secs = time.as_secs_f32();
         let center = screen.screen_center_as_screen_buffer_character_square();
         let viewport = screen.viewport();
+        let toward_camera = screen.screen_step_to_world_step(SCREEN_STEP_DOWN);
         let char_half = vec2(viewport.width as f32 / 2.0, viewport.height as f32 / 2.0);
 
         // Paint once per view frame: the primary view plus every frame reached
@@ -149,12 +150,14 @@ impl Starfield {
                 root: main_root,
                 rotation: QuarterTurnsAnticlockwise::default(),
                 altitude_offset: 0,
+                screen_offset: 0,
             }],
         };
 
         for frame in frames {
             let frame_root = frame.root;
             let frame_rotation = frame.rotation;
+            let frame_screen_offset = frame.screen_offset;
             let camera = vec2(frame_root.x as f32, frame_root.y as f32);
 
             for (layer_index, layer) in LAYERS.iter().enumerate() {
@@ -187,7 +190,7 @@ impl Starfield {
                         let char_off = world_offset_to_char_offset(screen, screen_world);
 
                         let pos_x = center.x + char_off.x.round() as i32;
-                        let pos_y = center.y + char_off.y.round() as i32;
+                        let pos_y = center.y + char_off.y.round() as i32 + frame_screen_offset;
                         let char_pos = ScreenBufferCharacterSquare::new(pos_x, pos_y);
                         if !screen.is_inside_viewport(char_pos) {
                             continue;
@@ -200,7 +203,9 @@ impl Starfield {
                         if let Some(fov) = fov {
                             // Only paint void the player can see...
                             let relative = world_square - fov.root_square();
-                            let Some(visibility) = fov.resolved_visibility(relative) else {
+                            let Some(visibility) = fov
+                                .presented_resolved_visibility(relative, toward_camera)
+                            else {
                                 continue;
                             };
                             // ...and only if this exact frame is what the cell
