@@ -13,6 +13,19 @@ use terminal_rendering::glyph::Glyph;
 use terminal_rendering::*;
 use termion::event::{Event, Key};
 
+/// Tint and label styles for region overlays. Shared so the in-game report
+/// overlay and the standalone issue reviewer render regions the same way.
+pub const REGION_FLAG_TINT: RGB8 = RGB8::new(255, 0, 255);
+pub const REGION_FLAG_TINT_STRENGTH: f32 = 0.45;
+pub const REGION_DRAG_TINT: RGB8 = RGB8::new(0, 255, 255);
+pub const REGION_DRAG_TINT_STRENGTH: f32 = 0.45;
+pub const REGION_SELECTED_TINT: RGB8 = RGB8::new(255, 220, 80);
+pub const REGION_SELECTED_TINT_STRENGTH: f32 = 0.35;
+pub const REGION_LABEL_FG: RGB8 = RGB8::new(255, 255, 255);
+pub const REGION_LABEL_BG: RGB8 = RGB8::new(160, 0, 160);
+pub const REGION_SELECTED_LABEL_FG: RGB8 = RGB8::new(0, 0, 0);
+pub const REGION_SELECTED_LABEL_BG: RGB8 = RGB8::new(230, 190, 20);
+
 /// One selected region: a click (1x1) or a mouse drag. Only the bounds are
 /// kept — the per-square detail is cheap to re-derive when the issue is
 /// investigated, so it is not duplicated into the filed issue.
@@ -78,6 +91,20 @@ impl TextBuffer {
             row: 0,
             col: 0,
         }
+    }
+
+    /// Build a buffer pre-populated with `text`, cursor at the end.
+    pub fn from_text(text: &str) -> Self {
+        let mut buffer = Self::new();
+        for (index, line) in text.split('\n').enumerate() {
+            if index > 0 {
+                buffer.insert_newline();
+            }
+            for character in line.chars() {
+                buffer.insert_char(character);
+            }
+        }
+        buffer
     }
 
     pub fn insert_char(&mut self, character: char) {
@@ -485,6 +512,14 @@ fn wrap_editor_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_buffer_from_text_round_trips_multiline_text() {
+        let buffer = TextBuffer::from_text("first\n\nthird");
+        assert_eq!(buffer.text(), "first\n\nthird");
+        assert_eq!(buffer.cursor_position(), (2, 5));
+        assert_eq!(TextBuffer::from_text("").text(), "");
+    }
 
     #[test]
     fn text_buffer_edits() {

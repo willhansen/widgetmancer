@@ -2022,6 +2022,89 @@ pub mod debug {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DiffClass {
+        Gated,
+        KnownBad,
+        Ignored,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct DiffBreakdown {
+        pub gated: usize,
+        pub known_bad: usize,
+        pub ignored: usize,
+    }
+
+    impl DiffBreakdown {
+        pub fn total(&self) -> usize {
+            self.gated + self.known_bad + self.ignored
+        }
+    }
+
+    impl GoldenRegion {
+        pub fn contains_screen_square_pub(&self, x: i32, y: i32) -> bool {
+            self.contains_screen_square(x, y)
+        }
+    }
+
+    pub fn validate_golden_regions(regions: &[GoldenRegion]) -> Result<(), String> {
+        for (index, region) in regions.iter().enumerate() {
+            if !matches!(region.status.as_str(), "good" | "bad" | "ignore") {
+                return Err(format!(
+                    "region #{} has invalid status {:?} (expected good, bad, or ignore)",
+                    index + 1,
+                    region.status
+                ));
+            }
+            let [x0, y0, x1, y1] = region.bounds;
+            if x0 > x1 || y0 > y1 {
+                return Err(format!(
+                    "region #{} has unordered bounds [{x0}, {y0}, {x1}, {y1}]",
+                    index + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// How a difference at screen square `(x, y)` is classified by the latest
+    /// approved regions. Overlap precedence is ignore > bad > good.
+    pub fn classify_screen_square(
+        regions: &[GoldenRegion],
+        x: i32,
+        y: i32,
+    ) -> DiffClass {
+        let rank = |status: &str| match status {
+            "ignore" => 0,
+            "bad" => 1,
+            "good" => 2,
+            _ => 3,
+        };
+        let best = regions
+            .iter()
+            .filter(|region| region.contains_screen_square(x, y))
+            .map(|region| rank(region.status.as_str()))
+            .min();
+        match best {
+            Some(0) => DiffClass::Ignored,
+            Some(1) => DiffClass::KnownBad,
+            _ => DiffClass::Gated,
+        }
+    }
+
+    pub fn diff_breakdown(regions: &[GoldenRegion], diffs: &[CellDiff]) -> DiffBreakdown {
+        let mut breakdown = DiffBreakdown::default();
+        for diff in diffs {
+            match classify_screen_square(regions, (diff.col / 2) as i32, diff.row as i32) {
+                DiffClass::Ignored => breakdown.ignored += 1,
+                DiffClass::KnownBad => breakdown.known_bad += 1,
+                DiffClass::Gated => breakdown.gated += 1,
+            }
+        }
+        breakdown
+    }
+
     pub fn approval_regions(entry: &serde_json::Value) -> Vec<GoldenRegion> {
         entry
             .get("regions")
@@ -2075,22 +2158,10 @@ pub mod debug {
             let mut bad_diffs = 0usize;
             let mut ignored_diffs = 0usize;
             for diff in &diffs {
-                let sx = (diff.col / 2) as i32;
-                let sy = diff.row as i32;
-                let status = regions
-                    .iter()
-                    .filter(|region| region.contains_screen_square(sx, sy))
-                    .map(|region| region.status.as_str())
-                    .min_by_key(|status| match *status {
-                        "ignore" => 0,
-                        "bad" => 1,
-                        "good" => 2,
-                        _ => 3,
-                    });
-                match status {
-                    Some("ignore") => ignored_diffs += 1,
-                    Some("bad") => bad_diffs += 1,
-                    _ => gated_diffs.push(diff),
+                match classify_screen_square(&regions, (diff.col / 2) as i32, diff.row as i32) {
+                    DiffClass::Ignored => ignored_diffs += 1,
+                    DiffClass::KnownBad => bad_diffs += 1,
+                    DiffClass::Gated => gated_diffs.push(diff),
                 }
             }
             // Legacy fixtures without approval still compare against screen.txt;
@@ -3073,50 +3144,216 @@ pub mod debug {
         record_snapshot_approval_with_regions(dir, reviewer, note, &[])
     }
 
-    pub fn record_snapshot_approval_with_regions(
+    fn temp_path_near(path: &Path) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        path.with_file_name(format!(".{name}.tmp-{}-{stamp}", std::process::id()))
+    }
+
+    fn write_synced(path: &Path, contents: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path)
+            .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not sync {}: {error}", path.display()))?;
+        Ok(())
+    }
+
+    fn parse_approval_entries_strict(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
+        let path = dir.join("approval.json");
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+        };
+        let value: serde_json::Value = serde_json::from_str(&contents)
+            .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+        Ok(value
+            .get("approvals")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Shared transactional approval write used by both the CLI and TUI.
+    ///
+    /// Ordering is archive copy -> approval manifest -> optional screen.txt
+    /// update so a crash never loses a recorded approval. On an ordinary error
+    /// the previous manifest and screen are restored where possible.
+    fn commit_approval_transaction(
         dir: &Path,
         reviewer: &str,
         note: &str,
         regions: &[GoldenRegion],
+        rendered: &str,
+        update_screen: bool,
     ) -> Result<String, String> {
-        let screen_path = dir.join("screen.txt");
-        let contents = std::fs::read_to_string(&screen_path)
-            .map_err(|error| format!("Could not read {}: {error}", screen_path.display()))?;
-        let hash = golden_screen_hash(&contents);
+        validate_golden_regions(regions)?;
+        let hash = golden_screen_hash(rendered);
         let approved_dir = dir.join("approved");
         std::fs::create_dir_all(&approved_dir)
             .map_err(|error| format!("Could not create {}: {error}", approved_dir.display()))?;
         let copy_name = format!("screen-{hash}.txt");
         let copy_path = approved_dir.join(&copy_name);
-        if !copy_path.exists() {
-            std::fs::write(&copy_path, &contents)
-                .map_err(|error| format!("Could not write {}: {error}", copy_path.display()))?;
+        let mut created_archive = false;
+        if copy_path.exists() {
+            let existing = std::fs::read_to_string(&copy_path)
+                .map_err(|error| format!("Could not read {}: {error}", copy_path.display()))?;
+            if existing != rendered {
+                return Err(format!(
+                    "{} exists with different contents for hash {hash}",
+                    copy_path.display()
+                ));
+            }
+        } else {
+            let temp = temp_path_near(&copy_path);
+            if let Err(error) = write_synced(&temp, rendered) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(error);
+            }
+            if let Err(error) = std::fs::rename(&temp, &copy_path) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(format!(
+                    "Could not commit {}: {error}",
+                    copy_path.display()
+                ));
+            }
+            created_archive = true;
         }
-        let mut entries = approval_entries(dir);
+
+        let approval_path = dir.join("approval.json");
+        let old_manifest = match std::fs::read_to_string(&approval_path) {
+            Ok(contents) => Some(contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                if created_archive {
+                    let _ = std::fs::remove_file(&copy_path);
+                }
+                return Err(format!("Could not read {}: {error}", approval_path.display()));
+            }
+        };
+        let mut entries = match parse_approval_entries_strict(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if created_archive {
+                    let _ = std::fs::remove_file(&copy_path);
+                }
+                return Err(error);
+            }
+        };
         let approved_at = utc_date_from_unix_secs(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_secs())
                 .unwrap_or(0),
         );
-        entries.push(serde_json::json!({
+        let copy_ref = format!("approved/{copy_name}");
+        let new_entry = serde_json::json!({
             "screen_hash": hash,
             "reviewer": reviewer,
             "approved_at": approved_at,
             "note": note,
-            "saved_copy": format!("approved/{copy_name}"),
+            "saved_copy": copy_ref,
             "regions": regions.iter().map(GoldenRegion::json).collect::<Vec<_>>(),
-        }));
-        let body = serde_json::json!({ "approvals": entries });
-        let body = serde_json::to_string_pretty(&body)
-            .map_err(|error| format!("Could not serialize approval: {error}"))?;
-        let path = dir.join("approval.json");
-        std::fs::write(&path, body + "\n")
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        });
+        // Re-confirming an unchanged fixture must not append a duplicate entry
+        // (and must not blank an existing approval note on a second press).
+        // Ignore `approved_at`: re-confirming the same content on a later day is
+        // still a no-op, not a duplicate manifest entry.
+        let duplicate = entries.last().is_some_and(|last| {
+            last.get("screen_hash").and_then(|v| v.as_str()) == Some(hash.as_str())
+                && last.get("saved_copy").and_then(|v| v.as_str()) == Some(copy_ref.as_str())
+                && last.get("reviewer").and_then(|v| v.as_str()).unwrap_or("") == reviewer
+                && last.get("note").and_then(|v| v.as_str()).unwrap_or("") == note
+                && approval_regions(last).as_slice() == regions
+        });
+        let mut manifest_changed = false;
+        if !duplicate {
+            entries.push(new_entry);
+            let body = serde_json::to_string_pretty(&serde_json::json!({ "approvals": entries }))
+                .map_err(|error| format!("Could not serialize approval: {error}"))?
+                + "\n";
+            let manifest_temp = temp_path_near(&approval_path);
+            if let Err(error) = write_synced(&manifest_temp, &body) {
+                let _ = std::fs::remove_file(&manifest_temp);
+                if created_archive {
+                    let _ = std::fs::remove_file(&copy_path);
+                }
+                return Err(error);
+            }
+            if let Err(error) = std::fs::rename(&manifest_temp, &approval_path) {
+                let _ = std::fs::remove_file(&manifest_temp);
+                if created_archive {
+                    let _ = std::fs::remove_file(&copy_path);
+                }
+                return Err(format!(
+                    "Could not commit {}: {error}",
+                    approval_path.display()
+                ));
+            }
+            manifest_changed = true;
+        }
+
+        if update_screen {
+            let screen_path = dir.join("screen.txt");
+            let screen_temp = temp_path_near(&screen_path);
+            let write_result = write_synced(&screen_temp, rendered).and_then(|_| {
+                std::fs::rename(&screen_temp, &screen_path).map_err(|error| {
+                    format!("Could not commit {}: {error}", screen_path.display())
+                })
+            });
+            if let Err(error) = write_result {
+                let _ = std::fs::remove_file(&screen_temp);
+                if created_archive {
+                    let _ = std::fs::remove_file(&copy_path);
+                }
+                if !manifest_changed {
+                    return Err(error);
+                }
+                let restore = match old_manifest {
+                    Some(old) => {
+                        let restore_temp = temp_path_near(&approval_path);
+                        write_synced(&restore_temp, &old).and_then(|_| {
+                            std::fs::rename(&restore_temp, &approval_path).map_err(|e| {
+                                format!("rollback failed: {e}")
+                            })
+                        })
+                    }
+                    None => std::fs::remove_file(&approval_path)
+                        .map_err(|e| format!("rollback failed: {e}")),
+                };
+                return match restore {
+                    Ok(_) => Err(error),
+                    Err(rollback) => Err(format!("{error}; {rollback}")),
+                };
+            }
+        }
+
         Ok(format!(
             "approved {} ({hash}) -> approved/{copy_name}",
             dir.display()
         ))
+    }
+
+    pub fn record_snapshot_approval_with_regions(
+        dir: &Path,
+        reviewer: &str,
+        note: &str,
+        regions: &[GoldenRegion],
+    ) -> Result<String, String> {
+        validate_golden_regions(regions)?;
+        let screen_path = dir.join("screen.txt");
+        let contents = std::fs::read_to_string(&screen_path)
+            .map_err(|error| format!("Could not read {}: {error}", screen_path.display()))?;
+        commit_approval_transaction(dir, reviewer, note, regions, &contents, false)
     }
 
     /// Approve `dir/screen.txt` after checking it matches the current headless
@@ -3131,6 +3368,7 @@ pub mod debug {
         note: &str,
         regions: &[GoldenRegion],
     ) -> Result<String, String> {
+        validate_golden_regions(regions)?;
         let rendered = render_snapshot_headless(dir)?;
         let expected = parse_screen_text_file(&dir.join("screen.txt"))?;
         let actual = parse_screen_text(&rendered)?;
@@ -3140,7 +3378,21 @@ pub mod debug {
                 dir.join("screen.txt").display()
             ));
         }
-        record_snapshot_approval_with_regions(dir, reviewer, note, regions)
+        commit_approval_transaction(dir, reviewer, note, regions, &rendered, false)
+    }
+
+    /// Approve the current headless render, updating `screen.txt` in the same
+    /// transaction. Used by the interactive reviewer's Ctrl+G flow.
+    pub fn approve_current_snapshot_with_regions(
+        dir: &Path,
+        reviewer: &str,
+        note: &str,
+        regions: &[GoldenRegion],
+    ) -> Result<String, String> {
+        validate_golden_regions(regions)?;
+        let rendered = render_snapshot_headless(dir)?;
+        let _ = parse_screen_text(&rendered)?;
+        commit_approval_transaction(dir, reviewer, note, regions, &rendered, true)
     }
 
     /// One-line approval status for `dir`: `None` if it was never approved.
@@ -3953,6 +4205,111 @@ pub mod debug {
 
             let verbose = format_review_step(2, "removed pieces[0]", &game, &anchor, true, false);
             assert!(verbose.contains("explain ("), "{verbose}");
+        }
+
+        #[test]
+        fn region_classifier_uses_ignore_bad_good_precedence() {
+            let make = |bounds: [i32; 4], status: &str| GoldenRegion {
+                bounds,
+                status: status.to_string(),
+                note: None,
+                linked_issue: None,
+                reason: None,
+            };
+            let regions = [
+                make([0, 0, 4, 4], "good"),
+                make([1, 1, 3, 3], "bad"),
+                make([2, 2, 2, 2], "ignore"),
+            ];
+            assert_eq!(classify_screen_square(&regions, 0, 0), DiffClass::Gated);
+            assert_eq!(classify_screen_square(&regions, 1, 1), DiffClass::KnownBad);
+            assert_eq!(classify_screen_square(&regions, 2, 2), DiffClass::Ignored);
+            let cell = |ch: char| Cell {
+                character: ch,
+                fg: RGB8::new(255, 255, 255),
+                bg: RGB8::new(0, 0, 0),
+            };
+            let diffs = vec![
+                CellDiff { row: 0, col: 0, expected: cell('a'), actual: cell('b') },
+                CellDiff { row: 1, col: 2, expected: cell('a'), actual: cell('b') },
+                CellDiff { row: 2, col: 4, expected: cell('a'), actual: cell('b') },
+            ];
+            let breakdown = diff_breakdown(&regions, &diffs);
+            assert_eq!(breakdown.gated, 1);
+            assert_eq!(breakdown.known_bad, 1);
+            assert_eq!(breakdown.ignored, 1);
+            assert_eq!(breakdown.total(), 3);
+        }
+
+        #[test]
+        fn invalid_regions_are_rejected_without_writing_approval() {
+            let dir = std::env::temp_dir().join(format!(
+                "golden-invalid-region-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("screen.txt"), "screen").unwrap();
+            let bad_status = GoldenRegion {
+                bounds: [0, 0, 1, 1],
+                status: "maybe".to_string(),
+                note: None,
+                linked_issue: None,
+                reason: None,
+            };
+            assert!(record_snapshot_approval_with_regions(&dir, "t", "", &[bad_status]).is_err());
+            assert!(!dir.join("approval.json").exists());
+            let unordered = GoldenRegion {
+                bounds: [2, 2, 1, 1],
+                status: "bad".to_string(),
+                note: None,
+                linked_issue: None,
+                reason: None,
+            };
+            assert!(record_snapshot_approval_with_regions(&dir, "t", "", &[unordered]).is_err());
+            assert!(!dir.join("approval.json").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn reapproving_unchanged_snapshot_does_not_append_duplicate_entry() {
+            let dir = std::env::temp_dir().join(format!(
+                "golden-reapprove-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("screen.txt"), "view").unwrap();
+            record_snapshot_approval(&dir, "tester", "keep this note").unwrap();
+            record_snapshot_approval(&dir, "tester", "keep this note").unwrap();
+            let entries = approval_entries(&dir);
+            assert_eq!(entries.len(), 1, "identical re-approval must be a no-op");
+            assert_eq!(entries[0]["note"], "keep this note");
+            // An unchanged re-approval on a later day is still a no-op.
+            let mut manifest: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join("approval.json")).unwrap())
+                    .unwrap();
+            manifest["approvals"][0]["approved_at"] = serde_json::json!("2000-01-01");
+            std::fs::write(
+                dir.join("approval.json"),
+                serde_json::to_string_pretty(&manifest).unwrap() + "\n",
+            )
+            .unwrap();
+            record_snapshot_approval(&dir, "tester", "keep this note").unwrap();
+            let entries = approval_entries(&dir);
+            assert_eq!(entries.len(), 1, "later-day re-approval must be a no-op");
+            // A changed note or region still records a new approval.
+            record_snapshot_approval(&dir, "tester", "updated note").unwrap();
+            let entries = approval_entries(&dir);
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[1]["note"], "updated note");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]

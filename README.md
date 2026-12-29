@@ -72,31 +72,56 @@ examples and cross-revision diff scripts. Example:
       '{"id":2,"cmd":"explain_cell","x":31,"y":27,"layers":true}' |
       ./snapshot-tool serve issues/0060/snapshot
 
-### `issue_review` (see a capture, leave a note)
+### `issue_review` (review captures, notes, and goldens)
 
     ./issue-review --all
+    ./issue-review goldens
+    ./issue-review 59 64
 
-Shows a saved capture's before / before-marked / after pictures (one shared crop
-that shows as much of the frame as the pane fits) with a note editor; `after` is
-a fresh render of the current working tree, and only `before-marked` carries the
-magenta region overlay. On a wide terminal the issue's `issue.md` is shown
-word-wrapped in a scrollable column on the right. With no issue (or `--all`) it
-sweeps every open issue in turn; multiple numeric/path targets are accepted and
-numbers may omit leading zeros, resolving open then solved captures. `Ctrl+S`
-appends the note to `issue.md` under a dated `## Appended note` header (an empty
-note is skipped) and moves on; `Ctrl+G` re-blesses a solved golden's current
-render (press twice to confirm); `Ctrl+R` toggles its last-approved reference
-pane; `Ctrl+P` cancels; `PageUp`/`PageDown` scroll the document.
-`./issue-review goldens` opens solved goldens interactively against the
-approved reference: identical current/reference views collapse into one pane,
-differing renders add a `diff vs approved` pane, and a committed candidate is
-shown only when it differs from both. The image pane supports drag-to-create
-regions (`Tab` focuses it), `g`/`b`/`i` mark the selected region
-good/bad/ignore, `x` removes it, `m` toggles region overlays, and `Ctrl+G`
-approves the current render (with the current regions) as the new archived
-golden after confirmation. The title carries reference/diff/candidate/region/
-dirty status. Issue text is split into human-authored `issue.md` and
-LLM-generated `analysis.md`; both are shown labeled in the document pane.
+Shows the saved capture or approved golden reference beside a fresh render of
+the current working tree (one shared crop), with a classified diff pane when
+they visibly differ. Identical current/reference views collapse into one pane;
+a committed candidate `screen.txt` pane appears only when it differs from both.
+On a wide terminal the split human notes (`issue.md`), draft golden-region
+annotations (status, bounds, note, link), and LLM analysis (`analysis.md`) are
+shown in a scrollable column.
+
+With no target (or `--all`) it sweeps every open issue; numeric/path targets are
+reviewed in order, resolving open then solved. `./issue-review goldens` opens
+solved goldens. The queue overlay (`Ctrl+O`) supports filters, issue jumps, and
+resuming the last position; `--fresh` ignores saved state.
+
+Keys:
+
+- `Ctrl+S` — save the note to `issue.md` under a dated header and stay (empty
+  notes/no `issue.md` write nothing).
+- `Ctrl+N` / `Ctrl+B` — next / previous fixture; unsaved note or region edits
+  prompt before being discarded.
+- `Ctrl+G` — open golden approval confirmation (solved only). It shows the
+  active reference, gated/known-bad/ignored diff breakdown, region counts, and
+  optional approval note. `Ctrl+G` confirms approve & next (staying on the last
+  fixture); `s` approves & stays; `n` edits the approval note; `Esc` cancels.
+  The approval note is preloaded from the latest approval. Approval is transactional
+  (archived copy → approval manifest → `screen.txt`) and refreshes the view.
+- `Ctrl+R` — toggle the alternate reference (`candidate`/`last-approved`) when
+  it differs.
+- `Tab` / click — switch focus between image/regions and the note editor.
+- Image focus (golden): drag to create a `bad` region; `g`/`b`/`i` mark the
+  selected region good/bad/ignore; `x`/Backspace/Delete or right-click removes;
+  `[`/`]` cycle selection; `e` edits region note/link; `m` toggles committed
+  overlays (live drag previews stay visible).
+- `PageUp`/`PageDown` — scroll the issue document.
+- `Ctrl+P` / `Ctrl+C` / `Esc` — cancel a modal or quit (guarding unsaved edits).
+
+Region semantics: `good` regions are affirmative annotations whose diffs still
+fail verification; `bad` regions are known tolerated defects (differences are
+reported as known-bad and do not fail; linked issue optional); `ignore` regions
+exclude differences entirely. Overlaps resolve `ignore` > `bad` > `good`. The
+title shows reference/approval state, diff breakdown, candidate delta, focus,
+region counts, overlay state, and `DIRTY(note/regions)`.
+
+See [`docs/ISSUE_REVIEW.md`](docs/ISSUE_REVIEW.md) for the CLI,
+screen anatomy, complete key map, user stories, and sync invariants.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
 command is `cargo run -p game --features debug-tools --bin issue_review --`.

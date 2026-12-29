@@ -9,6 +9,154 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Rename issue_review reference to match its purpose
+
+### docs(tooling): rename ISSUE_REVIEW_PLAN to ISSUE_REVIEW
+
+- The combined document describes the tool's current UI, workflows, state
+  model, and user stories rather than a future plan, so renamed
+  `docs/ISSUE_REVIEW_PLAN.md` to `docs/ISSUE_REVIEW.md`.
+- Updated the README and `issue_review` module reference; earlier changelog
+  entries keep the historical filename.
+
+---
+
+## 2026-12-29 — Combine issue_review docs into one reference
+
+### docs(tooling): merge issue_review UI and user stories into the plan
+
+- Combined `docs/ISSUE_REVIEW_PLAN.md` and `docs/ISSUE_REVIEW_UI.md` into one
+  document covering scope, CLI, state/reference/approval model, regions and
+  notes, screen anatomy, interaction/key map, dirty guards, approval
+  confirmation/transaction, user stories with acceptance criteria, sync
+  invariants, UI complexity risks, and verification.
+- Removed the separate UI guide and pointed the README and code references at
+  `docs/ISSUE_REVIEW_PLAN.md`.
+
+---
+
+## 2026-12-29 — Document issue_review UI, workflows, and user stories
+
+### docs(tooling): add issue_review UI, workflow, and user-story guide
+
+- Added `docs/ISSUE_REVIEW_UI.md` covering the screen anatomy, reference and
+  approval state model, note surfaces, focus/modal/key map, dirty guards, user
+  stories with acceptance criteria, sync invariants, UI complexity risks, and
+  the verification map.
+- Linked the new guide from `docs/ISSUE_REVIEW_PLAN.md` and the README
+  `issue_review` section.
+
+---
+
+## 2026-12-29 — Keep issue_review regions and notes in sync
+
+### tooling: keep issue_review regions and notes in sync
+
+- List draft golden regions (status, bounds, note, linked issue) in the
+  document pane and refresh it on every region change, so region notes are no
+  longer hidden until a region is selected and stale warnings cannot survive
+  discarding edits in inactive queue views.
+- Restore the selected region when navigating back to a fixture, clamp document
+  scroll whenever its content is rebuilt, and label the three note surfaces
+  distinctly (issue note/append, approval note, draft region note).
+- Only warn about discarding an unsaved issue note when approve & next will
+  actually advance to another fixture; show the correct approval-note editing
+  controls.
+- Treat unchanged re-approvals as a manifest no-op across different dates as
+  well as same-day repeats.
+- Regression tests for selection restore, inactive-view document refresh,
+  scroll clamping, region-note rendering, and cross-day re-approval were shown
+  to fail on the parent revision.
+
+---
+
+## 2026-12-29 — Fix issue_review golden workflow, regions, and controls
+
+### tooling: fix golden approval data loss and issue_review UI/controls
+
+- Preload the latest approval note into the `Ctrl+G` prompt and make identical
+  re-approvals a manifest no-op, so re-confirming an unchanged golden no longer
+  appends duplicate approval entries or blanks its existing note. Failed
+  approvals keep the prompt and note open for retry.
+- Approve & next on the last fixture now stays without discarding an unsaved
+  note; approve/next still warns and clears only when actually advancing.
+- Resolve linked-issue warnings against the issues root for solved fixtures
+  (instead of `issues/solved/`), refresh the document pane after region edits
+  and discards, and clamp document scrolling to the available lines.
+- Make golden overlay tinting, clicking, and diff classification share the
+  documented `ignore` > `bad` > `good` precedence; include golden regions in
+  the crop focus; keep stacked pane labels visible above separators and clip
+  labels to their panes.
+- Treat solved fixtures as golden-capable even when opened through a numeric
+  target, let clicking the image focus it in open review, show `PgUp/Dn:doc`
+  and `Ctrl+R` in the relevant controls rows, and let `Ctrl+C`/`Ctrl+P` cancel
+  approval-note and queue-search submodes.
+- Guard quitting against dirty edits hidden in other queue sessions, key saved
+  reviewed state by fixture identity rather than queue index, show primary
+  reference diffs and note-dirty markers in the queue, clamp modal/editor
+  drawing to tiny terminals, and avoid indexing empty frame buffers.
+- Added unit and PTY coverage for each fix; the new PTY last-fixture note test
+  and the pre-fix behavioral tests were verified to fail on the parent revision.
+
+---
+
+## 2026-12-29 — Keep saved issue_review notes visible
+
+### tooling: refresh and scroll document pane after saving a note
+
+- Ctrl+S now refreshes the issue document pane and scrolls to the bottom after
+  appending a note, so the saved text is visible immediately instead of the
+  editor clearing against a stale document view.
+- A non-empty note is no longer cleared when saving is skipped (empty note or
+  missing issue.md).
+
+---
+
+## 2026-12-29 — Unify issue review approval state, regions, and queue controls
+
+### tooling: canonical approval/reference model, transactional approval, and queue navigation
+
+- Replaced overlapping issue_review reference flags with a canonical model:
+  primary/alternate reference kinds, explicit approval states (including invalid
+  archived copies), derived diff breakdowns, and refreshed document state.
+- Moved golden-region classification into `snapshot::debug` so `verify-issues`
+  and the review UI share gating (`ignore` > `bad` > `good`), diff breakdowns,
+  and region validation; invalid regions are rejected before approval.
+- Approval now uses one transactional render-once path (archive copy → manifest
+  → screen.txt with rollback) shared by CLI and TUI, writes `screen.txt` only
+  on approval, and refreshes all derived state after success.
+- Reworked commands: `Ctrl+S` saves notes and stays; `Ctrl+N`/`Ctrl+B` move
+  next/previous with dirty guards and session restore; `Ctrl+G` opens an
+  approval prompt (approve & next, approve & stay, optional approval note);
+  `Ctrl+O` opens a filterable/jumpable queue overlay; queue position and
+  reviewed state persist with `--fresh` opt-out.
+- Added region metadata editing (note + optional issue link), selection
+  cycling, status-marked numbered labels, selected outline, persistent region
+  warnings, classified diff styling, and a visible region legend.
+- Updated usage/README/ISSUE_REVIEW_PLAN and added unit + pty coverage for
+  approval states, missing archives, reference labels, region metadata, dirty
+  guards, queue filters, save-stay, approve-stay, and previous-fixture restore.
+
+---
+
+## 2026-12-29 — Fix issue_review editor focus, region labels, and drag preview
+
+### tooling: reuse region styles, number regions, and preview live drags
+
+- Issue review now shares region tint/label constants with the in-game report
+  overlay via `review_ui`; regions show their 1-based numbers on the image and
+  the selected region uses the same highlight styling as the report overlay.
+- Live mouse drags draw a cyan preview and the new region number even when
+  committed overlays are toggled off, instead of waiting for release.
+- Clicking the note editor focuses it and places the cursor, and image focus no
+  longer routes typing/Backspace to region deletion accidentally; the editor
+  border now reflects focus.
+- Added unit coverage for region labels, drag preview, and editor typing/
+  Backspace, plus pty integration tests for golden note editing and mouse-drag
+  region creation/persistence (the typing test fails on the pre-fix revision).
+
+---
+
 ## 2026-12-29 — Auto-advance after approval and clarify Ctrl labels
 
 ### tooling: advance after golden approval and spell out Ctrl shortcuts

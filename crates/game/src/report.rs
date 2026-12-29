@@ -35,24 +35,19 @@ use crate::graphics::hud::{
     compute_report_layout, draw_status_toast, report_legend_widget, HudWidget, ReportLayout,
     ReportPrompt,
 };
-use crate::review_ui::{self, EditorColors, Rect, TextBuffer};
+use crate::review_ui::{
+    self, EditorColors, Rect, TextBuffer, REGION_DRAG_TINT as DRAG_TINT,
+    REGION_DRAG_TINT_STRENGTH as DRAG_TINT_STRENGTH, REGION_FLAG_TINT as FLAG_TINT,
+    REGION_FLAG_TINT_STRENGTH as FLAG_TINT_STRENGTH, REGION_LABEL_BG as LABEL_BG,
+    REGION_LABEL_FG as LABEL_FG, REGION_SELECTED_LABEL_BG as SELECTED_LABEL_BG,
+    REGION_SELECTED_LABEL_FG as SELECTED_LABEL_FG, REGION_SELECTED_TINT as SELECTED_TINT,
+    REGION_SELECTED_TINT_STRENGTH as SELECTED_TINT_STRENGTH,
+};
 use crate::LogicalTime;
 pub use crate::review_ui::Region;
 
-/// Magenta tint blended into a flagged region, so the glyph shows through.
-const FLAG_TINT: RGB8 = RGB8::new(255, 0, 255);
-const FLAG_TINT_STRENGTH: f32 = 0.45;
-/// Cyan tint for the live drag preview.
-const DRAG_TINT: RGB8 = RGB8::new(0, 255, 255);
-const DRAG_TINT_STRENGTH: f32 = 0.45;
-/// Highlight tint for the selected/last-interacted region.
-const SELECTED_TINT: RGB8 = RGB8::new(255, 220, 80);
-const SELECTED_TINT_STRENGTH: f32 = 0.35;
-/// Colors of the numbered region labels.
-const LABEL_FG: RGB8 = RGB8::new(255, 255, 255);
-const LABEL_BG: RGB8 = RGB8::new(160, 0, 160);
-const SELECTED_LABEL_FG: RGB8 = RGB8::new(0, 0, 0);
-const SELECTED_LABEL_BG: RGB8 = RGB8::new(230, 190, 20);
+// Region tint and label styles live in `review_ui` so the in-game report
+// overlay and the standalone issue reviewer render regions the same way.
 /// Editor pane colors.
 const EDITOR_BG: RGB8 = RGB8::new(10, 12, 22);
 const EDITOR_FG: RGB8 = RGB8::new(214, 218, 232);

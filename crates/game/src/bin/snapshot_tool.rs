@@ -421,15 +421,27 @@ fn main() -> ExitCode {
             let regions: Vec<debug::GoldenRegion> = match regions_path {
                 Some(path) => match std::fs::read_to_string(&path) {
                     Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-                        Ok(value) => value
-                            .as_array()
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .filter_map(debug::GoldenRegion::from_json)
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                        Ok(value) => {
+                            let Some(items) = value.as_array() else {
+                                eprintln!("error: regions JSON {} must be an array", path.display());
+                                return ExitCode::FAILURE;
+                            };
+                            let mut parsed = Vec::new();
+                            for (index, item) in items.iter().enumerate() {
+                                match debug::GoldenRegion::from_json(item) {
+                                    Some(region) => parsed.push(region),
+                                    None => {
+                                        eprintln!(
+                                            "error: invalid region #{} in {}",
+                                            index + 1,
+                                            path.display()
+                                        );
+                                        return ExitCode::FAILURE;
+                                    }
+                                }
+                            }
+                            parsed
+                        }
                         Err(error) => {
                             eprintln!("error: bad regions JSON {}: {error}", path.display());
                             return ExitCode::FAILURE;

@@ -1,22 +1,14 @@
-//! Review a filed issue capture and leave a free-form note.
+//! Review filed issue captures and solved goldens in the terminal.
 //!
-//! Standalone and terminal-only: it never touches the game loop or the in-game
-//! report overlay. It loads a capture, renders the **current working tree** as
-//! the "after" picture, and shows a before / before-marked / after triple
-//! (one shared crop over the flagged regions and the player) beside a note
-//! editor. `Ctrl+S` appends the note to the issue's `issue.md` (if non-empty)
-//! and moves on; it does not decide, move, or archive anything — later
-//! processing reads the note and acts.
-//!
-//! With no target (or `--all`) every open issue is reviewed in turn:
-//!
-//!     ./issue-review --all
-//!
-//! `./issue-review goldens` pages solved golden references with current-render
-//! and human-approval status; `Ctrl+G` re-blesses a solved golden's current
-//! render (double press) and `Ctrl+R` toggles the last-approved reference pane.
-//! (the repo-root wrapper runs this bin through cargo). See
-//! `docs/ISSUE_REVIEW_PLAN.md`.
+//! Standalone and terminal-only: it renders the **current working tree**
+//! beside the saved capture/approved reference, shows a classified diff when
+//! they differ, and provides a note editor plus golden region review.
+//! `Ctrl+S` appends the note to `issue.md` and stays; `Ctrl+N`/`Ctrl+B` move
+//! through the queue; `Ctrl+G` prompts to approve a solved golden with its
+//! regions and optional approval note. Overlays, regions, notes, and approval
+//! state are derived from one reference/approval model. See
+//! `docs/ISSUE_REVIEW.md`. (The repo-root `./issue-review` wrapper runs
+//! this bin through cargo.)
 
 use std::collections::HashMap;
 use std::io::{stdout, Write};
@@ -38,8 +30,8 @@ use terminal_rendering::glyph::Glyph;
 use terminal_rendering::{ScreenBufferSquare, WorldSquare};
 
 /// Magenta tint on flagged regions, matching the in-game overlay.
-const FLAG_TINT: RGB8 = RGB8::new(255, 0, 255);
-const FLAG_STRENGTH: f32 = 0.45;
+const FLAG_TINT: RGB8 = review_ui::REGION_FLAG_TINT;
+const FLAG_STRENGTH: f32 = review_ui::REGION_FLAG_TINT_STRENGTH;
 const TITLE_BG: RGB8 = RGB8::new(20, 20, 40);
 const TITLE_FG: RGB8 = RGB8::new(220, 220, 235);
 const HELP_BG: RGB8 = RGB8::new(40, 20, 20);
@@ -56,19 +48,22 @@ const EDITOR_COLORS: EditorColors = EditorColors {
 };
 
 fn usage_text() -> &'static str {
-    "Usage: issue_review [<NNNN|path>...] [--all] [--issues-dir DIR]\n\
-     \x20     issue_review goldens [--issues-dir DIR]\n\
+    "Usage: issue_review [<NNNN|path>...] [--all] [--fresh] [--issues-dir DIR]\n\
+     \x20     issue_review goldens [--fresh] [--issues-dir DIR]\n\
      \x20     issue_review --help\n\n\
-     Shows each capture's before / before-marked / after pictures (cropped to\n\
-     show as much as the window allows) and appends a note to its issue.md.\n\
-     Numeric targets may omit leading zeros and resolve to open issues first,\n\
-     then issues/solved/. With no target (or --all) every open issue is\n\
-     reviewed in turn. `goldens` pages saved solved goldens with current-render\n\
-     and human-approval status.\n\
-     \x20 Ctrl+S  save the note (if any) and go to the next issue\n\
-     \x20 Ctrl+G  re-bless current render into screen.txt (solved; press twice)\n\
-     \x20 Ctrl+R  toggle last human-approved reference pane when different\n\
-     \x20 Ctrl+P  cancel\n\n\
+     Shows the saved capture/approved reference beside the current render\n\
+     (cropped to show as much as the window allows), a classified diff when\n\
+     needed, and a note editor. Numeric targets may omit leading zeros and\n\
+     resolve to open issues first, then issues/solved/. With no target (or\n\
+     --all) every open issue is reviewed in turn; `goldens` opens solved\n\
+     goldens. `--fresh` ignores saved queue position/reviewed state.\n\
+     \x20 Ctrl+S  save the note (if any) without advancing\n\
+     \x20 Ctrl+N  next issue/fixture (guards unsaved note/region edits)\n\
+     \x20 Ctrl+B  previous issue/fixture\n\
+     \x20 Ctrl+G  approve current render (solved; prompts; approve & next / stay)\n\
+     \x20 Ctrl+R  toggle alternate reference when it differs\n\
+     \x20 Ctrl+O  queue list / filters / jump\n\
+     \x20 Ctrl+P  cancel/quit\n\n\
      Run via: cargo run -p game --features debug-tools --bin issue_review -- <args>"
 }
 
@@ -81,9 +76,11 @@ fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "goldens" || arg == "--goldens") {
         let mut base = snapshot::issues_dir();
+        let mut fresh = false;
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
+                "--fresh" => fresh = true,
                 "--issues-dir" => {
                     i += 1;
                     match args.get(i) {
@@ -124,7 +121,7 @@ fn main() -> std::process::ExitCode {
                 }
             }
         }
-        let mut app = ReviewApp::new_golden(views);
+        let mut app = ReviewApp::new_with_mode(views, ReviewMode::Golden, Some(base.clone()), fresh);
         return match run_tui(&mut app) {
             Ok(outcomes) => {
                 for outcome in &outcomes {
@@ -142,6 +139,7 @@ fn main() -> std::process::ExitCode {
     }
     let mut targets: Vec<String> = Vec::new();
     let mut all = false;
+    let mut fresh = false;
     let mut issues_dir: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -152,6 +150,7 @@ fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::SUCCESS;
             }
             "--all" => all = true,
+            "--fresh" => fresh = true,
             "--issues-dir" => {
                 i += 1;
                 match args.get(i) {
@@ -168,7 +167,7 @@ fn main() -> std::process::ExitCode {
         return usage();
     }
 
-    match run(&targets, all, issues_dir) {
+    match run(&targets, all, issues_dir, fresh) {
         Ok(outcomes) => {
             if outcomes.is_empty() {
                 println!("cancelled; no notes");
@@ -203,32 +202,399 @@ impl std::fmt::Display for NoteOutcome {
     }
 }
 
-/// One issue loaded for review. The cropped panes are built at draw time, since
-/// the crop depends on the terminal size.
+#[derive(Clone, Debug)]
+enum ApprovalState {
+    Unapproved,
+    Approved { reviewer: String },
+    ChangedSince { reviewer: String },
+    InvalidArchive { reviewer: String },
+}
+
+impl ApprovalState {
+    fn short_label(&self) -> String {
+        match self {
+            ApprovalState::Unapproved => "unapproved".to_string(),
+            ApprovalState::Approved { reviewer } => format!("approved by {reviewer}"),
+            ApprovalState::ChangedSince { reviewer } => format!("CHANGED since {reviewer}"),
+            ApprovalState::InvalidArchive { reviewer } => {
+                format!("INVALID archive ({reviewer})")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ApprovalInfo {
+    state: ApprovalState,
+    detail: String,
+    regions: Vec<debug::GoldenRegion>,
+    /// Validated archived approved copy, when one could be loaded.
+    archived: Option<Vec<Vec<Glyph>>>,
+}
+
+impl Default for ApprovalInfo {
+    fn default() -> Self {
+        ApprovalInfo {
+            state: ApprovalState::Unapproved,
+            detail: "not yet human-approved".to_string(),
+            regions: Vec::new(),
+            archived: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReferenceKind {
+    Approved,
+    UnapprovedCandidate,
+    Candidate,
+    Capture,
+    LastApproved,
+}
+
+impl ReferenceKind {
+    fn label(self) -> &'static str {
+        match self {
+            ReferenceKind::Approved => "approved",
+            ReferenceKind::UnapprovedCandidate => "unapproved candidate",
+            ReferenceKind::Candidate => "candidate",
+            ReferenceKind::Capture => "capture",
+            ReferenceKind::LastApproved => "last-approved",
+        }
+    }
+}
+
+struct ActiveReference<'a> {
+    kind: ReferenceKind,
+    buffer: &'a [Vec<Glyph>],
+}
+
+impl ActiveReference<'_> {
+    fn label(&self) -> &'static str {
+        self.kind.label()
+    }
+}
+
+/// One issue loaded for review.
 struct IssueView {
     number: String,
     issue_dir: PathBuf,
     solved: bool,
-    before: Vec<Vec<Glyph>>,
+    /// `screen.txt`: the committed candidate for solved issues, or the saved
+    /// capture for open issues.
+    candidate: Vec<Vec<Glyph>>,
+    /// Fresh render of the current working tree.
     after: Vec<Vec<Glyph>>,
-    matches_golden: bool,
-    approval_state: String,
-    approval_detail: String,
-    approved: Option<Vec<Vec<Glyph>>>,
+    /// Issue-capture flags (`flags.json`), distinct from golden regions.
     regions: Vec<Region>,
+    /// Working draft of golden approval regions.
     golden_regions: Vec<debug::GoldenRegion>,
-    /// Committed candidate render (`screen.txt`) for solved goldens.
-    candidate: Option<Vec<Vec<Glyph>>>,
-    /// Whether `before` came from the archived human-approved copy.
-    reference_is_approved: bool,
-    /// The issue's human notes plus LLM analysis, shown beside the pictures.
+    /// Persisted region baseline; drafts differ from this when dirty.
+    golden_regions_baseline: Vec<debug::GoldenRegion>,
+    approval: ApprovalInfo,
+    /// Human notes (`issue.md`) plus LLM analysis (`analysis.md`).
     document: String,
+}
+
+impl IssueView {
+    fn primary_reference(&self) -> ActiveReference<'_> {
+        if self.solved {
+            if let Some(buffer) = self.approval.archived.as_ref() {
+                ActiveReference {
+                    kind: ReferenceKind::Approved,
+                    buffer,
+                }
+            } else {
+                ActiveReference {
+                    kind: ReferenceKind::UnapprovedCandidate,
+                    buffer: &self.candidate,
+                }
+            }
+        } else {
+            ActiveReference {
+                kind: ReferenceKind::Capture,
+                buffer: &self.candidate,
+            }
+        }
+    }
+
+    fn alternate_reference(&self) -> Option<ActiveReference<'_>> {
+        if self.solved {
+            if let Some(approved) = self.approval.archived.as_ref() {
+                if diff_pane_count(approved, &self.candidate) > 0 {
+                    return Some(ActiveReference {
+                        kind: ReferenceKind::Candidate,
+                        buffer: &self.candidate,
+                    });
+                }
+            }
+        } else if let Some(approved) = self.approval.archived.as_ref() {
+            if diff_pane_count(&self.candidate, approved) > 0 {
+                return Some(ActiveReference {
+                    kind: ReferenceKind::LastApproved,
+                    buffer: approved,
+                });
+            }
+        }
+        None
+    }
+
+    fn active_reference(&self, alternate: bool) -> ActiveReference<'_> {
+        if alternate {
+            if let Some(alt) = self.alternate_reference() {
+                return alt;
+            }
+        }
+        self.primary_reference()
+    }
+
+    fn regions_dirty(&self) -> bool {
+        self.golden_regions != self.golden_regions_baseline
+    }
+
+    fn candidate_delta_vs_approved(&self) -> Option<usize> {
+        self.approval
+            .archived
+            .as_ref()
+            .map(|approved| diff_pane_count(approved, &self.candidate))
+    }
+
+    /// Stable identity for persisted reviewed state, independent of queue
+    /// position when new fixtures are inserted or solved issues move.
+    fn state_key(&self) -> String {
+        format!(
+            "{}/{}",
+            if self.solved { "solved" } else { "open" },
+            self.number
+        )
+    }
+}
+
+fn issue_link_warnings(issue_dir: &Path, regions: &[debug::GoldenRegion]) -> Vec<String> {
+    // A solved fixture lives at `<issues>/solved/<name>`, so its parent is the
+    // `solved` directory; linked open issues still live under `<issues>`.
+    let base = match issue_dir.parent() {
+        Some(parent)
+            if parent.file_name().and_then(|name| name.to_str()) == Some("solved") =>
+        {
+            parent.parent().unwrap_or(parent)
+        }
+        Some(parent) => parent,
+        None => issue_dir,
+    };
+    let mut warnings = Vec::new();
+    for (index, region) in regions.iter().enumerate() {
+        if region.status == "bad" && region.linked_issue.as_deref().unwrap_or("").trim().is_empty() {
+            warnings.push(format!("region #{} bad is unlinked", index + 1));
+        }
+        if let Some(link) = region.linked_issue.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let normalized = if link.chars().all(|c| c.is_ascii_digit()) {
+                format!("{:04}", link.parse::<u32>().unwrap_or(0))
+            } else {
+                link.to_string()
+            };
+            let open = base.join(&normalized);
+            let solved = base.join("solved").join(&normalized);
+            if solved.join("snapshot/game_state.json").exists()
+                && !open.join("snapshot/game_state.json").exists()
+            {
+                warnings.push(format!(
+                    "region #{} linked issue {normalized} is solved",
+                    index + 1
+                ));
+            } else if !open.join("snapshot/game_state.json").exists()
+                && !solved.join("snapshot/game_state.json").exists()
+                && !Path::new(link).exists()
+            {
+                warnings.push(format!(
+                    "region #{} linked issue {link} not found",
+                    index + 1
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+fn build_document(view: &IssueView) -> String {
+    let primary = view.primary_reference();
+    let diff = diff_pane_count(primary.buffer, &view.after);
+    let raw_human = std::fs::read_to_string(view.issue_dir.join("issue.md")).unwrap_or_default();
+    let raw_analysis = std::fs::read_to_string(view.issue_dir.join("analysis.md")).unwrap_or_default();
+    let warnings = issue_link_warnings(&view.issue_dir, &view.golden_regions);
+    let warning_block = if warnings.is_empty() {
+        String::new()
+    } else {
+        format!("\nRegion warnings:\n- {}\n", warnings.join("\n- "))
+    };
+    // Region annotations are hidden unless the region is selected, so list them
+    // alongside the human notes; this is rebuilt whenever regions change.
+    let region_block = if view.golden_regions.is_empty() {
+        String::new()
+    } else {
+        let mut block = String::from("\n=== GOLDEN REGIONS (draft until approval) ===\n");
+        for (index, region) in view.golden_regions.iter().enumerate() {
+            block.push_str(&format!(
+                "#{} {} [{}:{}:{}:{}]",
+                index + 1,
+                region.status,
+                region.bounds[0],
+                region.bounds[1],
+                region.bounds[2],
+                region.bounds[3],
+            ));
+            if let Some(note) = region
+                .note
+                .as_deref()
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+            {
+                block.push_str(&format!(" note: {}", note.replace('\n', " ")));
+            }
+            if let Some(link) = region
+                .linked_issue
+                .as_deref()
+                .map(str::trim)
+                .filter(|link| !link.is_empty())
+            {
+                block.push_str(&format!(" linked: {link}"));
+            }
+            block.push('\n');
+        }
+        block
+    };
+    format!(
+        "Status: {}; {}; {}\nHuman approval: {}\nReference: {}{}\n\n=== HUMAN NOTES (issue.md) ===\n{raw_human}{}{}",
+        if view.solved { "SOLVED" } else { "OPEN" },
+        if diff == 0 {
+            format!("current render matches {}", primary.label())
+        } else {
+            format!("current render DIFFERS from {} ({diff} cells)", primary.label())
+        },
+        view.approval.state.short_label(),
+        view.approval.detail,
+        primary.label(),
+        warning_block,
+        region_block,
+        if raw_analysis.is_empty() {
+            String::new()
+        } else {
+            format!("\n=== LLM ANALYSIS (analysis.md — not human-approved) ===\n{raw_analysis}")
+        }
+    )
+}
+
+fn load_approval_info(
+    snapshot_dir: &Path,
+    candidate_text: &str,
+    expected_dims: Option<(usize, usize)>,
+) -> Result<ApprovalInfo, String> {
+    let Some(entry) = debug::latest_approval(snapshot_dir) else {
+        return Ok(ApprovalInfo::default());
+    };
+    let saved_hash = debug::golden_screen_hash(candidate_text);
+    let approved_hash = entry
+        .get("screen_hash")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let reviewer = entry
+        .get("reviewer")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let approved_at = entry
+        .get("approved_at")
+        .and_then(|value| value.as_str())
+        .unwrap_or("?");
+    let note = entry
+        .get("note")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let note_suffix = if note.is_empty() {
+        String::new()
+    } else {
+        format!(" — {note}")
+    };
+    let saved_copy = entry
+        .get("saved_copy")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let regions = debug::approval_regions(&entry);
+
+    let archived_result: Result<Vec<Vec<Glyph>>, String> = (|| {
+        if saved_copy.is_empty() {
+            return Err("approval has no saved archived copy".to_string());
+        }
+        let path = snapshot_dir.join(saved_copy);
+        let rows = debug::parse_screen_text_file(&path)
+            .map_err(|error| format!("could not read {saved_copy}: {error}"))?;
+        let buffer = cells_to_buffer(&rows);
+        let dims = (
+            buffer.len(),
+            buffer.first().map_or(0, Vec::len),
+        );
+        if let Some(expected) = expected_dims {
+            if dims != expected {
+                return Err(format!(
+                    "archived copy size {}x{} does not match screen {}x{}",
+                    dims.0, dims.1, expected.0, expected.1
+                ));
+            }
+        }
+        Ok(buffer)
+    })();
+
+    Ok(match archived_result {
+        Err(reason) => ApprovalInfo {
+            state: ApprovalState::InvalidArchive {
+                reviewer: reviewer.clone(),
+            },
+            detail: format!(
+                "approval archive invalid ({reason}); last approved copy: {saved_copy}{note_suffix}"
+            ),
+            regions,
+            archived: None,
+        },
+        Ok(buffer) => {
+            if approved_hash == saved_hash {
+                ApprovalInfo {
+                    state: ApprovalState::Approved {
+                        reviewer: reviewer.clone(),
+                    },
+                    detail: format!("approved by {reviewer} on {approved_at}{note_suffix}"),
+                    regions,
+                    archived: Some(buffer),
+                }
+            } else {
+                ApprovalInfo {
+                    state: ApprovalState::ChangedSince {
+                        reviewer: reviewer.clone(),
+                    },
+                    detail: format!(
+                        "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
+                    ),
+                    regions,
+                    archived: Some(buffer),
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+fn approval_fields(
+    snapshot_dir: &Path,
+    saved_text: &str,
+) -> Result<(String, String, Option<Vec<Vec<Glyph>>>), String> {
+    let info = load_approval_info(snapshot_dir, saved_text, None)?;
+    Ok((info.state.short_label(), info.detail, info.archived))
 }
 
 fn run(
     targets: &[String],
     all: bool,
     issues_dir: Option<PathBuf>,
+    fresh: bool,
 ) -> Result<Vec<NoteOutcome>, String> {
     let base = issues_dir.unwrap_or_else(snapshot::issues_dir);
     let issue_dirs = if all || targets.is_empty() {
@@ -248,11 +614,9 @@ fn run(
         views.push(load_view(issue_dir)?);
     }
 
-    let mut app = ReviewApp::new(views);
+    let mut app = ReviewApp::new_with_mode(views, ReviewMode::Open, Some(base.clone()), fresh);
     run_tui(&mut app)
 }
-
-// --- issue / flags ---
 
 fn resolve_issue_dir(target: &str, base: &Path) -> Result<PathBuf, String> {
     let path = if target.chars().all(|c| c.is_ascii_digit()) {
@@ -372,66 +736,6 @@ fn cells_to_buffer(rows: &[Vec<debug::Cell>]) -> Vec<Vec<Glyph>> {
     buffer
 }
 
-fn approval_fields(
-    snapshot_dir: &Path,
-    saved_text: &str,
-) -> Result<(String, String, Option<Vec<Vec<Glyph>>>), String> {
-    let Some(entry) = debug::latest_approval(snapshot_dir) else {
-        return Ok((
-            "unapproved".to_string(),
-            "not yet human-approved".to_string(),
-            None,
-        ));
-    };
-    let saved_hash = debug::golden_screen_hash(saved_text);
-    let approved_hash = entry
-        .get("screen_hash")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let reviewer = entry
-        .get("reviewer")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown");
-    let approved_at = entry
-        .get("approved_at")
-        .and_then(|value| value.as_str())
-        .unwrap_or("?");
-    let note = entry
-        .get("note")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let note_suffix = if note.is_empty() {
-        String::new()
-    } else {
-        format!(" — {note}")
-    };
-    if approved_hash == saved_hash {
-        return Ok((
-            format!("approved by {reviewer}"),
-            format!("approved by {reviewer} on {approved_at}{note_suffix}"),
-            None,
-        ));
-    }
-    let saved_copy = entry
-        .get("saved_copy")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let approved = if saved_copy.is_empty() {
-        None
-    } else {
-        let path = snapshot_dir.join(saved_copy);
-        let rows = debug::parse_screen_text_file(&path)?;
-        Some(cells_to_buffer(&rows))
-    };
-    Ok((
-        format!("CHANGED since {reviewer}"),
-        format!(
-            "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
-        ),
-        approved,
-    ))
-}
-
 /// Load one capture: read its flags, parse the saved screen, and render the
 /// current tree as "after". Cropping happens at draw time.
 fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
@@ -452,85 +756,38 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
     let saved_text = std::fs::read_to_string(snapshot_dir.join("screen.txt"))
         .map_err(|error| format!("could not read {}: {error}", snapshot_dir.join("screen.txt").display()))?;
     let before_rows = debug::parse_screen_text(&saved_text)?;
-    let before = cells_to_buffer(&before_rows);
+    let candidate = cells_to_buffer(&before_rows);
     let after = debug::render_snapshot_headless_buffer(&snapshot_dir)?;
-    if before.len() != after.len() || before[0].len() != after[0].len() {
+    let candidate_dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
+    let after_dims = (after.len(), after.first().map_or(0, Vec::len));
+    if candidate_dims != after_dims || candidate_dims.0 == 0 || candidate_dims.1 == 0 {
         return Err(format!(
             "{}: capture size {}x{} does not match the render {}x{}",
             issue_dir.display(),
-            before.len(),
-            before[0].len(),
-            after.len(),
-            after[0].len(),
+            candidate_dims.0,
+            candidate_dims.1,
+            after_dims.0,
+            after_dims.1,
         ));
     }
-    let candidate = before;
-    let (approval_state, approval_detail, approved) =
-        approval_fields(&snapshot_dir, &saved_text)?;
-    let approved_copy = debug::latest_approval(&snapshot_dir).and_then(|entry| {
-        let saved_copy = entry.get("saved_copy").and_then(|v| v.as_str())?;
-        if saved_copy.is_empty() {
-            return None;
-        }
-        let path = snapshot_dir.join(saved_copy);
-        let rows = debug::parse_screen_text_file(&path).ok()?;
-        Some(cells_to_buffer(&rows))
-    });
-    let (reference, reference_is_approved) = if solved {
-        match approved_copy.clone() {
-            Some(copy) => (copy, true),
-            None => (candidate.clone(), false),
-        }
-    } else {
-        (candidate.clone(), false)
-    };
-    let before = reference;
-    let matches_golden = before.iter().zip(after.iter()).all(|(a, b)| {
-        a.iter()
-            .zip(b.iter())
-            .all(|(ga, gb)| glyphs_visibly_equal(ga, gb))
-    });
-    let golden_regions = debug::latest_approval(&snapshot_dir)
-        .map(|entry| debug::approval_regions(&entry))
-        .unwrap_or_default();
-    let raw_human = std::fs::read_to_string(issue_dir.join("issue.md")).unwrap_or_default();
-    let raw_analysis = std::fs::read_to_string(issue_dir.join("analysis.md")).unwrap_or_default();
-    let document = format!(
-        "Status: {}; {}; {}\nHuman approval: {}\n\n=== HUMAN NOTES (issue.md) ===\n{raw_human}{}",
-        if solved { "SOLVED" } else { "OPEN" },
-        if matches_golden {
-            "current render matches saved golden"
-        } else {
-            "current render DIFFERS from saved golden"
-        },
-        approval_state,
-        approval_detail,
-        if raw_analysis.is_empty() {
-            String::new()
-        } else {
-            format!("\n=== LLM ANALYSIS (analysis.md — not human-approved) ===\n{raw_analysis}")
-        }
-    );
-    Ok(IssueView {
+    let dims = candidate_dims;
+    let approval = load_approval_info(&snapshot_dir, &saved_text, Some(dims))?;
+    let golden_regions = approval.regions.clone();
+    let golden_regions_baseline = approval.regions.clone();
+    let mut view = IssueView {
         number,
         issue_dir: issue_dir.to_path_buf(),
         solved,
-        before,
+        candidate,
         after,
-        matches_golden,
-        approval_state,
-        approval_detail,
-        approved,
         regions,
         golden_regions,
-        candidate: if solved {
-            Some(candidate)
-        } else {
-            None
-        },
-        reference_is_approved,
-        document,
-    })
+        golden_regions_baseline,
+        approval,
+        document: String::new(),
+    };
+    view.document = build_document(&view);
+    Ok(view)
 }
 
 // --- crop & panes ---
@@ -619,6 +876,81 @@ fn window_crop(
     }
 }
 
+/// Golden-region precedence shared with `debug::classify_screen_square`:
+/// lower rank wins when regions overlap.
+fn golden_region_rank(status: &str) -> u8 {
+    match status {
+        "ignore" => 0,
+        "bad" => 1,
+        "good" => 2,
+        _ => 3,
+    }
+}
+
+/// The golden region that controls screen square `(sx, sy)`: `ignore` beats
+/// `bad` beats `good`, with the latest region winning ties.
+fn effective_golden_region_index(
+    regions: &[debug::GoldenRegion],
+    sx: i32,
+    sy: i32,
+) -> Option<usize> {
+    regions
+        .iter()
+        .enumerate()
+        .filter(|(_, region)| {
+            sx >= region.bounds[0]
+                && sx <= region.bounds[2]
+                && sy >= region.bounds[1]
+                && sy <= region.bounds[3]
+        })
+        .min_by_key(|(index, region)| (golden_region_rank(&region.status), std::cmp::Reverse(*index)))
+        .map(|(index, _)| index)
+}
+
+/// Character-cell bounds for golden regions (inclusive screen-square bounds).
+fn golden_focus_rect(regions: &[debug::GoldenRegion]) -> Option<(usize, usize, usize, usize)> {
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    for region in regions {
+        let rect = (
+            region.bounds[0],
+            region.bounds[1],
+            region.bounds[2],
+            region.bounds[3],
+        );
+        bounds = Some(match bounds {
+            None => rect,
+            Some((x0, y0, x1, y1)) => (
+                x0.min(rect.0),
+                y0.min(rect.1),
+                x1.max(rect.2),
+                y1.max(rect.3),
+            ),
+        });
+    }
+    bounds.map(|(x0, y0, x1, y1)| {
+        (
+            (2 * x0).max(0) as usize,
+            y0.max(0) as usize,
+            (2 * x1 + 1).max(0) as usize,
+            y1.max(0) as usize,
+        )
+    })
+}
+
+/// Union of capture flags and golden regions, so loaded/created golden regions
+/// stay in the crop even when the fixture has no capture flags.
+fn focus_rect_for(
+    regions: &[Region],
+    golden_regions: &[debug::GoldenRegion],
+) -> Option<(usize, usize, usize, usize)> {
+    match (focus_rect(regions), golden_focus_rect(golden_regions)) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 /// True if the character cell `(cx, cy)` lies in any flagged region.
 fn in_region(regions: &[Region], cx: usize, cy: usize) -> bool {
     regions.iter().any(|region| {
@@ -630,34 +962,26 @@ fn in_region(regions: &[Region], cx: usize, cy: usize) -> bool {
     })
 }
 
-/// Build the three cropped panes: `before` (clean capture), `before-marked`
-/// (capture with the flagged regions tinted), and `after` (clean current
-/// render). Only the marked pane carries the region tint, so `before` and
-/// `after` can be compared directly.
-fn golden_region_tint(region: &debug::GoldenRegion) -> (RGB8, usize) {
+/// Test helper: build the legacy three-pane view (clean capture, marked
+/// capture, clean current render) for crop/layout assertions.
+fn golden_region_tint(region: &debug::GoldenRegion) -> (RGB8, f32) {
     match region.status.as_str() {
-        "good" => (RGB8::new(60, 220, 90), 1),
-        "bad" => (RGB8::new(255, 80, 60), 2),
-        "ignore" => (RGB8::new(140, 140, 140), 1),
-        _ => (FLAG_TINT, 3),
+        "good" => (RGB8::new(60, 220, 90), 0.20),
+        "bad" => (RGB8::new(255, 80, 60), 0.35),
+        "ignore" => (RGB8::new(140, 140, 140), 0.20),
+        _ => (FLAG_TINT, FLAG_STRENGTH),
     }
 }
 
-fn in_golden_region(regions: &[debug::GoldenRegion], cx: usize, cy: usize) -> Option<(RGB8, usize)> {
+#[cfg(test)]
+fn in_golden_region(regions: &[debug::GoldenRegion], cx: usize, cy: usize) -> Option<(RGB8, f32)> {
     let sx = (cx / 2) as i32;
     let sy = cy as i32;
-    regions
-        .iter()
-        .rev()
-        .find(|region| {
-            sx >= region.bounds[0]
-                && sx <= region.bounds[2]
-                && sy >= region.bounds[1]
-                && sy <= region.bounds[3]
-        })
-        .map(golden_region_tint)
+    effective_golden_region_index(regions, sx, sy)
+        .map(|index| golden_region_tint(&regions[index]))
 }
 
+#[cfg(test)]
 fn build_panes(
     before: &[Vec<Glyph>],
     after: &[Vec<Glyph>],
@@ -673,9 +997,7 @@ fn build_panes(
             for cy in crop.y0..crop.y1 {
                 let mut glyph = source[cx][cy];
                 if let Some((color, strength)) = in_golden_region(golden_regions, cx, cy) {
-                    if strength > 0 {
-                        glyph = tint_glyph(glyph, color, 0.35 * strength as f32);
-                    }
+                    glyph = tint_glyph(glyph, color, strength);
                 } else if with_regions && !only_golden && in_region(regions, cx, cy) {
                     glyph = tint_glyph(glyph, FLAG_TINT, FLAG_STRENGTH);
                 }
@@ -694,6 +1016,65 @@ fn build_panes(
 
 // --- note ---
 
+fn golden_status_marker(status: &str) -> char {
+    match status {
+        "good" => 'G',
+        "bad" => 'B',
+        "ignore" => 'I',
+        _ => '?',
+    }
+}
+
+fn golden_label_colors(status: &str, selected: bool) -> (RGB8, RGB8) {
+    if selected {
+        return (
+            review_ui::REGION_SELECTED_LABEL_FG,
+            review_ui::REGION_SELECTED_LABEL_BG,
+        );
+    }
+    match status {
+        "good" => (RGB8::new(0, 0, 0), RGB8::new(60, 190, 90)),
+        "bad" => (RGB8::new(255, 255, 255), RGB8::new(170, 35, 35)),
+        "ignore" => (RGB8::new(240, 240, 240), RGB8::new(85, 85, 85)),
+        _ => (review_ui::REGION_LABEL_FG, review_ui::REGION_LABEL_BG),
+    }
+}
+
+fn draw_selected_border(
+    pane: &mut [Vec<Glyph>],
+    crop: &Crop,
+    bounds: &[i32; 4],
+) {
+    let width = crop.width() as i32;
+    let height = crop.height() as i32;
+    let x0 = 2 * bounds[0] - crop.x0 as i32;
+    let x1 = 2 * bounds[2] + 1 - crop.x0 as i32;
+    let y0 = bounds[1] - crop.y0 as i32;
+    let y1 = bounds[3] - crop.y0 as i32;
+    let fg = review_ui::REGION_SELECTED_LABEL_BG;
+    let bg = RGB8::new(30, 28, 0);
+    let put = |pane: &mut [Vec<Glyph>], x: i32, y: i32, ch: char| {
+        if x < 0 || y < 0 || x >= width || y >= height {
+            return;
+        }
+        pane[x as usize][y as usize] = Glyph::new(ch, fg, bg);
+    };
+    if x1 >= x0 && y1 >= y0 {
+        for x in x0..=x1 {
+            put(pane, x, y0, '─');
+            put(pane, x, y1, '─');
+        }
+        for y in y0..=y1 {
+            put(pane, x0, y, '│');
+            put(pane, x1, y, '│');
+        }
+        put(pane, x0, y0, '┌');
+        put(pane, x1, y0, '┐');
+        put(pane, x0, y1, '└');
+        put(pane, x1, y1, '┘');
+    }
+}
+
 fn build_overlay_pane(
     source: &[Vec<Glyph>],
     crop: &Crop,
@@ -701,35 +1082,86 @@ fn build_overlay_pane(
     golden_regions: &[debug::GoldenRegion],
     overlay_on: bool,
     selected: Option<usize>,
+    drag_preview: Option<[i32; 4]>,
 ) -> Vec<Vec<Glyph>> {
     let width = crop.width();
     let height = crop.height();
     let mut pane = vec![vec![blank_glyph(); height]; width];
+    let in_bounds = |bounds: &[i32; 4], cx: usize, cy: usize| {
+        let sx = (cx / 2) as i32;
+        let sy = cy as i32;
+        sx >= bounds[0] && sx <= bounds[2] && sy >= bounds[1] && sy <= bounds[3]
+    };
     for cx in crop.x0..crop.x1 {
         for cy in crop.y0..crop.y1 {
             let mut glyph = source[cx][cy];
             if overlay_on {
-                if let Some(region) = golden_regions.iter().enumerate().rev().find(|(_, region)| {
-                    let sx = (cx / 2) as i32;
-                    let sy = cy as i32;
-                    sx >= region.bounds[0]
-                        && sx <= region.bounds[2]
-                        && sy >= region.bounds[1]
-                        && sy <= region.bounds[3]
-                }) {
-                    let (index, region) = region;
-                    let (color, strength) = if selected == Some(index) {
-                        (RGB8::new(255, 220, 40), 2)
+                if let Some(index) = effective_golden_region_index(
+                    golden_regions,
+                    (cx / 2) as i32,
+                    cy as i32,
+                ) {
+                    let region = &golden_regions[index];
+                    if selected == Some(index) {
+                        glyph = tint_glyph(
+                            glyph,
+                            review_ui::REGION_SELECTED_TINT,
+                            review_ui::REGION_SELECTED_TINT_STRENGTH,
+                        );
                     } else {
-                        golden_region_tint(region)
-                    };
-                    glyph = tint_glyph(glyph, color, 0.3 * strength as f32);
+                        let (color, strength) = golden_region_tint(region);
+                        glyph = tint_glyph(glyph, color, strength);
+                    }
                 } else if in_region(flags, cx, cy) {
                     glyph = tint_glyph(glyph, FLAG_TINT, FLAG_STRENGTH);
                 }
             }
+            if let Some(bounds) = drag_preview {
+                if in_bounds(&bounds, cx, cy) {
+                    glyph = tint_glyph(
+                        glyph,
+                        review_ui::REGION_DRAG_TINT,
+                        review_ui::REGION_DRAG_TINT_STRENGTH,
+                    );
+                }
+            }
             pane[cx - crop.x0][cy - crop.y0] = glyph;
         }
+    }
+    if overlay_on {
+        if let Some(bounds) = selected.and_then(|index| golden_regions.get(index).map(|r| r.bounds)) {
+            draw_selected_border(&mut pane, crop, &bounds);
+        }
+    }
+    let mut draw_label = |bounds: &[i32; 4], label: &str, status: &str, is_selected: bool| {
+        let px = 2 * bounds[0] - crop.x0 as i32;
+        let mut py = bounds[1] - crop.y0 as i32;
+        if px < 0 || py < 0 {
+            return;
+        }
+        if py > 0 {
+            py -= 1;
+        }
+        if py >= height as i32 {
+            return;
+        }
+        let (fg, bg) = golden_label_colors(status, is_selected);
+        for (offset, ch) in label.chars().enumerate() {
+            let x = px + offset as i32;
+            if x >= 0 && (x as usize) < width {
+                pane[x as usize][py as usize] = Glyph::new(ch, fg, bg);
+            }
+        }
+    };
+    if overlay_on {
+        for (index, region) in golden_regions.iter().enumerate() {
+            let label = format!("{}:{}", index + 1, golden_status_marker(&region.status));
+            draw_label(&region.bounds, &label, &region.status, selected == Some(index));
+        }
+    }
+    if let Some(bounds) = drag_preview {
+        let label = format!("{}:B", golden_regions.len() + 1);
+        draw_label(&bounds, &label, "bad", true);
     }
     pane
 }
@@ -743,12 +1175,33 @@ fn glyphs_visibly_equal(a: &Glyph, b: &Glyph) -> bool {
         && a.bg_color == b.bg_color
 }
 
+fn diff_breakdown_for(
+    regions: &[debug::GoldenRegion],
+    reference: &[Vec<Glyph>],
+    current: &[Vec<Glyph>],
+) -> debug::DiffBreakdown {
+    let mut breakdown = debug::DiffBreakdown::default();
+    for (cx, (a_col, b_col)) in reference.iter().zip(current.iter()).enumerate() {
+        for (cy, (a, b)) in a_col.iter().zip(b_col.iter()).enumerate() {
+            if !glyphs_visibly_equal(a, b) {
+                match debug::classify_screen_square(regions, (cx / 2) as i32, cy as i32) {
+                    debug::DiffClass::Ignored => breakdown.ignored += 1,
+                    debug::DiffClass::KnownBad => breakdown.known_bad += 1,
+                    debug::DiffClass::Gated => breakdown.gated += 1,
+                }
+            }
+        }
+    }
+    breakdown
+}
+
 /// Diff pane: current render with changed characters highlighted in
 /// red/magenta so the changed area reads at a glance.
 fn build_diff_pane(
     before: &[Vec<Glyph>],
     after: &[Vec<Glyph>],
     crop: &Crop,
+    regions: &[debug::GoldenRegion],
 ) -> Vec<Vec<Glyph>> {
     let width = crop.width();
     let height = crop.height();
@@ -757,7 +1210,13 @@ fn build_diff_pane(
         for cy in crop.y0..crop.y1 {
             let glyph = after[cx][cy];
             pane[cx - crop.x0][cy - crop.y0] = if !glyphs_visibly_equal(&before[cx][cy], &glyph) {
-                tint_glyph(glyph, RGB8::new(255, 40, 90), 0.55)
+                let (color, strength) =
+                    match debug::classify_screen_square(regions, (cx / 2) as i32, cy as i32) {
+                        debug::DiffClass::Gated => (RGB8::new(255, 40, 90), 0.55),
+                        debug::DiffClass::KnownBad => (RGB8::new(255, 170, 50), 0.45),
+                        debug::DiffClass::Ignored => (RGB8::new(120, 120, 120), 0.35),
+                    };
+                tint_glyph(glyph, color, strength)
             } else {
                 glyph
             };
@@ -849,17 +1308,19 @@ fn choose_layout_n(
 enum Action {
     None,
     Redraw,
-    Save,
+    SaveNote,
+    Next,
+    Previous,
     Cancel,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReviewMode {
     Open,
     Golden,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
     Editor,
     Image,
@@ -873,6 +1334,87 @@ enum MessageLevel {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArmedAction {
+    Next,
+    Previous,
+    Quit,
+}
+
+#[derive(Clone)]
+struct ApprovePrompt {
+    approval_note: TextBuffer,
+    editing_note: bool,
+}
+
+#[derive(Clone)]
+struct RegionEditModal {
+    index: usize,
+    note: TextBuffer,
+    link: TextBuffer,
+    editing_link: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueFilter {
+    All,
+    ReviewNeeded,
+    Dirty,
+    Approved,
+}
+
+impl QueueFilter {
+    fn label(self) -> &'static str {
+        match self {
+            QueueFilter::All => "all",
+            QueueFilter::ReviewNeeded => "review-needed",
+            QueueFilter::Dirty => "dirty",
+            QueueFilter::Approved => "approved",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            QueueFilter::All => QueueFilter::ReviewNeeded,
+            QueueFilter::ReviewNeeded => QueueFilter::Dirty,
+            QueueFilter::Dirty => QueueFilter::Approved,
+            QueueFilter::Approved => QueueFilter::All,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct QueueModal {
+    filter: QueueFilter,
+    selected: usize,
+    jump: TextBuffer,
+    searching: bool,
+}
+
+#[derive(Clone)]
+struct SessionState {
+    note: TextBuffer,
+    note_baseline: String,
+    document_scroll: usize,
+    selected_region: Option<usize>,
+    overlay_on: bool,
+    alternate_reference: bool,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        SessionState {
+            note: TextBuffer::new(),
+            note_baseline: String::new(),
+            document_scroll: 0,
+            selected_region: None,
+            overlay_on: true,
+            alternate_reference: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct PaneGeometry {
     origin: (u16, u16),
     crop: Crop,
@@ -884,114 +1426,383 @@ struct ReviewApp {
     views: Vec<IssueView>,
     index: usize,
     editor: TextBuffer,
+    note_baseline: String,
     /// Scroll offset (lines) of the re-flowed issue document.
     document_scroll: usize,
-    show_approved: bool,
-    rebless_armed: bool,
+    alternate_reference: bool,
+    sessions: Vec<SessionState>,
     message: Option<String>,
     message_level: MessageLevel,
     term_width: u16,
     term_height: u16,
     last: HashMap<(u16, u16), Glyph>,
     dirty: bool,
-    mode: ReviewMode,
     focus: Focus,
     selected_golden_region: Option<usize>,
     drag_anchor: Option<(i32, i32)>,
     drag_current: Option<(i32, i32)>,
     after_pane: Option<PaneGeometry>,
     overlay_on: bool,
-    dirty_regions: bool,
-    quit_armed: bool,
-    save_armed: bool,
+    armed_action: Option<ArmedAction>,
+    approve_prompt: Option<ApprovePrompt>,
+    region_edit: Option<RegionEditModal>,
+    queue_overlay: Option<QueueModal>,
+    reviewed: Vec<bool>,
+    state_path: Option<PathBuf>,
+}
+
+fn review_state_path(base: &Path, mode: ReviewMode) -> Option<PathBuf> {
+    let canonical = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    let key = debug::golden_screen_hash(&format!("{:?}|{}", mode, canonical.display()));
+    let dir = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    Some(dir.join("issue_review").join(format!("{key}.json")))
 }
 
 impl ReviewApp {
-    fn new_with_mode(views: Vec<IssueView>, mode: ReviewMode) -> Self {
+    fn new_with_mode(
+        views: Vec<IssueView>,
+        mode: ReviewMode,
+        base: Option<PathBuf>,
+        fresh: bool,
+    ) -> Self {
         let (term_width, term_height) = terminal_size().unwrap_or((120, 40));
-        ReviewApp {
+        let session_count = views.len();
+        let start_on_solved = views.first().is_some_and(|view| view.solved);
+        let state_path = base
+            .as_deref()
+            .and_then(|base| review_state_path(base, mode));
+        let mut app = ReviewApp {
             views,
             index: 0,
             editor: TextBuffer::new(),
+            note_baseline: String::new(),
             document_scroll: 0,
-            show_approved: false,
-            rebless_armed: false,
+            alternate_reference: false,
+            sessions: vec![SessionState::default(); session_count],
             message: None,
             message_level: MessageLevel::Info,
             term_width,
             term_height,
             last: HashMap::new(),
             dirty: true,
-            mode,
-            focus: if mode == ReviewMode::Golden { Focus::Image } else { Focus::Editor },
+            focus: if mode == ReviewMode::Golden || start_on_solved {
+                Focus::Image
+            } else {
+                Focus::Editor
+            },
             selected_golden_region: None,
             drag_anchor: None,
             drag_current: None,
             after_pane: None,
             overlay_on: true,
-            dirty_regions: false,
-            quit_armed: false,
-            save_armed: false,
+            armed_action: None,
+            approve_prompt: None,
+            region_edit: None,
+            queue_overlay: None,
+            reviewed: vec![false; session_count],
+            state_path,
+        };
+        if !fresh {
+            app.load_state();
+        }
+        app
+    }
+
+    #[cfg(test)]
+    fn new(views: Vec<IssueView>) -> Self {
+        Self::new_with_mode(views, ReviewMode::Open, None, true)
+    }
+
+    #[cfg(test)]
+    fn new_golden(views: Vec<IssueView>) -> Self {
+        Self::new_with_mode(views, ReviewMode::Golden, None, true)
+    }
+
+    fn load_state(&mut self) {
+        let Some(path) = self.state_path.as_ref() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        if let Some(current) = value.get("current").and_then(|v| v.as_str()) {
+            if let Some(index) = self.views.iter().position(|view| view.state_key() == current) {
+                self.index = index;
+            }
+        } else if let Some(index) = value.get("index").and_then(|v| v.as_u64()) {
+            let index = index as usize;
+            if index < self.views.len() {
+                self.index = index;
+            }
+        }
+        if let Some(reviewed) = value.get("reviewed").and_then(|v| v.as_object()) {
+            for (index, view) in self.views.iter().enumerate() {
+                if let Some(flag) = reviewed.get(&view.state_key()).and_then(|v| v.as_bool()) {
+                    self.reviewed[index] = flag;
+                }
+            }
+        } else if let Some(flags) = value.get("reviewed").and_then(|v| v.as_array()) {
+            for (i, flag) in flags.iter().enumerate().take(self.reviewed.len()) {
+                self.reviewed[i] = flag.as_bool().unwrap_or(false);
+            }
         }
     }
 
-    fn new(views: Vec<IssueView>) -> Self {
-        Self::new_with_mode(views, ReviewMode::Open)
-    }
-
-    fn new_golden(views: Vec<IssueView>) -> Self {
-        Self::new_with_mode(views, ReviewMode::Golden)
+    fn save_state(&self) {
+        let Some(path) = self.state_path.as_ref() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut reviewed = serde_json::Map::new();
+        for (index, view) in self.views.iter().enumerate() {
+            reviewed.insert(
+                view.state_key(),
+                serde_json::Value::Bool(self.reviewed.get(index).copied().unwrap_or(false)),
+            );
+        }
+        let body = serde_json::json!({
+            "current": self.current().state_key(),
+            "reviewed": reviewed,
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&body) {
+            let _ = std::fs::write(path, text + "\n");
+        }
     }
 
     fn current(&self) -> &IssueView {
         &self.views[self.index]
     }
 
-    /// Move to the next issue; `false` when the queue is exhausted.
-    fn advance(&mut self) -> bool {
-        self.index += 1;
-        self.editor = TextBuffer::new();
-        self.document_scroll = 0;
-        self.show_approved = false;
-        self.rebless_armed = false;
-        self.message = None;
-        self.message_level = MessageLevel::Info;
-        self.selected_golden_region = None;
-        self.drag_anchor = None;
-        self.drag_current = None;
-        self.after_pane = None;
-        self.overlay_on = true;
-        self.dirty_regions = false;
-        self.quit_armed = false;
-        self.save_armed = false;
-        self.last.clear();
-        self.dirty = true;
-        self.index < self.views.len()
+    fn current_mut(&mut self) -> &mut IssueView {
+        &mut self.views[self.index]
     }
 
-    fn refresh_approval(&mut self) {
-        let issue_dir = self.current().issue_dir.clone();
-        let snapshot_dir = issue_dir.join("snapshot");
-        let Ok(saved_text) = std::fs::read_to_string(snapshot_dir.join("screen.txt")) else {
-            return;
-        };
-        if let Ok((state, detail, approved)) = approval_fields(&snapshot_dir, &saved_text) {
-            let view = &mut self.views[self.index];
-            view.approval_state = state;
-            view.approval_detail = detail;
-            view.approved = approved;
-            view.golden_regions = debug::latest_approval(&snapshot_dir)
-                .map(|entry| debug::approval_regions(&entry))
-                .unwrap_or_default();
-            if view.approved.is_none() {
-                self.show_approved = false;
+    fn note_dirty(&self) -> bool {
+        self.editor.text() != self.note_baseline
+    }
+
+    fn regions_dirty(&self) -> bool {
+        self.current().regions_dirty()
+    }
+
+    fn has_unsaved_edits(&self) -> bool {
+        self.note_dirty() || self.regions_dirty()
+    }
+
+    fn has_hidden_unsaved_edits(&self) -> bool {
+        self.views.iter().enumerate().any(|(index, view)| {
+            if index == self.index {
+                return false;
             }
+            view.regions_dirty()
+                || self
+                    .sessions
+                    .get(index)
+                    .is_some_and(|session| session.note.text() != session.note_baseline)
+        })
+    }
+
+    fn store_session(&mut self) {
+        if self.index >= self.sessions.len() {
+            return;
+        }
+        self.sessions[self.index] = SessionState {
+            note: self.editor.clone(),
+            note_baseline: self.note_baseline.clone(),
+            document_scroll: self.document_scroll,
+            selected_region: self.selected_golden_region,
+            overlay_on: self.overlay_on,
+            alternate_reference: self.alternate_reference,
+        };
+    }
+
+    fn load_session(&mut self) {
+        let session = self
+            .sessions
+            .get(self.index)
+            .cloned()
+            .unwrap_or_default();
+        self.editor = session.note;
+        self.note_baseline = session.note_baseline;
+        self.document_scroll = session.document_scroll;
+        self.selected_golden_region = session.selected_region;
+        self.overlay_on = session.overlay_on;
+        self.alternate_reference = session.alternate_reference;
+    }
+
+    fn discard_current_edits(&mut self) {
+        let view = &mut self.views[self.index];
+        view.golden_regions = view.golden_regions_baseline.clone();
+        self.editor = TextBuffer::new();
+        self.note_baseline.clear();
+        self.selected_golden_region = None;
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.note = TextBuffer::new();
+            session.note_baseline.clear();
+            session.selected_region = None;
+        }
+        self.refresh_current_document();
+    }
+
+    fn discard_all_edits(&mut self) {
+        for view in &mut self.views {
+            view.golden_regions = view.golden_regions_baseline.clone();
+            let document = build_document(view);
+            view.document = document;
+        }
+        for session in &mut self.sessions {
+            session.note = TextBuffer::new();
+            session.note_baseline.clear();
+            session.selected_region = None;
+        }
+        self.editor = TextBuffer::new();
+        self.note_baseline.clear();
+        self.selected_golden_region = None;
+        let max_scroll = self.document_max_scroll();
+        self.document_scroll = self.document_scroll.min(max_scroll);
+    }
+
+    fn refresh_current_document(&mut self) {
+        let document = build_document(&self.views[self.index]);
+        self.views[self.index].document = document;
+        let max_scroll = self.document_max_scroll();
+        self.document_scroll = self.document_scroll.min(max_scroll);
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.document_scroll = self.document_scroll;
         }
     }
 
-    fn approve_current(&mut self) -> bool {
+    fn current_approval_note(&self) -> String {
+        let snapshot_dir = self.current().issue_dir.join("snapshot");
+        debug::latest_approval(&snapshot_dir)
+            .and_then(|entry| {
+                entry
+                    .get("note")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Clear the note editor after a successful save, leaving the user on the
+    /// current item.
+    fn mark_note_saved(&mut self) {
+        self.editor = TextBuffer::new();
+        self.note_baseline.clear();
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.note = TextBuffer::new();
+            session.note_baseline.clear();
+        }
+    }
+
+    /// Rebuild the document pane after a note is appended and scroll it to the
+    /// bottom so the newly saved note is visible immediately.
+    fn refresh_document_after_save(&mut self) {
+        let document = build_document(self.current());
+        self.current_mut().document = document;
+        let editor_rect = self.editor_rect();
+        if let Some(rect) = self.document_rect(editor_rect.y) {
+            let inner = rect.inner();
+            let lines = wrap_text(&self.current().document, inner.width as usize);
+            let max_scroll = lines.len().saturating_sub(inner.height as usize);
+            self.document_scroll = max_scroll;
+        } else {
+            self.document_scroll = 0;
+        }
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.document_scroll = self.document_scroll;
+        }
+    }
+
+    fn reset_transient_state(&mut self) {
+        self.message = None;
+        self.message_level = MessageLevel::Info;
+        self.drag_anchor = None;
+        self.drag_current = None;
+        self.after_pane = None;
+        self.armed_action = None;
+        self.approve_prompt = None;
+        self.region_edit = None;
+        self.queue_overlay = None;
+        self.last.clear();
+        self.dirty = true;
+    }
+
+    /// Move to the next issue; `false` when the queue is exhausted.
+    fn advance(&mut self) -> bool {
+        self.store_session();
+        if self.index < self.reviewed.len() {
+            self.reviewed[self.index] = true;
+        }
+        self.index += 1;
+        if self.index >= self.views.len() {
+            self.index = self.views.len() - 1;
+            self.save_state();
+            return false;
+        }
+        self.load_session();
+        self.reset_transient_state();
+        self.save_state();
+        true
+    }
+
+    /// Move to the previous issue; `false` when already at the start.
+    fn retreat(&mut self) -> bool {
+        if self.index == 0 {
+            return false;
+        }
+        self.store_session();
+        self.index -= 1;
+        self.load_session();
+        self.reset_transient_state();
+        self.save_state();
+        true
+    }
+
+    fn refresh_after_approval(&mut self) -> Result<(), String> {
+        let issue_dir = self.current().issue_dir.clone();
+        let snapshot_dir = issue_dir.join("snapshot");
+        let saved_text = std::fs::read_to_string(snapshot_dir.join("screen.txt"))
+            .map_err(|error| format!("could not read approved screen.txt: {error}"))?;
+        let rows = debug::parse_screen_text(&saved_text)?;
+        let candidate = cells_to_buffer(&rows);
+        let dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
+        let info = load_approval_info(&snapshot_dir, &saved_text, Some(dims))?;
+        let view = &mut self.views[self.index];
+        view.after = candidate.clone();
+        view.candidate = candidate;
+        view.approval = info;
+        view.golden_regions = view.approval.regions.clone();
+        view.golden_regions_baseline = view.approval.regions.clone();
+        view.document = build_document(view);
+        let max_scroll = self.document_max_scroll();
+        self.document_scroll = self.document_scroll.min(max_scroll);
+        self.alternate_reference = false;
+        self.selected_golden_region = None;
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.alternate_reference = false;
+            session.selected_region = None;
+            session.document_scroll = self.document_scroll;
+        }
+        Ok(())
+    }
+
+    fn approve_current(&mut self, approval_note: &str) -> bool {
         if !self.current().solved {
-            self.notify("approval is only available for solved goldens", MessageLevel::Warning);
+            self.notify(
+                "approval is only available for solved goldens",
+                MessageLevel::Warning,
+            );
             return false;
         }
         let issue_dir = self.current().issue_dir.clone();
@@ -1000,25 +1811,30 @@ impl ReviewApp {
         let reviewer = std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "human".to_string());
-        let result = debug::bless_snapshot(&snapshot_dir).and_then(|_| {
-            debug::approve_snapshot_with_regions(&snapshot_dir, &reviewer, "", &regions)
-        });
-        match result {
-            Ok(_) => {
-                let view = &mut self.views[self.index];
-                view.before = view.after.clone();
-                view.matches_golden = true;
-                view.reference_is_approved = true;
-                view.candidate = Some(view.after.clone());
-                self.dirty_regions = false;
-                self.refresh_approval();
-                let state = self.current().approval_state.clone();
-                self.notify(
-                    format!("approved current render as golden; approval: {state}"),
-                    MessageLevel::Success,
-                );
-                true
-            }
+        match debug::approve_current_snapshot_with_regions(
+            &snapshot_dir,
+            &reviewer,
+            approval_note,
+            &regions,
+        ) {
+            Ok(_) => match self.refresh_after_approval() {
+                Ok(()) => {
+                    let state = self.current().approval.state.short_label();
+                    let detail = self.current().approval.detail.clone();
+                    self.notify(
+                        format!("approved current render as golden; approval: {state} ({detail})"),
+                        MessageLevel::Success,
+                    );
+                    true
+                }
+                Err(error) => {
+                    self.notify(
+                        format!("approved but refresh failed: {error}"),
+                        MessageLevel::Error,
+                    );
+                    false
+                }
+            },
             Err(error) => {
                 self.notify(format!("approval failed: {error}"), MessageLevel::Error);
                 false
@@ -1026,18 +1842,8 @@ impl ReviewApp {
         }
     }
 
-    fn changed_cell_count(&self) -> usize {
-        let view = self.current();
-        let reference = if self.show_approved {
-            if view.solved {
-                view.candidate.as_ref().unwrap_or(&view.before)
-            } else {
-                view.approved.as_ref().unwrap_or(&view.before)
-            }
-        } else {
-            &view.before
-        };
-        diff_pane_count(reference, &view.after)
+    fn diff_breakdown_against(&self, reference: &[Vec<Glyph>], current: &[Vec<Glyph>]) -> debug::DiffBreakdown {
+        diff_breakdown_for(&self.current().golden_regions, reference, current)
     }
 
     fn pane_screen_square(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
@@ -1053,12 +1859,7 @@ impl ReviewApp {
     }
 
     fn golden_region_at(&self, sx: i32, sy: i32) -> Option<usize> {
-        self.current().golden_regions.iter().rposition(|region| {
-            sx >= region.bounds[0]
-                && sx <= region.bounds[2]
-                && sy >= region.bounds[1]
-                && sy <= region.bounds[3]
-        })
+        effective_golden_region_index(&self.current().golden_regions, sx, sy)
     }
 
     fn handle_golden_mouse(&mut self, me: termion::event::MouseEvent) -> Action {
@@ -1072,15 +1873,18 @@ impl ReviewApp {
                     self.selected_golden_region = Some(index);
                     self.drag_anchor = None;
                     let region = &self.current().golden_regions[index];
-                    self.message = Some(format!(
-                        "selected region #{} {} [{},{},{},{}]",
-                        index + 1,
-                        region.status,
-                        region.bounds[0],
-                        region.bounds[1],
-                        region.bounds[2],
-                        region.bounds[3]
-                    ));
+                    self.notify(
+                        format!(
+                            "selected region #{} {} [{},{},{},{}]",
+                            index + 1,
+                            region.status,
+                            region.bounds[0],
+                            region.bounds[1],
+                            region.bounds[2],
+                            region.bounds[3]
+                        ),
+                        MessageLevel::Info,
+                    );
                 } else {
                     self.drag_anchor = Some((sx, sy));
                     self.drag_current = Some((sx, sy));
@@ -1118,12 +1922,15 @@ impl ReviewApp {
                         linked_issue: None,
                         reason: None,
                     });
-                    self.selected_golden_region = Some(view.golden_regions.len() - 1);
-                    self.dirty_regions = true;
-                    self.message = Some(format!(
-                        "new bad region #{}, bounds {bounds:?}; g=good b=bad i=ignore x=remove",
-                        view.golden_regions.len()
-                    ));
+                    let count = view.golden_regions.len();
+                    self.selected_golden_region = Some(count - 1);
+                    self.refresh_current_document();
+                    self.notify(
+                        format!(
+                            "new bad region #{count}, bounds {bounds:?}; g=good b=bad i=ignore e=edit x=remove"
+                        ),
+                        MessageLevel::Info,
+                    );
                     return Action::Redraw;
                 }
                 Action::None
@@ -1133,8 +1940,8 @@ impl ReviewApp {
                     if let Some(index) = self.golden_region_at(sx, sy) {
                         self.current_mut().golden_regions.remove(index);
                         self.selected_golden_region = None;
-                        self.dirty_regions = true;
-                        self.message = Some("removed region".to_string());
+                        self.refresh_current_document();
+                        self.notify("removed region", MessageLevel::Info);
                         return Action::Redraw;
                     }
                 }
@@ -1149,27 +1956,321 @@ impl ReviewApp {
         self.message_level = level;
     }
 
-    fn current_mut(&mut self) -> &mut IssueView {
-        &mut self.views[self.index]
-    }
-
     fn set_selected_region_status(&mut self, status: &str) -> Action {
         let Some(index) = self.selected_golden_region else {
-            self.message = Some("no region selected (drag on the image to create one)".to_string());
+            self.notify(
+                "no region selected (drag on the image to create one)",
+                MessageLevel::Warning,
+            );
             return Action::Redraw;
         };
         if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
-            if region.status != status {
-                region.status = status.to_string();
-                self.dirty_regions = true;
-            }
-            self.message = Some(format!("region #{} marked {status}", index + 1));
+            region.status = status.to_string();
+            self.refresh_current_document();
+            self.notify(format!("region #{} marked {status}", index + 1), MessageLevel::Info);
         }
         Action::Redraw
     }
 
+    fn cycle_region_selection(&mut self, delta: i32) {
+        let count = self.current().golden_regions.len();
+        if count == 0 {
+            self.notify("no regions to select", MessageLevel::Info);
+            return;
+        }
+        let next = match self.selected_golden_region {
+            Some(index) => ((index as i32 + delta).rem_euclid(count as i32)) as usize,
+            None if delta >= 0 => 0,
+            None => count - 1,
+        };
+        self.selected_golden_region = Some(next);
+        let region = &self.current().golden_regions[next];
+        self.notify(
+            format!(
+                "region #{}/{} {} [{},{},{},{}]",
+                next + 1,
+                count,
+                region.status,
+                region.bounds[0],
+                region.bounds[1],
+                region.bounds[2],
+                region.bounds[3]
+            ),
+            MessageLevel::Info,
+        );
+    }
+
+    fn queue_filtered_indices(&self, filter: QueueFilter) -> Vec<usize> {
+        self.views
+            .iter()
+            .enumerate()
+            .filter(|(index, view)| match filter {
+                QueueFilter::All => true,
+                QueueFilter::ReviewNeeded => {
+                    !matches!(view.approval.state, ApprovalState::Approved { .. })
+                }
+                QueueFilter::Dirty => {
+                    view.regions_dirty()
+                        || self
+                            .sessions
+                            .get(*index)
+                            .is_some_and(|session| session.note.text() != session.note_baseline)
+                        || (*index == self.index && self.note_dirty())
+                }
+                QueueFilter::Approved => {
+                    matches!(view.approval.state, ApprovalState::Approved { .. })
+                }
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn jump_to(&mut self, index: usize) {
+        if index >= self.views.len() {
+            return;
+        }
+        if index != self.index {
+            self.store_session();
+            self.index = index;
+            self.load_session();
+        }
+        self.drag_anchor = None;
+        self.drag_current = None;
+        self.after_pane = None;
+        self.message = None;
+        self.message_level = MessageLevel::Info;
+        self.armed_action = None;
+        self.approve_prompt = None;
+        self.region_edit = None;
+        self.queue_overlay = None;
+        self.last.clear();
+        self.dirty = true;
+        self.save_state();
+    }
+
+    fn handle_approve_prompt_event(&mut self, event: Event) -> Action {
+        let Some(mut prompt) = self.approve_prompt.take() else {
+            return Action::None;
+        };
+        if prompt.editing_note {
+            match event {
+                Event::Key(Key::Esc) | Event::Key(Key::Ctrl('s')) => {
+                    prompt.editing_note = false;
+                    self.approve_prompt = Some(prompt);
+                    return Action::Redraw;
+                }
+                Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+                    self.notify("approval cancelled", MessageLevel::Info);
+                    return Action::Redraw;
+                }
+                Event::Key(Key::Ctrl('g')) => {
+                    prompt.editing_note = false;
+                }
+                other => {
+                    let modal_width = 76u16
+                        .min(self.term_width.saturating_sub(2))
+                        .max(20)
+                        .min(self.term_width);
+                    let width = modal_width.saturating_sub(2).max(1) as usize;
+                    review_ui::edit_buffer_with_width(
+                        &mut prompt.approval_note,
+                        &other,
+                        Some(width),
+                    );
+                    self.approve_prompt = Some(prompt);
+                    return Action::Redraw;
+                }
+            }
+        }
+        match event {
+            Event::Key(Key::Ctrl('g')) => {
+                let note_text = prompt.approval_note.text();
+                let had_note = self.note_dirty();
+                if self.approve_current(&note_text) {
+                    if self.index + 1 < self.views.len() {
+                        if had_note {
+                            self.discard_current_edits();
+                        }
+                        self.advance();
+                        self.notify(
+                            "approved previous fixture as golden",
+                            MessageLevel::Success,
+                        );
+                    } else {
+                        self.notify(
+                            "approved current fixture as golden (last in queue)",
+                            MessageLevel::Success,
+                        );
+                    }
+                } else {
+                    prompt.editing_note = false;
+                    self.approve_prompt = Some(prompt);
+                }
+                Action::Redraw
+            }
+            Event::Key(Key::Char('s')) => {
+                let note_text = prompt.approval_note.text();
+                if self.approve_current(&note_text) {
+                    // Stayed on the current fixture; keep the modal closed.
+                } else {
+                    prompt.editing_note = false;
+                    self.approve_prompt = Some(prompt);
+                }
+                Action::Redraw
+            }
+            Event::Key(Key::Char('n')) => {
+                prompt.editing_note = true;
+                self.approve_prompt = Some(prompt);
+                Action::Redraw
+            }
+            Event::Key(Key::Esc) | Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+                self.notify("approval cancelled", MessageLevel::Info);
+                Action::Redraw
+            }
+            _ => {
+                self.approve_prompt = Some(prompt);
+                Action::Redraw
+            }
+        }
+    }
+
+    fn handle_region_edit_event(&mut self, event: Event) -> Action {
+        let Some(mut modal) = self.region_edit.take() else {
+            return Action::None;
+        };
+        match event {
+            Event::Key(Key::Esc) | Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+                self.notify("region edit cancelled", MessageLevel::Info);
+                Action::Redraw
+            }
+            Event::Key(Key::Char('\t')) => {
+                modal.editing_link = !modal.editing_link;
+                self.region_edit = Some(modal);
+                Action::Redraw
+            }
+            Event::Key(Key::Ctrl('s')) => {
+                let note = modal.note.text().trim().to_string();
+                let link = modal.link.text().trim().replace(['\n', '\r'], " ");
+                if let Some(region) = self.current_mut().golden_regions.get_mut(modal.index) {
+                    region.note = if note.is_empty() { None } else { Some(note) };
+                    region.linked_issue = if link.is_empty() { None } else { Some(link) };
+                    let index = modal.index;
+                    let status = region.status.clone();
+                    self.refresh_current_document();
+                    self.notify(
+                        format!("region #{} updated ({status})", index + 1),
+                        MessageLevel::Success,
+                    );
+                }
+                Action::Redraw
+            }
+            other => {
+                if modal.editing_link {
+                    review_ui::edit_buffer(&mut modal.link, &other);
+                } else {
+                    review_ui::edit_buffer(&mut modal.note, &other);
+                }
+                self.region_edit = Some(modal);
+                Action::Redraw
+            }
+        }
+    }
+
+    fn handle_queue_event(&mut self, event: Event) -> Action {
+        let Some(mut modal) = self.queue_overlay.take() else {
+            return Action::None;
+        };
+        if modal.searching {
+            match event {
+                Event::Key(Key::Esc) => {
+                    modal.searching = false;
+                    modal.jump = TextBuffer::new();
+                    self.queue_overlay = Some(modal);
+                    return Action::Redraw;
+                }
+                Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+                    self.queue_overlay = None;
+                    return Action::Redraw;
+                }
+                Event::Key(Key::Char('\n')) | Event::Key(Key::Char('\r')) => {
+                    let query = modal.jump.text().trim().to_string();
+                    let target = if query.chars().all(|c| c.is_ascii_digit()) && !query.is_empty() {
+                        Some(format!("{:04}", query.parse::<u32>().unwrap_or(0)))
+                    } else {
+                        None
+                    };
+                    if let Some(target) = target {
+                        if let Some(index) = self
+                            .views
+                            .iter()
+                            .position(|view| view.number == target)
+                        {
+                            self.jump_to(index);
+                            return Action::Redraw;
+                        }
+                    }
+                    modal.searching = false;
+                    modal.jump = TextBuffer::new();
+                    self.queue_overlay = Some(modal);
+                    self.notify("no matching issue number", MessageLevel::Warning);
+                    return Action::Redraw;
+                }
+                other => {
+                    review_ui::edit_buffer(&mut modal.jump, &other);
+                    self.queue_overlay = Some(modal);
+                    return Action::Redraw;
+                }
+            }
+        }
+        match event {
+            Event::Key(Key::Esc) | Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+                self.queue_overlay = None;
+                Action::Redraw
+            }
+            Event::Key(Key::Char('f')) => {
+                modal.filter = modal.filter.next();
+                modal.selected = 0;
+                self.queue_overlay = Some(modal);
+                Action::Redraw
+            }
+            Event::Key(Key::Char('/')) => {
+                modal.searching = true;
+                modal.jump = TextBuffer::new();
+                self.queue_overlay = Some(modal);
+                Action::Redraw
+            }
+            Event::Key(Key::Down) | Event::Key(Key::Char('j')) => {
+                let count = self.queue_filtered_indices(modal.filter).len();
+                if count > 0 {
+                    modal.selected = (modal.selected + 1).min(count - 1);
+                }
+                self.queue_overlay = Some(modal);
+                Action::Redraw
+            }
+            Event::Key(Key::Up) | Event::Key(Key::Char('k')) => {
+                modal.selected = modal.selected.saturating_sub(1);
+                self.queue_overlay = Some(modal);
+                Action::Redraw
+            }
+            Event::Key(Key::Char('\n')) | Event::Key(Key::Char('\r')) => {
+                let indices = self.queue_filtered_indices(modal.filter);
+                if let Some(index) = indices.get(modal.selected).copied() {
+                    self.jump_to(index);
+                } else {
+                    self.queue_overlay = Some(modal);
+                }
+                Action::Redraw
+            }
+            _ => {
+                self.queue_overlay = Some(modal);
+                Action::Redraw
+            }
+        }
+    }
+
     fn editor_rect(&self) -> Rect {
-        let height = (self.term_height / 3).clamp(4, 12);
+        let max_height = self.term_height.saturating_sub(2);
+        let height = (self.term_height / 3).clamp(4, 12).min(max_height);
         Rect {
             x: 0,
             y: self.term_height.saturating_sub(2 + height),
@@ -1204,91 +2305,191 @@ impl ReviewApp {
         self.dirty = true;
     }
 
+    fn document_max_scroll(&self) -> usize {
+        let editor_rect = self.editor_rect();
+        let Some(rect) = self.document_rect(editor_rect.y) else {
+            return 0;
+        };
+        let inner = rect.inner();
+        if inner.width == 0 || inner.height == 0 {
+            return 0;
+        }
+        let lines = wrap_text(&self.current().document, inner.width as usize);
+        lines.len().saturating_sub(inner.height as usize)
+    }
+
     fn scroll_document(&mut self, pages: i32) {
         let page = (self.term_height as i32 / 2).max(1);
-        let next = self.document_scroll as i32 + pages * page;
-        self.document_scroll = next.max(0) as usize;
+        let max_scroll = self.document_max_scroll() as i32;
+        let next = (self.document_scroll as i32 + pages * page).clamp(0, max_scroll);
+        self.document_scroll = next as usize;
     }
 
     fn handle_event(&mut self, event: Event) -> Action {
-        // Any event may change what is drawn; the caller redraws on `Redraw`,
-        // and `advance` sets `dirty` itself.
         self.dirty = true;
-        // Transient notifications clear on the next unrelated input; modal
-        // confirmation prompts remain until their armed key is pressed again.
-        if !matches!(event, Event::Key(Key::Ctrl('g'))) {
-            self.rebless_armed = false;
-        }
-        if !matches!(event, Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) | Event::Key(Key::Esc)) {
-            self.quit_armed = false;
-        }
-        if !matches!(event, Event::Key(Key::Ctrl('s'))) {
-            self.save_armed = false;
-        }
-        if !matches!(
-            event,
-            Event::Key(Key::Ctrl('g'))
-                | Event::Key(Key::Ctrl('s'))
-                | Event::Key(Key::Ctrl('p'))
-                | Event::Key(Key::Ctrl('c'))
-                | Event::Key(Key::Esc)
-        ) {
+        let previous_armed = self.armed_action.take();
+        if self.approve_prompt.is_none()
+            && self.region_edit.is_none()
+            && self.queue_overlay.is_none()
+        {
             self.message = None;
             self.message_level = MessageLevel::Info;
         }
-        if self.mode == ReviewMode::Golden {
-            if let Event::Mouse(me) = &event {
-                let inside_image = match me {
-                    termion::event::MouseEvent::Press(_, x, y)
-                    | termion::event::MouseEvent::Hold(x, y)
-                    | termion::event::MouseEvent::Release(x, y) => {
-                        self.pane_screen_square(*x, *y).is_some()
-                    }
-                    _ => false,
-                };
-                if inside_image {
-                    self.focus = Focus::Image;
+        if self.approve_prompt.is_some() {
+            return self.handle_approve_prompt_event(event);
+        }
+        if self.region_edit.is_some() {
+            return self.handle_region_edit_event(event);
+        }
+        if self.queue_overlay.is_some() {
+            return self.handle_queue_event(event);
+        }
+        if let Event::Mouse(me) = &event {
+            if let termion::event::MouseEvent::Press(termion::event::MouseButton::Left, x, y) = me {
+                let editor = self.editor_rect();
+                let pos_x = x.saturating_sub(1);
+                let pos_y = y.saturating_sub(1);
+                if editor.contains(pos_x, pos_y) {
+                    self.focus = Focus::Editor;
+                    let inner = editor.inner();
+                    let click_col = pos_x.saturating_sub(inner.x as u16) as usize;
+                    let click_row = pos_y.saturating_sub(inner.y as u16) as usize;
+                    review_ui::editor_click_cursor(
+                        &mut self.editor,
+                        inner.width as usize,
+                        inner.height as usize,
+                        click_col,
+                        click_row,
+                    );
+                    return Action::Redraw;
                 }
+            }
+            let inside_image = match me {
+                termion::event::MouseEvent::Press(_, x, y)
+                | termion::event::MouseEvent::Hold(x, y)
+                | termion::event::MouseEvent::Release(x, y) => {
+                    self.pane_screen_square(*x, *y).is_some()
+                }
+            };
+            if inside_image {
+                self.focus = Focus::Image;
+            }
+            if self.current().solved {
                 if self.focus == Focus::Image {
                     return self.handle_golden_mouse(*me);
                 }
+            } else if inside_image {
+                return Action::Redraw;
             }
         }
         match event {
             Event::Key(Key::Ctrl('p'))
             | Event::Key(Key::Ctrl('c'))
             | Event::Key(Key::Esc) => {
-                if self.mode == ReviewMode::Golden && self.dirty_regions && !self.quit_armed {
-                    self.quit_armed = true;
-                    self.notify(
-                        "unsaved region edits; press again to discard and quit, or Ctrl+G to approve",
-                        MessageLevel::Warning,
-                    );
-                    Action::Redraw
+                if self.has_unsaved_edits() || self.has_hidden_unsaved_edits() {
+                    if previous_armed == Some(ArmedAction::Quit) {
+                        self.discard_all_edits();
+                        Action::Cancel
+                    } else {
+                        self.armed_action = Some(ArmedAction::Quit);
+                        self.notify(
+                            "unsaved note/region edits; press again to discard and quit, or Ctrl+S to save note / Ctrl+G to approve",
+                            MessageLevel::Warning,
+                        );
+                        Action::Redraw
+                    }
                 } else {
                     Action::Cancel
                 }
             }
-            Event::Key(Key::Ctrl('s')) => {
-                if self.mode == ReviewMode::Golden && self.dirty_regions && !self.save_armed {
-                    self.save_armed = true;
-                    self.notify(
-                        "unsaved region edits; press Ctrl+S again to discard regions and advance",
-                        MessageLevel::Warning,
-                    );
-                    Action::Redraw
+            Event::Key(Key::Ctrl('s')) => Action::SaveNote,
+            Event::Key(Key::Ctrl('n')) => {
+                if self.has_unsaved_edits() {
+                    if previous_armed == Some(ArmedAction::Next) {
+                        self.discard_current_edits();
+                        Action::Next
+                    } else {
+                        self.armed_action = Some(ArmedAction::Next);
+                        self.notify(
+                            "unsaved note/region edits; press Ctrl+N again to discard and advance, or Ctrl+S save / Ctrl+G approve / Esc cancel",
+                            MessageLevel::Warning,
+                        );
+                        Action::Redraw
+                    }
                 } else {
-                    Action::Save
+                    Action::Next
                 }
             }
-            Event::Key(Key::Char('m'))
-                if self.focus == Focus::Image || (self.mode == ReviewMode::Golden && self.focus == Focus::Image) =>
-            {
+            Event::Key(Key::Ctrl('b')) => {
+                if self.index == 0 {
+                    self.notify("already at first fixture", MessageLevel::Info);
+                    Action::Redraw
+                } else if self.has_unsaved_edits() {
+                    if previous_armed == Some(ArmedAction::Previous) {
+                        self.discard_current_edits();
+                        Action::Previous
+                    } else {
+                        self.armed_action = Some(ArmedAction::Previous);
+                        self.notify(
+                            "unsaved note/region edits; press Ctrl+B again to discard and go back, or Esc cancel",
+                            MessageLevel::Warning,
+                        );
+                        Action::Redraw
+                    }
+                } else {
+                    Action::Previous
+                }
+            }
+            Event::Key(Key::Ctrl('g')) => {
+                if !self.current().solved {
+                    self.notify(
+                        "approval is only available for solved goldens",
+                        MessageLevel::Warning,
+                    );
+                } else {
+                    let existing_note = self.current_approval_note();
+                    self.approve_prompt = Some(ApprovePrompt {
+                        approval_note: TextBuffer::from_text(&existing_note),
+                        editing_note: false,
+                    });
+                }
+                Action::Redraw
+            }
+            Event::Key(Key::Ctrl('r')) => {
+                let view = self.current();
+                if view.alternate_reference().is_some() {
+                    self.alternate_reference = !self.alternate_reference;
+                    let name = self.current().active_reference(self.alternate_reference).label();
+                    self.notify(format!("reference: {name}"), MessageLevel::Info);
+                } else {
+                    self.notify(
+                        "no alternate reference differs from this reference",
+                        MessageLevel::Warning,
+                    );
+                }
+                Action::Redraw
+            }
+            Event::Key(Key::Ctrl('o')) => {
+                let filter = QueueFilter::All;
+                let indices = self.queue_filtered_indices(filter);
+                let selected = indices
+                    .iter()
+                    .position(|&index| index == self.index)
+                    .unwrap_or(0);
+                self.queue_overlay = Some(QueueModal {
+                    filter,
+                    selected,
+                    jump: TextBuffer::new(),
+                    searching: false,
+                });
+                Action::Redraw
+            }
+            Event::Key(Key::Char('m')) if self.focus == Focus::Image => {
                 self.overlay_on = !self.overlay_on;
-                self.message = Some(format!(
-                    "overlay {}",
-                    if self.overlay_on { "on" } else { "off" }
-                ));
+                self.notify(
+                    format!("overlay {}", if self.overlay_on { "on" } else { "off" }),
+                    MessageLevel::Info,
+                );
                 Action::Redraw
             }
             Event::Key(Key::Char('\t')) => {
@@ -1300,90 +2501,76 @@ impl ReviewApp {
                 self.notify(
                     match self.focus {
                         Focus::Editor => "focus: human note editor",
-                        Focus::Image => "focus: image/regions (drag=create, g/b/i=status, x=remove)",
+                        Focus::Image => "focus: image/regions",
                     },
                     MessageLevel::Info,
                 );
                 Action::Redraw
             }
-            Event::Key(Key::Char('g')) if self.mode == ReviewMode::Golden && self.focus == Focus::Image => {
+            Event::Key(Key::Char('g'))
+                if self.current().solved && self.focus == Focus::Image =>
+            {
                 self.set_selected_region_status("good")
             }
-            Event::Key(Key::Char('b')) if self.mode == ReviewMode::Golden && self.focus == Focus::Image => {
+            Event::Key(Key::Char('b'))
+                if self.current().solved && self.focus == Focus::Image =>
+            {
                 self.set_selected_region_status("bad")
             }
-            Event::Key(Key::Char('i')) if self.mode == ReviewMode::Golden && self.focus == Focus::Image => {
+            Event::Key(Key::Char('i'))
+                if self.current().solved && self.focus == Focus::Image =>
+            {
                 self.set_selected_region_status("ignore")
             }
-            Event::Key(Key::Char('x')) | Event::Key(Key::Backspace) | Event::Key(Key::Delete)
-                if self.mode == ReviewMode::Golden && self.focus == Focus::Image =>
+            Event::Key(Key::Char('x'))
+            | Event::Key(Key::Backspace)
+            | Event::Key(Key::Delete)
+                if self.current().solved && self.focus == Focus::Image =>
             {
                 if let Some(index) = self.selected_golden_region.take() {
                     if index < self.current().golden_regions.len() {
                         self.current_mut().golden_regions.remove(index);
-                        self.dirty_regions = true;
-                        self.message = Some("removed region".to_string());
+                        self.refresh_current_document();
+                        self.notify("removed region", MessageLevel::Info);
                     }
                 } else {
-                    self.message = Some("no region selected".to_string());
+                    self.notify("no region selected", MessageLevel::Warning);
                 }
                 Action::Redraw
             }
-            Event::Key(Key::Ctrl('g')) => {
-                if !self.current().solved {
-                    self.rebless_armed = false;
-                    self.message =
-                        Some("approval is only available for solved goldens".to_string());
-                } else if self.rebless_armed {
-                    self.rebless_armed = false;
-                    if self.approve_current()
-                        && self.mode == ReviewMode::Golden
-                        && self.index + 1 < self.views.len()
-                    {
-                        self.advance();
-                        self.notify(
-                            "approved previous fixture as golden",
-                            MessageLevel::Success,
-                        );
-                    }
-                } else {
-                    self.rebless_armed = true;
-                    let view = self.current();
-                    let bad = view.golden_regions.iter().filter(|r| r.status == "bad").count();
-                    let unlinked = view.golden_regions.iter().filter(|r| r.status == "bad" && r.linked_issue.is_none()).count();
-                    let ignore = view.golden_regions.iter().filter(|r| r.status == "ignore").count();
-                    let changed = self.changed_cell_count();
-                    self.message = Some(format!(
-                        "Approve current? {changed} changed cells; {bad} bad ({unlinked} unlinked), {ignore} ignore. Press Ctrl+G again to confirm"
-                    ));
-                }
+            Event::Key(Key::Char('['))
+                if self.current().solved && self.focus == Focus::Image =>
+            {
+                self.cycle_region_selection(-1);
                 Action::Redraw
             }
-            Event::Key(Key::Ctrl('r')) => {
-                let view = self.current();
-                let can_toggle = if view.solved {
-                    view.candidate.as_ref().is_some_and(|candidate| {
-                        diff_pane_count(&view.before, candidate) > 0
-                    }) || view.approved.is_some()
-                } else {
-                    view.approved.is_some()
-                };
-                if can_toggle {
-                    self.show_approved = !self.show_approved;
+            Event::Key(Key::Char(']'))
+                if self.current().solved && self.focus == Focus::Image =>
+            {
+                self.cycle_region_selection(1);
+                Action::Redraw
+            }
+            Event::Key(Key::Char('e'))
+                if self.current().solved && self.focus == Focus::Image =>
+            {
+                let Some(index) = self.selected_golden_region else {
                     self.notify(
-                        if self.show_approved {
-                            "reference: alternate/candidate"
-                        } else {
-                            "reference: approved/capture"
-                        },
-                        MessageLevel::Info,
-                    );
-                } else {
-                    self.notify(
-                        "no alternate reference differs from this reference",
+                        "no region selected (click or use [ ] first)",
                         MessageLevel::Warning,
                     );
-                }
+                    return Action::Redraw;
+                };
+                let Some(region) = self.current().golden_regions.get(index) else {
+                    return Action::Redraw;
+                };
+                let note = TextBuffer::from_text(region.note.as_deref().unwrap_or(""));
+                let link = TextBuffer::from_text(region.linked_issue.as_deref().unwrap_or(""));
+                self.region_edit = Some(RegionEditModal {
+                    index,
+                    note,
+                    link,
+                    editing_link: false,
+                });
                 Action::Redraw
             }
             Event::Key(Key::PageUp) => {
@@ -1395,6 +2582,9 @@ impl ReviewApp {
                 Action::Redraw
             }
             other => {
+                if self.focus == Focus::Image {
+                    return Action::None;
+                }
                 let inner_width = self.editor_rect().inner().width as usize;
                 if review_ui::edit_buffer_with_width(&mut self.editor, &other, Some(inner_width)) {
                     Action::Redraw
@@ -1405,11 +2595,36 @@ impl ReviewApp {
         }
     }
 
+    fn controls_text(&self) -> &'static str {
+        if self.current().solved {
+            match self.focus {
+                Focus::Image => {
+                    " drag:new g/b/i x:del e:note []:sel m:overlay Tab:issue PgUp/Dn:doc Ctrl+S:issue Ctrl+N/B Ctrl+G Ctrl+R Ctrl+O Ctrl+P"
+                }
+                Focus::Editor => {
+                    " type:issue Tab:image PgUp/Dn:doc Ctrl+S:append Ctrl+N/B:move Ctrl+G:approve Ctrl+R:ref Ctrl+O:list Ctrl+P:quit"
+                }
+            }
+        } else {
+            match self.focus {
+                Focus::Image => {
+                    " m:overlay Tab:issue PgUp/PgDn:doc Ctrl+S:issue Ctrl+N/B:move Ctrl+R:ref Ctrl+O:list Ctrl+P:quit"
+                }
+                Focus::Editor => {
+                    " type:issue Tab:image Ctrl+S:append Ctrl+N/B:move PgUp/PgDn:doc Ctrl+R:ref Ctrl+O:list Ctrl+P:quit"
+                }
+            }
+        }
+    }
+
     fn draw(&mut self, out: &mut impl Write) -> Result<(), String> {
         if !self.dirty {
             return Ok(());
         }
         self.dirty = false;
+        if self.term_width == 0 || self.term_height == 0 {
+            return Ok(());
+        }
 
         let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
         for x in 0..self.term_width {
@@ -1424,152 +2639,154 @@ impl ReviewApp {
         let document_rect = self.document_rect(editor_rect.y);
         let left_width = document_rect.map_or(self.term_width, |rect| rect.x);
 
-        // The crop depends on the terminal size, so the panes are built here.
-        let view = self.current();
-        let show_approved = self.show_approved
-            && if view.solved {
-                view.candidate.is_some()
+        let drag_preview = match (self.drag_anchor, self.drag_current) {
+            (Some(a), Some(b)) => Some([
+                a.0.min(b.0),
+                a.1.min(b.1),
+                a.0.max(b.0),
+                a.1.max(b.1),
+            ]),
+            _ => None,
+        };
+        let (panes, origins, current_pane_index, crop, pane_width, pane_height) = {
+            let view = self.current();
+            let reference = view.active_reference(self.alternate_reference);
+            let reference_name = reference.label();
+            let frame_width = reference.buffer.len();
+            let frame_height = reference.buffer.first().map_or(0, Vec::len);
+            let region_cols = left_width as usize;
+            let rows = editor_rect.y.saturating_sub(2) as usize;
+            let breakdown = self.diff_breakdown_against(reference.buffer, &view.after);
+            let show_diff = breakdown.total() > 0;
+            let candidate_pane = if view.solved
+                && reference.kind == ReferenceKind::Approved
+            {
+                let approved = view
+                    .approval
+                    .archived
+                    .as_ref()
+                    .expect("approved reference has archived copy");
+                let candidate_diff = diff_pane_count(approved, &view.candidate);
+                let same_as_current = diff_pane_count(&view.after, &view.candidate) == 0;
+                (candidate_diff > 0 && !same_as_current).then(|| (candidate_diff, &view.candidate))
             } else {
-                view.approved.is_some()
+                None
             };
-        let active_reference = if show_approved {
-            if view.solved {
-                view.candidate.as_ref().expect("candidate checked above")
+            let pane_count = if show_diff {
+                2 + usize::from(candidate_pane.is_some()) + 1
+            } else if candidate_pane.is_some() {
+                2
             } else {
-                view.approved.as_ref().expect("approved checked above")
-            }
-        } else {
-            &view.before
-        };
-        let frame_width = active_reference.len();
-        let frame_height = active_reference.first().map_or(0, Vec::len);
-        let region_cols = left_width as usize;
-        let rows = editor_rect.y.saturating_sub(2) as usize;
-        let diff_count = diff_pane_count(active_reference, &view.after);
-        let show_diff = diff_count > 0;
-        let reference_name = if view.solved {
-            if view.reference_is_approved {
-                "approved"
-            } else {
-                "unapproved candidate"
-            }
-        } else {
-            "capture"
-        };
-        // A candidate pane is only useful when the committed screen.txt differs
-        // from both the approved reference and the current render.
-        let candidate_pane = if view.solved && view.reference_is_approved {
-            view.candidate.as_ref().and_then(|candidate| {
-                let candidate_diff = diff_pane_count(active_reference, candidate);
-                let same_as_current = diff_pane_count(&view.after, candidate) == 0;
-                (candidate_diff > 0 && !same_as_current).then(|| (candidate_diff, candidate))
-            })
-        } else {
-            None
-        };
-        let pane_count = if show_diff {
-            2 + usize::from(candidate_pane.is_some()) + 1
-        } else if candidate_pane.is_some() {
-            2
-        } else {
-            1
-        };
-        let (side_by_side, pane_width, pane_height) = choose_layout_n(
-            region_cols,
-            rows,
-            frame_width,
-            frame_height,
-            pane_count,
-        );
-        let crop = window_crop(
-            frame_width,
-            frame_height,
-            pane_width,
-            pane_height,
-            focus_rect(&view.regions),
-        );
-        // The crop may be smaller than the requested layout pane when the
-        // frame itself is smaller; use the actual cropped dimensions.
-        let pane_width = crop.width();
-        let pane_height = crop.height();
-        let mut panes: Vec<(String, Vec<Vec<Glyph>>)> = Vec::new();
-        let mut current_pane_index = 0usize;
-        if !show_diff {
-            let label = format!("{reference_name} = current");
-            panes.push((
-                label,
-                build_overlay_pane(
-                    &view.after,
-                    &crop,
-                    &view.regions,
-                    &view.golden_regions,
-                    self.overlay_on,
-                    self.selected_golden_region,
-                ),
-            ));
-            if let Some((delta, candidate)) = candidate_pane {
+                1
+            };
+            let (side_by_side, pane_width, pane_height) = choose_layout_n(
+                region_cols,
+                rows,
+                frame_width,
+                frame_height,
+                pane_count,
+            );
+            let crop = window_crop(
+                frame_width,
+                frame_height,
+                pane_width,
+                pane_height,
+                focus_rect_for(&view.regions, &view.golden_regions),
+            );
+            let pane_width = crop.width();
+            let pane_height = crop.height();
+            let mut panes: Vec<(String, Vec<Vec<Glyph>>)> = Vec::new();
+            let mut current_pane_index = 0usize;
+            if !show_diff {
                 panes.push((
-                    format!("candidate (Δ{delta} vs approved)"),
+                    format!("{reference_name} = current"),
                     build_overlay_pane(
-                        candidate,
+                        &view.after,
                         &crop,
                         &view.regions,
                         &view.golden_regions,
                         self.overlay_on,
                         self.selected_golden_region,
+                        drag_preview,
                     ),
                 ));
-            }
-        } else {
-            panes.push((
-                reference_name.to_string(),
-                build_overlay_pane(
-                    active_reference,
-                    &crop,
-                    &view.regions,
-                    &view.golden_regions,
-                    self.overlay_on,
-                    self.selected_golden_region,
-                ),
-            ));
-            if let Some((delta, candidate)) = candidate_pane {
+                if let Some((delta, candidate)) = candidate_pane {
+                    panes.push((
+                        format!("candidate (Δ{delta} vs approved)"),
+                        build_overlay_pane(
+                            candidate,
+                            &crop,
+                            &view.regions,
+                            &view.golden_regions,
+                            self.overlay_on,
+                            self.selected_golden_region,
+                            drag_preview,
+                        ),
+                    ));
+                }
+            } else {
                 panes.push((
-                    format!("candidate (Δ{delta} vs approved)"),
+                    reference_name.to_string(),
                     build_overlay_pane(
-                        candidate,
+                        reference.buffer,
                         &crop,
                         &view.regions,
                         &view.golden_regions,
                         self.overlay_on,
                         self.selected_golden_region,
+                        drag_preview,
+                    ),
+                ));
+                if let Some((delta, candidate)) = candidate_pane {
+                    panes.push((
+                        format!("candidate (Δ{delta} vs approved)"),
+                        build_overlay_pane(
+                            candidate,
+                            &crop,
+                            &view.regions,
+                            &view.golden_regions,
+                            self.overlay_on,
+                            self.selected_golden_region,
+                            drag_preview,
+                        ),
+                    ));
+                }
+                current_pane_index = panes.len();
+                panes.push((
+                    "current".to_string(),
+                    build_overlay_pane(
+                        &view.after,
+                        &crop,
+                        &view.regions,
+                        &view.golden_regions,
+                        self.overlay_on,
+                        self.selected_golden_region,
+                        drag_preview,
+                    ),
+                ));
+                panes.push((
+                    format!(
+                        "diff vs {reference_name} (gated {}, known-bad {}, ignored {})",
+                        breakdown.gated, breakdown.known_bad, breakdown.ignored
+                    ),
+                    build_diff_pane(
+                        reference.buffer,
+                        &view.after,
+                        &crop,
+                        &view.golden_regions,
                     ),
                 ));
             }
-            current_pane_index = panes.len();
-            panes.push((
-                "current".to_string(),
-                build_overlay_pane(
-                    &view.after,
-                    &crop,
-                    &view.regions,
-                    &view.golden_regions,
-                    self.overlay_on,
-                    self.selected_golden_region,
-                ),
-            ));
-            panes.push((
-                format!("diff vs {reference_name} ({diff_count})"),
-                build_diff_pane(active_reference, &view.after, &crop),
-            ));
-        }
-        let origins: Vec<(u16, u16)> = if side_by_side {
-            (0..panes.len())
-                .map(|i| (i as u16 * (pane_width as u16 + 1), 2))
-                .collect()
-        } else {
-            (0..panes.len())
-                .map(|i| (0u16, 2 + i as u16 * (pane_height as u16 + 1)))
-                .collect()
+            let origins: Vec<(u16, u16)> = if side_by_side {
+                (0..panes.len())
+                    .map(|i| (i as u16 * (pane_width as u16 + 1), 2))
+                    .collect()
+            } else {
+                (0..panes.len())
+                    .map(|i| (0u16, 2 + i as u16 * (pane_height as u16 + 1)))
+                    .collect()
+            };
+            (panes, origins, current_pane_index, crop, pane_width, pane_height)
         };
         self.after_pane = Some(PaneGeometry {
             origin: origins[current_pane_index],
@@ -1578,8 +2795,41 @@ impl ReviewApp {
             height: pane_height,
         });
 
-        for (index, ((label, pane), origin)) in panes.iter().zip(origins.iter()).enumerate() {
-            self.put_pane_label(&mut cells, label, *origin, left_width, editor_rect.y);
+        // Separator borders between panes. Draw them before labels so stacked
+        // pane labels (which sit on the separator row) remain visible.
+        let sep_fg = DOC_BORDER;
+        let sep_bg = RGB8::new(8, 8, 16);
+        let side_by_side = origins.len() > 1 && origins[1].1 == origins[0].1;
+        if origins.len() > 1 {
+            if side_by_side {
+                for i in 0..origins.len().saturating_sub(1) {
+                    let x = origins[i].0 + pane_width as u16;
+                    let y0 = 2;
+                    let y1 = (origins[i].1 + pane_height as u16).min(editor_rect.y);
+                    for y in y0..y1 {
+                        cells.insert((x, y), Glyph::new('│', sep_fg, sep_bg));
+                    }
+                }
+            } else {
+                for i in 0..origins.len().saturating_sub(1) {
+                    let y = origins[i].1 + pane_height as u16;
+                    if y >= editor_rect.y {
+                        continue;
+                    }
+                    for x in 0..left_width.min(self.term_width) {
+                        cells.insert((x, y), Glyph::new('─', sep_fg, sep_bg));
+                    }
+                }
+            }
+        }
+
+        for ((label, pane), origin) in panes.iter().zip(origins.iter()) {
+            let label_width = if side_by_side {
+                pane_width as u16
+            } else {
+                left_width.saturating_sub(origin.0)
+            };
+            self.put_pane_label(&mut cells, label, *origin, label_width, left_width, editor_rect.y);
             self.put_pane(
                 &mut cells,
                 pane,
@@ -1589,30 +2839,6 @@ impl ReviewApp {
                 left_width,
                 editor_rect.y,
             );
-            let _ = index;
-        }
-        // Separator borders between panes.
-        let sep_fg = DOC_BORDER;
-        let sep_bg = RGB8::new(8, 8, 16);
-        if side_by_side {
-            for i in 0..origins.len().saturating_sub(1) {
-                let x = origins[i].0 + pane_width as u16;
-                let y0 = 2;
-                let y1 = (origins[i].1 + pane_height as u16).min(editor_rect.y);
-                for y in y0..y1 {
-                    cells.insert((x, y), Glyph::new('│', sep_fg, sep_bg));
-                }
-            }
-        } else {
-            for i in 0..origins.len().saturating_sub(1) {
-                let y = origins[i].1 + pane_height as u16;
-                if y >= editor_rect.y {
-                    continue;
-                }
-                for x in 0..left_width.min(self.term_width) {
-                    cells.insert((x, y), Glyph::new('─', sep_fg, sep_bg));
-                }
-            }
         }
 
         if let Some(rect) = document_rect {
@@ -1620,21 +2846,22 @@ impl ReviewApp {
         }
 
         let editor_label = if self.focus == Focus::Editor {
-            " note [editing] (Tab image, Ctrl+S save) "
+            " issue note [editing] (Tab image, Ctrl+S append to issue.md) "
         } else {
-            " note (Tab to edit) "
+            " issue note (Tab to edit) "
         };
-        review_ui::draw_editor_pane(
+        review_ui::draw_editor_pane_with_focus(
             &mut cells,
             editor_rect,
             &self.editor,
             editor_label,
             EDITOR_COLORS,
+            self.focus == Focus::Editor,
         );
         let selected_detail = self.selected_golden_region.and_then(|index| {
             self.current().golden_regions.get(index).map(|region| {
                 format!(
-                    "region #{} {} [{},{},{},{}]{} note={}",
+                    "region #{} {} [{}:{}:{}:{}]{} note={}",
                     index + 1,
                     region.status,
                     region.bounds[0],
@@ -1650,7 +2877,19 @@ impl ReviewApp {
                 )
             })
         });
-        let notification = self.message.clone().or(selected_detail).unwrap_or_default();
+        let warnings = issue_link_warnings(&self.current().issue_dir, &self.current().golden_regions);
+        let default_line = if !warnings.is_empty() {
+            format!("warnings: {}", warnings.join("; "))
+        } else if self.current().solved && self.overlay_on {
+            "legend: G good (gated)  B bad (known-bad allowed)  I ignore (excluded)  magenta: issue flags  cyan: drag".to_string()
+        } else {
+            String::new()
+        };
+        let notification = self
+            .message
+            .clone()
+            .or(selected_detail)
+            .unwrap_or(default_line);
         let (note_fg, note_bg) = match self.message_level {
             MessageLevel::Info => (DOC_FG, DOC_BG),
             MessageLevel::Success => (RGB8::new(170, 255, 190), RGB8::new(10, 40, 20)),
@@ -1665,32 +2904,22 @@ impl ReviewApp {
             if self.message.is_some() { note_fg } else { DOC_FG },
             if self.message.is_some() { note_bg } else { DOC_BG },
         );
-        let controls = if self.mode == ReviewMode::Golden {
-            match self.focus {
-                Focus::Image => {
-                    " drag:region  g/b/i:status  x:remove  m:overlay  Tab:note  Ctrl+G:approve  Ctrl+R:ref/cand  Ctrl+P:quit"
-                }
-                Focus::Editor => {
-                    " type:note  Tab:image  Ctrl+S:save&next  Ctrl+G:approve  Ctrl+R:ref/cand  Ctrl+P:quit"
-                }
-            }
-        } else {
-            match self.focus {
-                Focus::Image => {
-                    " m:overlay  Tab:note  PgUp/PgDn:doc  Ctrl+S:save&next  Ctrl+P:quit"
-                }
-                Focus::Editor => {
-                    " type:note  Tab:image  Ctrl+S:save&next  PgUp/PgDn:doc  Ctrl+P:quit"
-                }
-            }
-        };
+        let controls = self.controls_text();
         self.put_line(
             &mut cells,
-            self.term_height - 1,
+            self.term_height.saturating_sub(1),
             &format!(" {controls}"),
             HELP_FG,
             HELP_BG,
         );
+
+        if let Some(prompt) = self.approve_prompt.clone() {
+            self.draw_approve_modal(&mut cells, &prompt);
+        } else if let Some(modal) = self.region_edit.clone() {
+            self.draw_region_edit_modal(&mut cells, &modal);
+        } else if let Some(modal) = self.queue_overlay.clone() {
+            self.draw_queue_modal(&mut cells, &modal);
+        }
 
         for (&cell, &glyph) in &cells {
             if self.last.get(&cell) != Some(&glyph) {
@@ -1701,7 +2930,226 @@ impl ReviewApp {
         out.flush().map_err(|error| error.to_string())
     }
 
-    /// Draw the re-flowed issue document in a bordered, scrollable pane.
+    fn put_text_at(
+        &self,
+        cells: &mut HashMap<(u16, u16), Glyph>,
+        x: u16,
+        y: u16,
+        text: &str,
+        fg: RGB8,
+        bg: RGB8,
+        max_width: u16,
+    ) {
+        if y >= self.term_height {
+            return;
+        }
+        for (offset, ch) in text.chars().enumerate() {
+            let cx = x + offset as u16;
+            if offset as u16 >= max_width || cx >= self.term_width {
+                break;
+            }
+            cells.insert((cx, y), Glyph::new(ch, fg, bg));
+        }
+    }
+
+    fn draw_modal_box(
+        &self,
+        cells: &mut HashMap<(u16, u16), Glyph>,
+        title: &str,
+        lines: &[String],
+        desired_width: u16,
+    ) {
+        let width = desired_width
+            .min(self.term_width.saturating_sub(2))
+            .max(20)
+            .min(self.term_width);
+        let height = (lines.len() as u16 + 3)
+            .min(self.term_height.saturating_sub(2))
+            .max(4)
+            .min(self.term_height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let x = self.term_width.saturating_sub(width) / 2;
+        let y = self.term_height.saturating_sub(height) / 2;
+        let fg = RGB8::new(230, 232, 242);
+        let bg = RGB8::new(24, 26, 40);
+        let border = RGB8::new(220, 190, 90);
+        for row in 0..height {
+            for col in 0..width {
+                let ch = if row == 0 || row == height - 1 {
+                    if col == 0 || col == width - 1 {
+                        '+'
+                    } else {
+                        '-'
+                    }
+                } else if col == 0 || col == width - 1 {
+                    '|'
+                } else {
+                    ' '
+                };
+                cells.insert((x + col, y + row), Glyph::new(ch, border, bg));
+            }
+        }
+        self.put_text_at(
+            cells,
+            x + 2,
+            y,
+            &format!(" {title} "),
+            border,
+            bg,
+            width.saturating_sub(4),
+        );
+        for (index, line) in lines.iter().enumerate().take(height as usize - 2) {
+            let row = y + 1 + index as u16;
+            self.put_text_at(cells, x + 1, row, line, fg, bg, width.saturating_sub(2));
+        }
+    }
+
+    fn draw_approve_modal(&self, cells: &mut HashMap<(u16, u16), Glyph>, prompt: &ApprovePrompt) {
+        let view = self.current();
+        let reference = view.active_reference(self.alternate_reference);
+        let breakdown = self.diff_breakdown_against(reference.buffer, &view.after);
+        let good = view.golden_regions.iter().filter(|r| r.status == "good").count();
+        let bad = view.golden_regions.iter().filter(|r| r.status == "bad").count();
+        let unlinked = view
+            .golden_regions
+            .iter()
+            .filter(|r| r.status == "bad" && r.linked_issue.as_deref().unwrap_or("").trim().is_empty())
+            .count();
+        let ignore = view.golden_regions.iter().filter(|r| r.status == "ignore").count();
+        let mut lines = vec![
+            format!(
+                "Reference: {} | changed: gated {}, known-bad {}, ignored {}",
+                reference.label(),
+                breakdown.gated,
+                breakdown.known_bad,
+                breakdown.ignored
+            ),
+            format!(
+                "Regions: {good} good, {bad} bad ({unlinked} unlinked), {ignore} ignore",
+            ),
+            format!(
+                "Approval note: {}{}",
+                prompt.approval_note.text().replace('\n', "↵"),
+                if prompt.editing_note { "_" } else { "" }
+            ),
+        ];
+        if self.note_dirty() {
+            if self.index + 1 < self.views.len() {
+                lines.push(
+                    "Warning: unsaved issue note will be discarded by approve & next".to_string(),
+                );
+            } else {
+                lines.push("Unsaved issue note is kept (last fixture; Ctrl+S to save)".to_string());
+            }
+        }
+        if prompt.editing_note {
+            lines.push(
+                "Ctrl+G: approve & next   Esc/Ctrl+S: finish note   Ctrl+P/Ctrl+C: cancel"
+                    .to_string(),
+            );
+        } else {
+            lines.push(
+                "Ctrl+G: approve & next   s: approve & stay   n: edit approval note   Esc: cancel"
+                    .to_string(),
+            );
+        }
+        self.draw_modal_box(cells, "Approve current render", &lines, 76);
+    }
+
+    fn draw_region_edit_modal(&self, cells: &mut HashMap<(u16, u16), Glyph>, modal: &RegionEditModal) {
+        let Some(region) = self.current().golden_regions.get(modal.index) else {
+            return;
+        };
+        let lines = vec![
+            format!(
+                "Region #{} [{}] bounds [{},{},{},{}] (reason: {})",
+                modal.index + 1,
+                region.status,
+                region.bounds[0],
+                region.bounds[1],
+                region.bounds[2],
+                region.bounds[3],
+                region.reason.as_deref().unwrap_or("-")
+            ),
+            format!(
+                "{}Region note: {}{}",
+                if modal.editing_link { "  " } else { "> " },
+                modal.note.text().replace('\n', "↵"),
+                if !modal.editing_link { "_" } else { "" }
+            ),
+            format!(
+                "{}Linked issue: {}{}",
+                if modal.editing_link { "> " } else { "  " },
+                modal.link.text(),
+                if modal.editing_link { "_" } else { "" }
+            ),
+            "Tab: switch field   Ctrl+S: apply to draft (committed on approval)   Esc: cancel"
+                .to_string(),
+        ];
+        self.draw_modal_box(cells, "Edit region metadata", &lines, 76);
+    }
+
+    fn queue_entry_line(&self, index: usize) -> String {
+        let view = &self.views[index];
+        let marker = if index == self.index { ">" } else { " " };
+        let reviewed = if self.reviewed.get(index).copied().unwrap_or(false) {
+            "*"
+        } else {
+            " "
+        };
+        let note_dirty = self
+            .sessions
+            .get(index)
+            .is_some_and(|session| session.note.text() != session.note_baseline)
+            || (index == self.index && self.note_dirty());
+        let dirty = if view.regions_dirty() || note_dirty {
+            " DIRTY"
+        } else {
+            ""
+        };
+        let reference = view.primary_reference();
+        let breakdown =
+            diff_breakdown_for(&view.golden_regions, reference.buffer, &view.after);
+        format!(
+            "{marker}{reviewed} {:>4} {} {} ref={} approval={} diff={} regions={}{}",
+            index + 1,
+            view.number,
+            if view.solved { "SOLVED" } else { "OPEN  " },
+            reference.label(),
+            view.approval.state.short_label(),
+            breakdown.total(),
+            view.golden_regions.len(),
+            dirty
+        )
+    }
+
+    fn draw_queue_modal(&self, cells: &mut HashMap<(u16, u16), Glyph>, modal: &QueueModal) {
+        let indices = self.queue_filtered_indices(modal.filter);
+        let visible_rows = self.term_height.saturating_sub(8).max(4) as usize;
+        let selected = modal.selected.min(indices.len().saturating_sub(1));
+        let start = if indices.len() <= visible_rows {
+            0
+        } else {
+            selected.saturating_sub(visible_rows / 2).min(indices.len() - visible_rows)
+        };
+        let mut lines = vec![format!(
+            "Filter: {} ({} fixtures)  f: cycle filter  /: jump  Enter: open  Esc: close",
+            modal.filter.label(),
+            indices.len()
+        )];
+        if modal.searching {
+            lines.push(format!("Jump to issue: {}_", modal.jump.text()));
+        }
+        for (row_offset, &index) in indices.iter().skip(start).take(visible_rows).enumerate() {
+            let line = self.queue_entry_line(index);
+            let prefix = if start + row_offset == selected { ">" } else { " " };
+            lines.push(format!("{prefix} {line}"));
+        }
+        self.draw_modal_box(cells, "Review queue", &lines, 86);
+    }
+
     fn draw_document(&self, cells: &mut HashMap<(u16, u16), Glyph>, rect: Rect) {
         if rect.width < 4 || rect.height < 3 {
             return;
@@ -1752,55 +3200,48 @@ impl ReviewApp {
             String::new()
         };
         let view = self.current();
-        let reference = if self.show_approved {
-            if view.solved { "candidate" } else { "last-approved" }
-        } else if view.solved {
-            if view.reference_is_approved {
-                "approved"
-            } else {
-                "unapproved candidate"
-            }
-        } else {
-            "capture"
-        };
-        let reference_buffer = if self.show_approved {
-            if view.solved {
-                view.candidate.as_ref().unwrap_or(&view.before)
-            } else {
-                view.approved.as_ref().unwrap_or(&view.before)
-            }
-        } else {
-            &view.before
-        };
-        let diff = diff_pane_count(reference_buffer, &view.after);
-        let candidate_delta = if view.solved && view.reference_is_approved {
-            view.candidate
-                .as_ref()
-                .map(|candidate| diff_pane_count(reference_buffer, candidate))
-                .unwrap_or(0)
-        } else {
-            0
+        let reference = view.active_reference(self.alternate_reference);
+        let breakdown = self.diff_breakdown_against(reference.buffer, &view.after);
+        let candidate_delta = match view.candidate_delta_vs_approved() {
+            Some(delta) => format!("Δ{delta}"),
+            None => "Δ-".to_string(),
         };
         let good = view.golden_regions.iter().filter(|r| r.status == "good").count();
         let bad = view.golden_regions.iter().filter(|r| r.status == "bad").count();
         let unlinked = view
             .golden_regions
             .iter()
-            .filter(|r| r.status == "bad" && r.linked_issue.is_none())
+            .filter(|r| r.status == "bad" && r.linked_issue.as_deref().unwrap_or("").trim().is_empty())
             .count();
         let ignore = view.golden_regions.iter().filter(|r| r.status == "ignore").count();
+        let mut dirty_parts = Vec::new();
+        if self.note_dirty() {
+            dirty_parts.push("note");
+        }
+        if view.regions_dirty() {
+            dirty_parts.push("regions");
+        }
+        let dirty = if dirty_parts.is_empty() {
+            "clean".to_string()
+        } else {
+            format!("DIRTY({})", dirty_parts.join(","))
+        };
         let status = format!(
-            "{} | ref={reference} | {} | candidate Δ{candidate_delta} | focus:{} | {} | regions g{good} b{bad} u{unlinked} i{ignore} | overlay:{} | {}",
+            "{} | ref={} | approval={} | diff gated {} known-bad {} ignored {} | candidate {} | focus:{} | regions g{} b{}(u{}) i{} | overlay:{} | {}",
             if view.solved { "SOLVED" } else { "OPEN" },
-            if diff == 0 {
-                "current matches reference".to_string()
-            } else {
-                format!("current differs by {diff}")
-            },
+            reference.label(),
+            view.approval.state.short_label(),
+            breakdown.gated,
+            breakdown.known_bad,
+            breakdown.ignored,
+            candidate_delta,
             if self.focus == Focus::Image { "image" } else { "note" },
-            view.approval_state,
+            good,
+            bad,
+            unlinked,
+            ignore,
             if self.overlay_on { "on" } else { "off" },
-            if self.dirty_regions { "DIRTY" } else { "clean" },
+            dirty,
         );
         format!("Issue {}{position} [{status}]", view.number)
     }
@@ -1819,6 +3260,7 @@ impl ReviewApp {
         cells: &mut HashMap<(u16, u16), Glyph>,
         label: &str,
         origin: (u16, u16),
+        max_width: u16,
         right: u16,
         bottom: u16,
     ) {
@@ -1827,7 +3269,11 @@ impl ReviewApp {
             return;
         }
         for (i, character) in label.chars().enumerate() {
-            let x = origin.0 + i as u16;
+            let offset = i as u16;
+            if offset >= max_width {
+                break;
+            }
+            let x = origin.0 + offset;
             if x >= right || row >= self.term_height {
                 break;
             }
@@ -1939,13 +3385,38 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
         match app.handle_event(event) {
             Action::None => {}
             Action::Redraw => app.draw(out)?,
-            Action::Save => {
+            Action::SaveNote => {
                 let issue_dir = app.current().issue_dir.clone();
                 let number = app.current().number.clone();
-                outcomes.push(save_note(&issue_dir, &number, &app.editor.text())?);
+                let outcome = save_note(&issue_dir, &number, &app.editor.text())?;
+                let message = match &outcome {
+                    NoteOutcome::Appended { chars, .. } => {
+                        format!("saved {chars}-char note to issue.md (shown in document pane)")
+                    }
+                    NoteOutcome::Skipped { .. } => "no note saved (empty note or missing issue.md)".to_string(),
+                };
+                let level = if matches!(outcome, NoteOutcome::Appended { .. }) {
+                    MessageLevel::Success
+                } else {
+                    MessageLevel::Info
+                };
+                let appended = matches!(outcome, NoteOutcome::Appended { .. });
+                outcomes.push(outcome);
+                if appended {
+                    app.mark_note_saved();
+                    app.refresh_document_after_save();
+                }
+                app.notify(message, level);
+                app.draw(out)?;
+            }
+            Action::Next => {
                 if !app.advance() {
                     return Ok(outcomes);
                 }
+                app.draw(out)?;
+            }
+            Action::Previous => {
+                app.retreat();
                 app.draw(out)?;
             }
             Action::Cancel => return Ok(outcomes),
@@ -1981,30 +3452,8 @@ mod tests {
 
     #[test]
     fn esc_ctrl_c_and_resize_are_handled() {
-        let mut app = ReviewApp {
-            views: Vec::new(),
-            index: 0,
-            editor: TextBuffer::new(),
-            document_scroll: 0,
-            show_approved: false,
-            rebless_armed: false,
-            message: None,
-            message_level: MessageLevel::Info,
-            term_width: 80,
-            term_height: 24,
-            last: HashMap::new(),
-            dirty: false,
-            mode: ReviewMode::Open,
-            focus: Focus::Editor,
-            selected_golden_region: None,
-            drag_anchor: None,
-            drag_current: None,
-            after_pane: None,
-            overlay_on: true,
-            dirty_regions: false,
-            quit_armed: false,
-            save_armed: false,
-        };
+        let dir = temp_dir("esc_resize");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.resize(100, 30);
         assert_eq!((app.term_width, app.term_height), (100, 30));
         assert!(app.dirty);
@@ -2016,6 +3465,7 @@ mod tests {
             app.handle_event(Event::Key(Key::Ctrl('c'))),
             Action::Cancel
         ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn dummy_view(dir: &Path, solved: bool) -> IssueView {
@@ -2024,16 +3474,12 @@ mod tests {
             number: "0001".to_string(),
             issue_dir: dir.to_path_buf(),
             solved,
-            before: glyphs.clone(),
+            candidate: glyphs.clone(),
             after: glyphs,
-            matches_golden: true,
-            approval_state: "unapproved".to_string(),
-            approval_detail: "not yet human-approved".to_string(),
-            approved: None,
             regions: Vec::new(),
             golden_regions: Vec::new(),
-            candidate: None,
-            reference_is_approved: false,
+            golden_regions_baseline: Vec::new(),
+            approval: ApprovalInfo::default(),
             document: String::new(),
         }
     }
@@ -2071,6 +3517,71 @@ mod tests {
     }
 
     #[test]
+    fn golden_editor_typing_and_backspace_edit_the_note() {
+        let dir = temp_dir("editor_backspace");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        assert_eq!(app.focus, Focus::Image);
+        // Clicking the editor focuses it and places the cursor.
+        app.term_width = 80;
+        app.term_height = 24;
+        let editor = app.editor_rect();
+        app.handle_event(Event::Mouse(termion::event::MouseEvent::Press(
+            termion::event::MouseButton::Left,
+            editor.x + 3,
+            editor.y + 2,
+        )));
+        assert_eq!(app.focus, Focus::Editor);
+        app.handle_event(Event::Key(Key::Char('a')));
+        app.handle_event(Event::Key(Key::Char('b')));
+        app.handle_event(Event::Key(Key::Backspace));
+        app.handle_event(Event::Key(Key::Char('c')));
+        assert_eq!(app.editor.text(), "ac");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn region_labels_and_drag_preview_are_visible() {
+        let width = 8;
+        let height = 4;
+        let source = vec![vec![blank_glyph(); height]; width];
+        let crop = Crop { x0: 0, x1: width, y0: 0, y1: height };
+        let region = debug::GoldenRegion {
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_issue: None,
+            reason: None,
+        };
+        let pane = build_overlay_pane(
+            &source,
+            &crop,
+            &[],
+            &[region],
+            true,
+            None,
+            None,
+        );
+        // Label is drawn on the row above the region's top-left (char x=2, y=0)
+        // and includes the status marker: `1:B`.
+        assert_eq!(pane[2][0].character, '1');
+        assert_eq!(pane[3][0].character, ':');
+        assert_eq!(pane[4][0].character, 'B');
+        assert_eq!(pane[2][0].bg_color, RGB8::new(170, 35, 35));
+        // A drag preview is visible even when committed overlays are off.
+        let preview = build_overlay_pane(
+            &source,
+            &crop,
+            &[],
+            &[],
+            false,
+            None,
+            Some([1, 1, 3, 2]),
+        );
+        assert_ne!(preview[2][1], blank_glyph());
+        assert_eq!(preview[2][0].character, '1');
+    }
+
+    #[test]
     fn golden_mode_drag_creates_and_edits_regions() {
         use termion::event::{MouseButton, MouseEvent};
         let dir = temp_dir("golden_regions");
@@ -2084,7 +3595,12 @@ mod tests {
         });
         // Drag from screen square (1,1) to (3,2); terminal coords are 1-based.
         app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, 3, 4)));
-        app.handle_event(Event::Mouse(MouseEvent::Hold(7, 5)));
+        assert!(matches!(
+            app.handle_event(Event::Mouse(MouseEvent::Hold(7, 5))),
+            Action::Redraw
+        ));
+        assert_eq!(app.drag_anchor, Some((1, 1)));
+        assert_eq!(app.drag_current, Some((3, 2)));
         app.handle_event(Event::Mouse(MouseEvent::Release(7, 5)));
         assert_eq!(app.views[0].golden_regions.len(), 1);
         assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 3, 2]);
@@ -2097,27 +3613,30 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_g_arms_rebless_only_for_solved_and_ctrl_r_toggles_approved() {
+    fn ctrl_g_opens_approval_prompt_only_for_solved_and_ctrl_r_toggles_reference() {
         let dir = temp_dir("keys");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         assert!(matches!(
             app.handle_event(Event::Key(Key::Ctrl('g'))),
             Action::Redraw
         ));
-        assert!(!app.rebless_armed);
+        assert!(app.approve_prompt.is_none());
         assert!(app.message.as_deref().unwrap_or("").contains("only available"));
 
         app.views[0].solved = true;
         app.handle_event(Event::Key(Key::Ctrl('g')));
-        assert!(app.rebless_armed);
-        assert!(app.message.as_deref().unwrap_or("").contains("Ctrl+G again"));
+        assert!(app.approve_prompt.is_some());
+        app.handle_event(Event::Key(Key::Esc));
+        assert!(app.approve_prompt.is_none());
 
-        let glyphs = vec![vec![blank_glyph(); 2]; 2];
-        app.views[0].approved = Some(glyphs);
+        let glyph_a = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let glyph_b = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        app.views[0].candidate = vec![vec![glyph_b; 2]; 2];
+        app.views[0].approval.archived = Some(vec![vec![glyph_a; 2]; 2]);
         app.handle_event(Event::Key(Key::Ctrl('r')));
-        assert!(app.show_approved);
+        assert!(app.alternate_reference);
         app.handle_event(Event::Key(Key::Ctrl('r')));
-        assert!(!app.show_approved);
+        assert!(!app.alternate_reference);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2272,6 +3791,29 @@ mod tests {
     }
 
     #[test]
+    fn saving_note_clears_editor_but_refreshes_document_with_saved_text() {
+        let dir = temp_dir("save_visible");
+        std::fs::write(dir.join("issue.md"), "# Issue 0001\n\noriginal\n").unwrap();
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        app.term_width = 100;
+        app.term_height = 30;
+        for ch in "saved note".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        let outcome = save_note(&dir, "0001", &app.editor.text()).unwrap();
+        assert!(matches!(outcome, NoteOutcome::Appended { .. }));
+        app.mark_note_saved();
+        app.refresh_document_after_save();
+        assert_eq!(app.editor.text(), "");
+        assert!(
+            app.current().document.contains("saved note"),
+            "document pane was not refreshed: {}",
+            app.current().document
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn wrap_text_reflows_words_and_hard_breaks_long_ones() {
         assert_eq!(
             wrap_text("the quick brown fox jumps", 10),
@@ -2283,5 +3825,578 @@ mod tests {
         );
         assert_eq!(wrap_text("a\n\nb", 10), vec!["a", "", "b"]);
         assert!(wrap_text("anything", 0).is_empty());
+    }
+
+    #[test]
+    fn missing_archived_copy_is_reported_as_invalid_archive() {
+        let dir = temp_dir("missing_archive");
+        let cell = |ch: char| {
+            format!("\x1b[48;2;0;0;0m\x1b[38;2;255;255;255m{ch}\x1b[49m\x1b[39m\n")
+        };
+        std::fs::write(dir.join("screen.txt"), cell('A')).unwrap();
+        debug::record_snapshot_approval(&dir, "tester", "ok").unwrap();
+        let copy = dir.join("approved");
+        std::fs::remove_dir_all(&copy).unwrap();
+        let info = load_approval_info(&dir, &cell('A'), Some((1, 1))).unwrap();
+        assert!(matches!(info.state, ApprovalState::InvalidArchive { .. }));
+        assert!(info.archived.is_none());
+        assert!(info.detail.contains("could not read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn title_reference_and_candidate_delta_follow_alternate_reference() {
+        let dir = temp_dir("reference_title");
+        let a = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let b = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let mut view = dummy_view(&dir, true);
+        view.candidate = vec![vec![b; 2]; 2];
+        view.after = vec![vec![a; 2]; 2];
+        view.approval = ApprovalInfo {
+            state: ApprovalState::Approved {
+                reviewer: "tester".to_string(),
+            },
+            detail: "approved by tester".to_string(),
+            regions: Vec::new(),
+            archived: Some(vec![vec![a; 2]; 2]),
+        };
+        let mut app = ReviewApp::new_golden(vec![view]);
+        let primary = app.title();
+        assert!(primary.contains("ref=approved"), "{primary}");
+        assert!(primary.contains("candidate Δ4"), "{primary}");
+        app.handle_event(Event::Key(Key::Ctrl('r')));
+        let alternate = app.title();
+        assert!(alternate.contains("ref=candidate"), "{alternate}");
+        assert!(alternate.contains("candidate Δ4"), "{alternate}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn region_edit_modal_edits_note_and_link() {
+        let dir = temp_dir("region_edit");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.views[0].golden_regions.push(debug::GoldenRegion {
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_issue: None,
+            reason: None,
+        });
+        app.selected_golden_region = Some(0);
+        app.handle_event(Event::Key(Key::Char('e')));
+        assert!(app.region_edit.is_some());
+        for ch in "missing tile".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        app.handle_event(Event::Key(Key::Char('\t')));
+        for ch in "0042".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        app.handle_event(Event::Key(Key::Ctrl('s')));
+        assert!(app.region_edit.is_none());
+        let region = &app.views[0].golden_regions[0];
+        assert_eq!(region.note.as_deref(), Some("missing tile"));
+        assert_eq!(region.linked_issue.as_deref(), Some("0042"));
+        assert!(app.regions_dirty());
+        assert!(
+            app.current().document.contains("missing tile"),
+            "region note was not reflected in the document pane: {}",
+            app.current().document
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dirty_guard_blocks_next_until_confirmed() {
+        let dir = temp_dir("dirty_guard");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
+        app.handle_event(Event::Key(Key::Char('h')));
+        app.handle_event(Event::Key(Key::Char('i')));
+        assert!(app.note_dirty());
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Ctrl('n'))),
+            Action::Redraw
+        ));
+        assert_eq!(app.index, 0);
+        assert_eq!(app.armed_action, Some(ArmedAction::Next));
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Ctrl('n'))),
+            Action::Next
+        ));
+        assert_eq!(app.editor.text(), "");
+        assert!(!app.note_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_s_returns_save_note_without_advancing() {
+        let dir = temp_dir("save_stay");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
+        app.handle_event(Event::Key(Key::Char('n')));
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Ctrl('s'))),
+            Action::SaveNote
+        ));
+        assert_eq!(app.index, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queue_overlay_opens_and_filters() {
+        let dir = temp_dir("queue_overlay");
+        let mut first = dummy_view(&dir, true);
+        first.number = "0001".to_string();
+        let mut second = dummy_view(&dir, true);
+        second.number = "0002".to_string();
+        second.approval.state = ApprovalState::Approved {
+            reviewer: "tester".to_string(),
+        };
+        let mut app = ReviewApp::new_golden(vec![first, second]);
+        app.handle_event(Event::Key(Key::Ctrl('o')));
+        assert!(app.queue_overlay.is_some());
+        assert_eq!(app.queue_filtered_indices(QueueFilter::Approved), vec![1]);
+        assert_eq!(app.queue_filtered_indices(QueueFilter::ReviewNeeded), vec![0]);
+        app.handle_event(Event::Key(Key::Esc));
+        assert!(app.queue_overlay.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn issue_link_warnings_resolve_against_issues_root_for_solved() {
+        let root = temp_dir("link_base");
+        let issues = root.join("issues");
+        let solved_issue = issues.join("solved/0005");
+        std::fs::create_dir_all(&solved_issue).unwrap();
+        std::fs::create_dir_all(issues.join("0042/snapshot")).unwrap();
+        std::fs::write(issues.join("0042/snapshot/game_state.json"), "{}").unwrap();
+        let region = |link: &str| {
+            vec![debug::GoldenRegion {
+                bounds: [0, 0, 1, 1],
+                status: "bad".to_string(),
+                note: None,
+                linked_issue: Some(link.to_string()),
+                reason: None,
+            }]
+        };
+        assert!(
+            issue_link_warnings(&solved_issue, &region("0042")).is_empty(),
+            "open linked issue should resolve from a solved fixture"
+        );
+        std::fs::create_dir_all(issues.join("solved/0001/snapshot")).unwrap();
+        std::fs::write(issues.join("solved/0001/snapshot/game_state.json"), "{}").unwrap();
+        let warnings = issue_link_warnings(&solved_issue, &region("0001"));
+        assert!(
+            warnings.iter().any(|warning| warning.contains("is solved")),
+            "{warnings:?}"
+        );
+        let warnings = issue_link_warnings(&solved_issue, &region("0099"));
+        assert!(
+            warnings.iter().any(|warning| warning.contains("not found")),
+            "{warnings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn approval_prompt_preloads_latest_note() {
+        let dir = temp_dir("approve_prefill");
+        let snapshot = dir.join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("screen.txt"), "screen").unwrap();
+        debug::record_snapshot_approval(&snapshot, "tester", "existing note").unwrap();
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.handle_event(Event::Key(Key::Ctrl('g')));
+        let prompt = app.approve_prompt.as_ref().expect("approval prompt");
+        assert_eq!(prompt.approval_note.text(), "existing note");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn approval_failure_keeps_prompt_and_note() {
+        let dir = temp_dir("approve_fail");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.handle_event(Event::Key(Key::Ctrl('g')));
+        app.handle_event(Event::Key(Key::Char('n')));
+        for ch in "draft".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        app.handle_event(Event::Key(Key::Ctrl('g')));
+        let prompt = app
+            .approve_prompt
+            .as_ref()
+            .expect("prompt must stay open after a failed approval");
+        assert_eq!(prompt.approval_note.text(), "draft");
+        assert!(
+            app.message.as_deref().unwrap_or("").contains("approval failed"),
+            "{:?}",
+            app.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn overlay_tint_follows_ignore_bad_good_precedence() {
+        let (width, height) = (8, 4);
+        let source = vec![vec![blank_glyph(); height]; width];
+        let crop = Crop {
+            x0: 0,
+            x1: width,
+            y0: 0,
+            y1: height,
+        };
+        let region = |bounds: [i32; 4], status: &str| debug::GoldenRegion {
+            bounds,
+            status: status.to_string(),
+            note: None,
+            linked_issue: None,
+            reason: None,
+        };
+        let regions = vec![
+            region([0, 0, 3, 3], "good"),
+            region([1, 1, 2, 2], "ignore"),
+            region([1, 1, 2, 2], "bad"),
+        ];
+        let pane = build_overlay_pane(&source, &crop, &[], &regions, true, None, None);
+        let (color, strength) = golden_region_tint(&regions[1]);
+        let expected = tint_glyph(blank_glyph(), color, strength);
+        assert_eq!(
+            pane[2][1], expected,
+            "overlapping ignore region must tint over bad/good"
+        );
+    }
+    #[test]
+    fn stacked_pane_labels_are_not_overwritten_by_separators() {
+        let dir = temp_dir("stacked_labels");
+        let a = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let b = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let (width, height) = (120, 10);
+        let mut view = dummy_view(&dir, true);
+        view.candidate = vec![vec![a; height]; width];
+        view.after = vec![vec![b; height]; width];
+        let mut app = ReviewApp::new_golden(vec![view]);
+        app.term_width = 80;
+        app.term_height = 40;
+        app.dirty = true;
+        let mut out = Vec::new();
+        app.draw(&mut out).unwrap();
+        let row9: String = (0..80)
+            .map(|x| app.last.get(&(x, 9)).map(|glyph| glyph.character).unwrap_or(' '))
+            .collect();
+        assert!(
+            row9.starts_with("current"),
+            "stacked pane label was overwritten: {row9:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn clicking_image_focuses_it_in_open_mode_and_solved_target_supports_regions() {
+        use termion::event::{MouseButton, MouseEvent};
+        let dir = temp_dir("open_focus");
+        let pane = PaneGeometry {
+            origin: (0, 2),
+            crop: Crop {
+                x0: 0,
+                x1: 20,
+                y0: 0,
+                y1: 10,
+            },
+            width: 20,
+            height: 10,
+        };
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        app.term_width = 80;
+        app.term_height = 24;
+        app.after_pane = Some(PaneGeometry { ..pane });
+        assert_eq!(app.focus, Focus::Editor);
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, 1, 3)));
+        assert_eq!(app.focus, Focus::Image);
+
+        let mut solved = ReviewApp::new(vec![dummy_view(&dir, true)]);
+        solved.term_width = 80;
+        solved.term_height = 24;
+        solved.after_pane = Some(pane);
+        solved.views[0].golden_regions.push(debug::GoldenRegion {
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_issue: None,
+            reason: None,
+        });
+        solved.selected_golden_region = Some(0);
+        solved.focus = Focus::Image;
+        solved.handle_event(Event::Key(Key::Char('i')));
+        assert_eq!(solved.views[0].golden_regions[0].status, "ignore");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn region_edits_refresh_document_warnings() {
+        use termion::event::{MouseButton, MouseEvent};
+        let dir = temp_dir("doc_refresh");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.term_width = 80;
+        app.term_height = 24;
+        app.after_pane = Some(PaneGeometry {
+            origin: (0, 2),
+            crop: Crop {
+                x0: 0,
+                x1: 20,
+                y0: 0,
+                y1: 10,
+            },
+            width: 20,
+            height: 10,
+        });
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, 3, 4)));
+        app.handle_event(Event::Mouse(MouseEvent::Release(3, 4)));
+        assert!(
+            app.current().document.contains("region #1 bad is unlinked"),
+            "document pane was not refreshed: {}",
+            app.current().document
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn ctrl_c_cancels_modal_submodes() {
+        let dir = temp_dir("modal_cancel");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.handle_event(Event::Key(Key::Ctrl('g')));
+        app.handle_event(Event::Key(Key::Char('n')));
+        assert!(app.approve_prompt.as_ref().unwrap().editing_note);
+        app.handle_event(Event::Key(Key::Ctrl('c')));
+        assert!(app.approve_prompt.is_none());
+
+        app.handle_event(Event::Key(Key::Ctrl('o')));
+        app.handle_event(Event::Key(Key::Char('/')));
+        assert!(app.queue_overlay.as_ref().unwrap().searching);
+        app.handle_event(Event::Key(Key::Ctrl('c')));
+        assert!(app.queue_overlay.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn draw_does_not_emit_out_of_bounds_cells_on_tiny_terminal() {
+        let dir = temp_dir("tiny_terminal");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        app.term_width = 10;
+        app.term_height = 3;
+        app.queue_overlay = Some(QueueModal {
+            filter: QueueFilter::All,
+            selected: 0,
+            jump: TextBuffer::new(),
+            searching: false,
+        });
+        app.dirty = true;
+        let mut out = Vec::new();
+        app.draw(&mut out).unwrap();
+        assert!(
+            app.last
+                .keys()
+                .all(|&(x, y)| x < app.term_width && y < app.term_height),
+            "draw emitted cells outside the terminal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn golden_regions_contribute_to_crop_focus() {
+        let region = debug::GoldenRegion {
+            bounds: [90, 40, 91, 41],
+            status: "bad".to_string(),
+            note: None,
+            linked_issue: None,
+            reason: None,
+        };
+        assert_eq!(golden_focus_rect(&[region.clone()]), Some((180, 40, 183, 41)));
+        let focus = focus_rect_for(&[], &[region]);
+        assert_eq!(focus, Some((180, 40, 183, 41)));
+        let crop = window_crop(200, 60, 40, 20, focus);
+        assert!(
+            crop.x0 <= 180 && crop.x1 >= 181 && crop.y0 <= 40 && crop.y1 >= 41,
+            "golden region outside the crop: {crop:?}"
+        );
+    }
+
+    #[test]
+    fn queue_entry_reports_primary_diff_and_note_dirty() {
+        let dir = temp_dir("queue_line");
+        let a = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let b = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let mut view = dummy_view(&dir, false);
+        view.number = "0042".to_string();
+        view.candidate = vec![vec![a; 2]; 2];
+        view.after = vec![vec![b; 2]; 2];
+        let mut app = ReviewApp::new(vec![view]);
+        app.editor.insert_char('x');
+        let line = app.queue_entry_line(0);
+        assert!(line.contains("diff=4"), "{line}");
+        assert!(line.contains("DIRTY"), "{line}");
+
+        let mut solved = dummy_view(&dir, true);
+        solved.number = "0001".to_string();
+        solved.candidate = vec![vec![a; 2]; 2];
+        solved.after = vec![vec![b; 2]; 2];
+        let app = ReviewApp::new_golden(vec![solved]);
+        let line = app.queue_entry_line(0);
+        assert!(line.contains("diff=4"), "{line}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn document_scroll_clamps_to_available_lines() {
+        let dir = temp_dir("scroll_clamp");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        app.term_width = 100;
+        app.term_height = 30;
+        app.current_mut().document = (0..100)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let max = app.document_max_scroll();
+        assert!(max > 0);
+        for _ in 0..50 {
+            app.scroll_document(1);
+        }
+        assert_eq!(app.document_scroll, max);
+        app.scroll_document(-100);
+        assert_eq!(app.document_scroll, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_state_tracks_reviewed_fixtures_by_identity() {
+        let dir = temp_dir("state_identity");
+        let path = dir.join("state.json");
+        let mut first = dummy_view(&dir, true);
+        first.number = "0002".to_string();
+        let mut second = dummy_view(&dir, true);
+        second.number = "0003".to_string();
+        let mut app = ReviewApp::new_golden(vec![first, second]);
+        app.state_path = Some(path.clone());
+        app.index = 1;
+        app.reviewed[1] = true;
+        app.save_state();
+
+        let mut inserted = dummy_view(&dir, true);
+        inserted.number = "0001".to_string();
+        let mut n2 = dummy_view(&dir, true);
+        n2.number = "0002".to_string();
+        let mut n3 = dummy_view(&dir, true);
+        n3.number = "0003".to_string();
+        let mut restored = ReviewApp::new_golden(vec![inserted, n2, n3]);
+        restored.state_path = Some(path);
+        restored.load_state();
+        assert_eq!(restored.index, 2);
+        assert_eq!(restored.reviewed, vec![false, false, true]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn controls_text_uses_golden_controls_for_solved_targets() {
+        let dir = temp_dir("controls_text");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, true)]);
+        app.focus = Focus::Image;
+        let golden = app.controls_text();
+        assert!(golden.contains("drag:new"), "{golden}");
+        assert!(golden.contains("Ctrl+G"), "{golden}");
+        assert!(golden.contains("PgUp/Dn:doc"), "{golden}");
+        assert!(
+            golden.chars().count() < 120,
+            "golden controls overflow a 120-column row: {}",
+            golden.chars().count()
+        );
+        let mut open = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        open.focus = Focus::Editor;
+        assert!(open.controls_text().contains("Ctrl+R:ref"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn navigation_restores_selected_region_from_session() {
+        let dir = temp_dir("selection_restore");
+        let mut first = dummy_view(&dir, true);
+        first.number = "0001".to_string();
+        first.golden_regions.push(debug::GoldenRegion {
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_issue: None,
+            reason: None,
+        });
+        let mut second = dummy_view(&dir, true);
+        second.number = "0002".to_string();
+        let mut app = ReviewApp::new_golden(vec![first, second]);
+        app.selected_golden_region = Some(0);
+        app.advance();
+        assert_eq!(app.index, 1);
+        assert_eq!(app.selected_golden_region, None);
+        app.retreat();
+        assert_eq!(app.index, 0);
+        assert_eq!(
+            app.selected_golden_region,
+            Some(0),
+            "returning to a fixture must restore its selected region"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discard_all_edits_refreshes_documents_of_inactive_views() {
+        let dir = temp_dir("discard_all_docs");
+        let mut first = dummy_view(&dir, true);
+        first.number = "0001".to_string();
+        let mut second = dummy_view(&dir, true);
+        second.number = "0002".to_string();
+        second.golden_regions.push(debug::GoldenRegion {
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: Some("stale draft note".to_string()),
+            linked_issue: None,
+            reason: None,
+        });
+        second.document = "stale document containing stale draft note".to_string();
+        let mut app = ReviewApp::new_golden(vec![first, second]);
+        app.index = 0;
+        app.discard_all_edits();
+        assert!(
+            !app.views[1].document.contains("stale"),
+            "inactive view kept a stale document after discarding edits: {}",
+            app.views[1].document
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refreshing_a_shorter_document_clamps_scroll() {
+        let dir = temp_dir("scroll_refresh");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        app.term_width = 100;
+        app.term_height = 30;
+        app.current_mut().document = (0..100)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.document_scroll = app.document_max_scroll();
+        assert!(app.document_scroll > 0);
+        app.current_mut().document = "short".to_string();
+        app.refresh_current_document();
+        assert_eq!(app.document_scroll, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quit_guards_dirty_edits_in_other_sessions() {
+        let dir = temp_dir("hidden_dirty");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
+        app.editor.insert_char('x');
+        app.jump_to(1);
+        assert!(app.has_hidden_unsaved_edits());
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Esc)),
+            Action::Redraw
+        ));
+        assert_eq!(app.armed_action, Some(ArmedAction::Quit));
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Esc)),
+            Action::Cancel
+        ));
+        assert!(app.sessions[0].note.text().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

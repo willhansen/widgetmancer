@@ -14,8 +14,10 @@ use support::pty::Pty;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ALT_SCREEN_ON: &[u8] = b"\x1b[?1049h";
 const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
-/// Ctrl+S: save the note and advance.
+/// Ctrl+S: save the note and stay; Ctrl+N: next; Ctrl+B: previous.
 const SAVE: &[u8] = b"\x13";
+const NEXT: &[u8] = b"\x0e";
+const PREVIOUS: &[u8] = b"\x02";
 
 fn repo_issues() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../issues")
@@ -55,6 +57,23 @@ fn fixture(tag: &str, numbers: &[&str]) -> PathBuf {
         copy_dir(&repo_issues().join(number), &issues.join(number));
     }
     issues
+}
+
+fn spawn_goldens(issues_dir: &Path) -> Pty {
+    let args = [
+        "goldens",
+        "--issues-dir",
+        issues_dir.to_str().unwrap(),
+    ];
+    Pty::spawn(
+        Path::new(env!("CARGO_BIN_EXE_issue_review")),
+        &args,
+        &[],
+        &["GIT_DIR", "GIT_WORK_TREE"],
+        120,
+        40,
+    )
+    .expect("spawn issue_review goldens")
 }
 
 fn spawn_review(issues_dir: &Path, target: Option<&str>) -> Pty {    let mut args: Vec<String> = Vec::new();
@@ -131,10 +150,13 @@ fn default_sweep_appends_a_note_to_one_issue_and_skips_the_empty_other() {
         wait_for_growth(&pty, before, TIMEOUT),
         "typing produced no redraw"
     );
-    // 0022 is first: finish the note and save. 0027 is next: save an empty note.
+    // 0022 is first: finish the note, save, and advance. 0027 is next:
+    // save an empty note and advance past the end.
     pty.send(b" note").unwrap();
     pty.send(SAVE).unwrap();
+    pty.send(NEXT).unwrap();
     pty.send(SAVE).unwrap();
+    pty.send(NEXT).unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited");
     let out = pty.output_lossy();
 
@@ -167,6 +189,7 @@ fn a_single_target_reviews_just_that_issue() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
     pty.send(b"looks good").unwrap();
     pty.send(SAVE).unwrap();
+    pty.send(b"\x10").unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited");
     let out = pty.output_lossy();
 
@@ -178,4 +201,152 @@ fn a_single_target_reviews_just_that_issue() {
     assert!(noted.contains("looks good"));
     assert_eq!(untouched_before, untouched_after, "0022 must be untouched");
     assert!(out.contains("issue 0027: appended"), "summary:\n{out}");
+}
+
+/// Golden review opens with image focus; clicking the note editor must focus it
+/// so typing and Backspace edit the note instead of triggering region delete.
+#[test]
+fn golden_review_typing_and_backspace_edit_the_note() {
+    let issues = fixture("golden_typing", &["solved/0004"]);
+    let note_path = issues.join("solved/0004/issue.md");
+    let mut pty = spawn_goldens(&issues);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    // Clicking the note editor focuses it (the golden view starts on the
+    // image); type, backspace, then finish the note.
+    pty.send(b"\x1b[<0;5;30M").unwrap();
+    pty.send(b"\x1b[<0;5;30m").unwrap();
+    pty.send(b"xy").unwrap();
+    pty.send(b"\x7f").unwrap();
+    pty.send(b"z").unwrap();
+    pty.send(SAVE).unwrap();
+    pty.send(b"\x10").unwrap();
+    let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
+    let out = pty.output_lossy();
+    let noted = std::fs::read_to_string(&note_path).unwrap();
+    std::fs::remove_dir_all(issues.parent().unwrap()).ok();
+
+    assert!(status.success(), "non-zero exit; output:\n{out}");
+    assert!(noted.contains("xz"), "backspace did not remove the 'y':\n{noted}");
+    assert!(!noted.contains("xyz"), "backspace was ignored:\n{noted}");
+}
+
+/// Golden review region creation through real mouse escape sequences: press,
+/// drag, release creates a numbered region, and Ctrl+G persists it.
+#[test]
+fn golden_review_mouse_drag_creates_a_persisted_region() {
+    let issues = fixture("golden_drag", &["solved/0004"]);
+    let approval_path = issues.join("solved/0004/snapshot/approval.json");
+    let mut pty = spawn_goldens(&issues);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    // SGR mouse: left press at (10,8), drag to (20,12), release.
+    pty.send(b"\x1b[<0;10;8M").unwrap();
+    pty.send(b"\x1b[<32;20;12M").unwrap();
+    pty.send(b"\x1b[<0;20;12m").unwrap();
+    // Confirm approval twice, then quit (approval clears dirty state).
+    pty.send(b"\x07").unwrap();
+    pty.send(b"\x07").unwrap();
+    pty.send(b"\x10").unwrap();
+    let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
+    let out = pty.output_lossy();
+    let approval = std::fs::read_to_string(&approval_path).unwrap();
+    std::fs::remove_dir_all(issues.parent().unwrap()).ok();
+
+    assert!(status.success(), "non-zero exit; output:\n{out}");
+    assert!(
+        approval.contains("\"regions\"") && approval.contains("\"bounds\""),
+        "drag did not create a persisted region:\n{approval}"
+    );
+}
+
+/// Region metadata (note + optional link) is editable in the TUI, and the
+/// approval prompt's `s` path approves and stays instead of advancing.
+#[test]
+fn golden_review_region_metadata_and_approve_stay() {
+    let issues = fixture("golden_metadata", &["solved/0004"]);
+    let approval_path = issues.join("solved/0004/snapshot/approval.json");
+    let mut pty = spawn_goldens(&issues);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"\x1b[<0;10;8M").unwrap();
+    pty.send(b"\x1b[<32;20;12M").unwrap();
+    pty.send(b"\x1b[<0;20;12m").unwrap();
+    pty.send(b"e").unwrap();
+    pty.send(b"visible gap").unwrap();
+    pty.send(b"\t").unwrap();
+    pty.send(b"0042").unwrap();
+    pty.send(SAVE).unwrap();
+    pty.send(b"\x07").unwrap(); // open approval prompt
+    pty.send(b"s").unwrap(); // approve & stay
+    pty.send(b"\x10").unwrap(); // quit clean
+    let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
+    let out = pty.output_lossy();
+    let approval = std::fs::read_to_string(&approval_path).unwrap();
+    std::fs::remove_dir_all(issues.parent().unwrap()).ok();
+
+    assert!(status.success(), "non-zero exit; output:\n{out}");
+    assert!(approval.contains("visible gap"), "note missing:\n{approval}");
+    assert!(approval.contains("\"linked_issue\": \"0042\""), "link missing:\n{approval}");
+}
+
+/// Approve & next on the last fixture stays put, so an unsaved note is not
+/// discarded before the reviewer has a chance to save it.
+#[test]
+fn approving_last_golden_keeps_unsaved_note_for_saving() {
+    let issues = fixture("golden_last_note", &["solved/0004"]);
+    let note_path = issues.join("solved/0004/issue.md");
+    let before = std::fs::read_to_string(&note_path).unwrap();
+    let mut pty = spawn_goldens(&issues);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"\t").unwrap(); // focus the note editor
+    pty.send(b"keep me").unwrap();
+    pty.send(b"\x07").unwrap(); // open approval prompt
+    pty.send(b"\x07").unwrap(); // approve & next (stays on the last fixture)
+    pty.send(SAVE).unwrap();
+    pty.send(b"\x10").unwrap(); // quit clean
+    let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
+    let out = pty.output_lossy();
+    let after = std::fs::read_to_string(&note_path).unwrap();
+    std::fs::remove_dir_all(issues.parent().unwrap()).ok();
+
+    assert!(status.success(), "non-zero exit; output:\n{out}");
+    assert_ne!(before, after, "unsaved note was discarded on the last fixture");
+    assert!(after.contains("keep me"), "note missing:\n{after}");
+}
+
+/// Ctrl+B returns to the previous fixture in the queue, restoring that
+/// fixture so subsequent region/approval work targets it.
+#[test]
+fn previous_returns_to_the_previous_golden() {
+    let issues = fixture("golden_previous", &["solved/0004", "solved/0005"]);
+    let approval_4 = issues.join("solved/0004/snapshot/approval.json");
+    let approval_5 = issues.join("solved/0005/snapshot/approval.json");
+    let before_5 = std::fs::read_to_string(&approval_5).unwrap();
+    let mut pty = spawn_goldens(&issues);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(NEXT).unwrap();
+    pty.send(PREVIOUS).unwrap();
+    pty.send(b"\x1b[<0;10;8M").unwrap();
+    pty.send(b"\x1b[<32;20;12M").unwrap();
+    pty.send(b"\x1b[<0;20;12m").unwrap();
+    pty.send(b"\x07").unwrap();
+    pty.send(b"s").unwrap();
+    pty.send(b"\x10").unwrap();
+    let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
+    let out = pty.output_lossy();
+    let after_4 = std::fs::read_to_string(&approval_4).unwrap();
+    let after_5 = std::fs::read_to_string(&approval_5).unwrap();
+    std::fs::remove_dir_all(issues.parent().unwrap()).ok();
+
+    assert!(status.success(), "non-zero exit; output:\n{out}");
+    assert!(after_4.contains("\"bounds\""), "0004 not approved:\n{after_4}");
+    assert_eq!(before_5, after_5, "0005 must be untouched after returning to 0004");
 }
