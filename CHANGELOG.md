@@ -9,6 +9,17 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Add diff pane and pane borders to issue review
+
+### tooling: show diff pane when renders differ and add view separators
+
+- When the active reference differs from the current render, `issue_review`
+  adds a fourth `diff (N)` pane highlighting changed characters in red/magenta.
+- Added vertical/horizontal separator borders between side-by-side or stacked
+  panes so views remain visually distinct.
+
+---
+
 ## 2026-12-29 — Interactive golden review UI with region approvals
 
 ### tooling: add interactive golden region marking and region-aware approval

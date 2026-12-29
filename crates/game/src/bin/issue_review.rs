@@ -661,6 +661,38 @@ fn build_panes(
 
 // --- note ---
 
+/// Diff pane: current render with changed characters highlighted in
+/// red/magenta so the changed area reads at a glance.
+fn build_diff_pane(
+    before: &[Vec<Glyph>],
+    after: &[Vec<Glyph>],
+    crop: &Crop,
+) -> Vec<Vec<Glyph>> {
+    let width = crop.width();
+    let height = crop.height();
+    let mut pane = vec![vec![blank_glyph(); height]; width];
+    for cx in crop.x0..crop.x1 {
+        for cy in crop.y0..crop.y1 {
+            let glyph = after[cx][cy];
+            pane[cx - crop.x0][cy - crop.y0] = if before[cx][cy] != glyph {
+                tint_glyph(glyph, RGB8::new(255, 40, 90), 0.55)
+            } else {
+                glyph
+            };
+        }
+    }
+    pane
+}
+
+/// Number of differing character cells between two same-sized glyph buffers.
+fn diff_pane_count(before: &[Vec<Glyph>], after: &[Vec<Glyph>]) -> usize {
+    before
+        .iter()
+        .zip(after.iter())
+        .map(|(a, b)| a.iter().zip(b.iter()).filter(|(x, y)| x != y).count())
+        .sum()
+}
+
 /// Append the note to `issue.md` unless it is empty or the file is absent.
 /// Returns the outcome; the file is left untouched when skipped.
 fn save_note(issue_dir: &Path, number: &str, text: &str) -> Result<NoteOutcome, String> {
@@ -700,12 +732,23 @@ fn choose_layout(
     frame_width: usize,
     frame_height: usize,
 ) -> (bool, usize, usize) {
-    let mut side_w = region_cols.saturating_sub(2) / 3;
+    choose_layout_n(region_cols, rows, frame_width, frame_height, 3)
+}
+
+fn choose_layout_n(
+    region_cols: usize,
+    rows: usize,
+    frame_width: usize,
+    frame_height: usize,
+    panes: usize,
+) -> (bool, usize, usize) {
+    let panes = panes.max(1);
+    let mut side_w = region_cols.saturating_sub(panes - 1) / panes;
     side_w -= side_w & 1;
     let side_h = rows;
 
     let stack_w = region_cols - (region_cols & 1);
-    let stack_h = rows.saturating_sub(2) / 3;
+    let stack_h = rows.saturating_sub(panes - 1) / panes;
 
     let visible = |w: usize, h: usize| frame_width.min(w) * frame_height.min(h);
     if visible(side_w, side_h) >= visible(stack_w, stack_h) {
@@ -1178,8 +1221,16 @@ impl ReviewApp {
         let frame_height = active_before.first().map_or(0, Vec::len);
         let region_cols = left_width as usize;
         let rows = editor_rect.y.saturating_sub(2) as usize;
-        let (side_by_side, pane_width, pane_height) =
-            choose_layout(region_cols, rows, frame_width, frame_height);
+        let diff_count = diff_pane_count(active_before, &view.after);
+        let show_diff = diff_count > 0;
+        let pane_count = if show_diff { 4 } else { 3 };
+        let (side_by_side, pane_width, pane_height) = choose_layout_n(
+            region_cols,
+            rows,
+            frame_width,
+            frame_height,
+            pane_count,
+        );
         let crop = window_crop(
             frame_width,
             frame_height,
@@ -1187,7 +1238,7 @@ impl ReviewApp {
             pane_height,
             focus_rect(&view.regions),
         );
-        let (panes, pane_width, pane_height) = build_panes(
+        let (base_panes, pane_width, pane_height) = build_panes(
             active_before,
             &view.after,
             &crop,
@@ -1196,10 +1247,16 @@ impl ReviewApp {
         );
         let pane_width = pane_width as usize;
         let pane_height = pane_height as usize;
+        let mut panes: Vec<Vec<Vec<Glyph>>> = base_panes.into_iter().collect();
+        if show_diff {
+            panes.push(build_diff_pane(active_before, &view.after, &crop));
+        }
         let origins: Vec<(u16, u16)> = if side_by_side {
-            (0..3).map(|i| (i as u16 * (pane_width as u16 + 1), 2)).collect()
+            (0..panes.len())
+                .map(|i| (i as u16 * (pane_width as u16 + 1), 2))
+                .collect()
         } else {
-            (0..3)
+            (0..panes.len())
                 .map(|i| (0u16, 2 + i as u16 * (pane_height as u16 + 1)))
                 .collect()
         };
@@ -1210,13 +1267,22 @@ impl ReviewApp {
             height: pane_height,
         });
 
-        let labels = if show_approved {
+        let mut labels: Vec<String> = if show_approved {
             ["last-approved", "last-approved-marked", "after"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
         } else {
             ["before", "before-marked", "after"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
         };
+        if show_diff {
+            labels.push(format!("diff ({diff_count})"));
+        }
         for (index, (origin, pane)) in origins.iter().zip(panes.iter()).enumerate() {
-            self.put_pane_label(&mut cells, labels[index], *origin, left_width, editor_rect.y);
+            self.put_pane_label(&mut cells, &labels[index], *origin, left_width, editor_rect.y);
             self.put_pane(
                 &mut cells,
                 pane,
@@ -1226,6 +1292,29 @@ impl ReviewApp {
                 left_width,
                 editor_rect.y,
             );
+        }
+        // Separator borders between panes.
+        let sep_fg = DOC_BORDER;
+        let sep_bg = RGB8::new(8, 8, 16);
+        if side_by_side {
+            for i in 0..origins.len().saturating_sub(1) {
+                let x = origins[i].0 + pane_width as u16;
+                let y0 = 1;
+                let y1 = (origins[i].1 + pane_height as u16).min(editor_rect.y);
+                for y in y0..y1 {
+                    cells.insert((x, y), Glyph::new('│', sep_fg, sep_bg));
+                }
+            }
+        } else {
+            for i in 0..origins.len().saturating_sub(1) {
+                let y = origins[i].1 + pane_height as u16;
+                if y >= editor_rect.y {
+                    continue;
+                }
+                for x in 0..left_width.min(self.term_width) {
+                    cells.insert((x, y), Glyph::new('─', sep_fg, sep_bg));
+                }
+            }
         }
 
         if let Some(rect) = document_rect {
