@@ -1269,6 +1269,59 @@ Remaining implementation details/question to settle:
   snapshot includes flags/notes, and how it enters the queue without reusing
   numbers.
 
+### 10.7 Creating snapshots while reviewing: queue insertion and resume stack
+
+When the reviewer creates a new snapshot while reviewing a current snapshot,
+there are two creation kinds to support:
+
+1. **Game-render snapshot:** create a new open snapshot from the current
+   headless render of the source snapshot's game state (current working tree),
+   copying source game state/input history and writing a new numbered snapshot
+   directory (see 10.6).
+2. **Snapshot-reviewer self-snapshot:** save the reviewer's **terminal state as
+   a simple screenshot** for annotation with regions and notes. For now there
+   is **no reconstructive comparison/current-render diff** for this kind; it
+   is a single annotatable image-like capture rather than a
+   `game_state.json`-renderable game snapshot. The exact stored artifact/schema
+   (kind marker, screenshot text/dimensions, location) remains implementation
+   detail, but it should reuse the snapshot note/region annotation model where
+   applicable.
+
+Queue/advance behavior in either case:
+
+- The new snapshot is placed **next on the queue**.
+- The current snapshot's work is saved first and the current snapshot is placed
+  **immediately behind the new snapshot** in the queue, so after dealing with
+  the new one the reviewer resumes the original snapshot next.
+- The cursor advances to the new snapshot immediately.
+
+Example order (`C` = current before action, `N` = next, `S` = new):
+
+```
+before:  ... P, C, N ...
+after:   ... P, S, C, N ...
+cursor:                    ^ S
+```
+
+If the reviewer creates another snapshot from `S`, it nests naturally:
+`... P, S2, S, C, N ...`, making the queue an in-memory **resume stack**.
+
+Queue lifecycle and persistence decisions:
+
+- **Generate the queue in memory at snapshot-review start** from normal
+  snapshot discovery/default ordering; adjusting/reordering it live (resume
+  stack push on snapshot creation) is easy in memory.
+- **Do not persist the non-default resume-stack order.** If the session is
+  interrupted/crashed while the queue is in resume-stack order, next open just
+  uses the default ordering again (at worst the reviewer reselects the
+  in-progress snapshot). This avoids queue-order override state and its
+  migrations; existing persisted cursor/reviewed state, if kept, must tolerate
+  resetting to default order.
+- Saving `C` must succeed before the live queue reorder/advance changes; the
+  filesystem snapshot stays in place (only the in-memory queue order changes).
+- Both creation kinds must use the same insertion/advance path; cursor/session
+  state remains attached to fixture identity rather than index while live.
+
 ## 11. Verification
 
 - **Unit tests** (`snapshot_review.rs`, `snapshot.rs`): state/approval loading,

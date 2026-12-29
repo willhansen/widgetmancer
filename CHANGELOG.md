@@ -9,6 +9,35 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Clarify self-snapshot and in-memory resume stack
+
+### docs(tooling): self-snapshots are terminal screenshots; resume stack is in-memory
+
+- Defined snapshot-reviewer self-snapshots as a simple terminal-state
+  screenshot for annotating with regions/notes, with no reconstructive
+  comparison/current-render diff for now.
+- Confirmed the resume stack (new snapshot next, saved current behind it) is
+  maintained in memory only; queue is generated fresh in default order at
+  start, and interruption/crash simply falls back to default ordering rather
+  than persisting queue overrides.
+
+---
+
+## 2026-12-29 — Document snapshot creation queue insertion/resume behavior
+
+### docs(tooling): specify new snapshot kinds and next/current queue order
+
+- Documented two creation kinds: game-render snapshot from current render, and
+  snapshot-reviewer self-snapshot (artifact schema open).
+- Specified queue behavior for both: insert new snapshot next, save current and
+  place it immediately behind the new snapshot, then advance to the new one
+  (`... C, N ...` -> `... S, C, N ...`), with nested resume-stack order.
+- Noted persistence implication: filesystem sort order cannot express this
+  order (new ids are highest), so reviewer state needs an ordered queue
+  override surviving restart.
+
+---
+
 ## 2026-12-29 — Decide default-good regions and document new snapshot workflow
 
 ### docs(tooling): confirm option A regions, new-snapshot-from-render, non-visible flag
