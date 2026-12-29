@@ -1216,6 +1216,59 @@ Everything else (duplicate guard, resume flag, unified queue, solve handoff,
 directory naming) depends on that answer.
 
 
+### 10.6 Region/approval simplification and snapshot workflow (decisions)
+
+**Chosen semantics (option A):** the default plane of a snapshot is golden/
+good; a **bad region** marks an area where differences are tolerated
+known-bad defects, and everything outside bad regions is golden and gated
+(differences fail verification). `ignore` and affirmative "good" verdicts do
+not exist as separate statuses.
+
+- **Bad regions:** numbered (stable numbers as above), the only stored
+  top-level region status. Bad-region overlays union (`ignore` > `bad` > `good`
+  precedence is replaced by bad-minus-good).
+- **Good overlays are subtractive cutouts, not independent verdicts.**
+  Right-click adds a good overlay over bad area to mask out a sub-area;
+  effective bad = `union(bad) − union(good cutouts)`. A good overlay fully
+  covering a bad region deletes that bad region (and the now-empty cutout);
+  partial cutouts remain holes. Cutouts are geometry edits on their parent bad
+  region, not separately numbered note-referenced regions unless later
+  required.
+- **Approval/archive remains the baseline record.** A snapshot with no bad
+  regions is all-golden/approved in region terms, but explicit approval still
+  records the archived reference copy/hash used to compare future renders and
+  detect regressions; approval metadata is not replaced by region emptiness.
+- **Create new snapshot from current render (requested workflow).** While
+  comparing a snapshot against the current render, the reviewer can realize a
+  new problem exists and create a new numbered open snapshot from the current
+  render: allocate the next snapshot id under `snapshots/`, write
+  `snapshot/screen.txt` from the current headless render, copy the captured
+  `game_state.json`/`input_history.json` from the source snapshot (same game
+  state under current code), create a snapshot note template (optionally
+  recording source snapshot provenance), and add it to the queue. The source
+  snapshot is unchanged. Keybinding/UI placement still to choose.
+- **`non-visible issue` is a boolean flag on the snapshot**, exposed as a
+  checkbox/side-panel control (not a region or note). A snapshot with the flag
+  set remains valid for visual diff/approval review, but is **not sorted into
+  `snapshots/solved/`** the way an ordinary all-good snapshot would be; it
+  stays pending in open snapshots until explicitly handled/approved. The flag
+  must persist fixture-locally (metadata schema/file to define), be visible in
+  queue/document panes, and be toggleable without destroying regions/notes.
+  This implies a future automatic-sort/solve workflow for ordinary snapshots;
+  exact trigger, approval interaction, and move safety remain to specify
+  (moving must still be atomic rename and respect the one-snapshot-one-location
+  invariant).
+
+Remaining implementation details/question to settle:
+- Cutout storage/overlap normalization and deterministic geometry; right-click
+  currently deletes—needs replacement delete control and clear cutout visuals.
+- Exact solved-sorting trigger (`no effective bad regions` + approval? flag
+  cleared?) and whether `non-visible issue` blocks sorting only or also approval
+  status; archive/baseline behavior for non-visible snapshots.
+- New-snapshot UI key/dialog, source provenance metadata, whether copied
+  snapshot includes flags/notes, and how it enters the queue without reusing
+  numbers.
+
 ## 11. Verification
 
 - **Unit tests** (`snapshot_review.rs`, `snapshot.rs`): state/approval loading,

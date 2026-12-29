@@ -9,6 +9,37 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Decide default-good regions and document new snapshot workflow
+
+### docs(tooling): confirm option A regions, new-snapshot-from-render, non-visible flag
+
+- Confirmed default-good semantics (option A): bad regions are the only stored
+  region status, outside is golden/gated, good overlays subtract bad area and
+  fully covering deletes the bad region; explicit approval/archive remains the
+  baseline record.
+- Documented requested workflow to create a new numbered open snapshot from
+  the current render while comparing a snapshot diff, copying game state/input
+  history from the source and leaving the source unchanged.
+- Documented `non-visible issue` as a fixture-local boolean checkbox/flag that
+  keeps visual diffing/approval valid but prevents normal sorting into
+  `snapshots/solved/`, with implementation details/open questions listed.
+
+---
+
+## 2026-12-29 — Record proposed subtractive region/approval simplification
+
+### docs(tooling): capture proposed default-good regions and good cutouts
+
+- Documented a proposed simpler region model: default plane good, only bad
+  regions stored, good overlays as subtractive cutouts (full cover deletes the
+  bad region), no `ignore` status, stable numbers kept on bad regions.
+- Listed open questions: verification semantics (known-bad tolerance vs
+  not-approved), approval/archive vs “blank of bad regions”, auto-approval
+  safety and explicit `non-visible issue` status, mouse/key interaction
+  conflicts, and deterministic cutout/overlap storage.
+
+---
+
 ## 2026-12-29 — Stable region numbers across delete/redraw
 
 ### tooling: persist stable region numbers in annotator and snapshot reviewer
