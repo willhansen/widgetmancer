@@ -27,7 +27,7 @@ use std::time::Duration;
 use rgb::RGB8;
 use termion::cursor::Goto;
 use termion::event::{Event, Key};
-use termion::input::TermRead;
+use termion::input::{MouseTerminal, TermRead};
 use termion::raw::IntoRawMode;
 use termion::screen::{ToAlternateScreen, ToMainScreen};
 use termion::{cursor, terminal_size};
@@ -460,7 +460,11 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
             after[0].len(),
         ));
     }
-    let matches_golden = before == after;
+    let matches_golden = before.iter().zip(after.iter()).all(|(a, b)| {
+        a.iter()
+            .zip(b.iter())
+            .all(|(ga, gb)| glyphs_visibly_equal(ga, gb))
+    });
     let (approval_state, approval_detail, approved) =
         approval_fields(&snapshot_dir, &saved_text)?;
     let golden_regions = debug::latest_approval(&snapshot_dir)
@@ -661,6 +665,15 @@ fn build_panes(
 
 // --- note ---
 
+/// Visible glyph equality: parsed screen text cannot represent
+/// `bg_transparent`, while live screen buffers can carry it even though it is
+/// already baked into the displayed fg/bg colors.
+fn glyphs_visibly_equal(a: &Glyph, b: &Glyph) -> bool {
+    a.character == b.character
+        && a.fg_color == b.fg_color
+        && a.bg_color == b.bg_color
+}
+
 /// Diff pane: current render with changed characters highlighted in
 /// red/magenta so the changed area reads at a glance.
 fn build_diff_pane(
@@ -674,7 +687,7 @@ fn build_diff_pane(
     for cx in crop.x0..crop.x1 {
         for cy in crop.y0..crop.y1 {
             let glyph = after[cx][cy];
-            pane[cx - crop.x0][cy - crop.y0] = if before[cx][cy] != glyph {
+            pane[cx - crop.x0][cy - crop.y0] = if !glyphs_visibly_equal(&before[cx][cy], &glyph) {
                 tint_glyph(glyph, RGB8::new(255, 40, 90), 0.55)
             } else {
                 glyph
@@ -689,7 +702,12 @@ fn diff_pane_count(before: &[Vec<Glyph>], after: &[Vec<Glyph>]) -> usize {
     before
         .iter()
         .zip(after.iter())
-        .map(|(a, b)| a.iter().zip(b.iter()).filter(|(x, y)| x != y).count())
+        .map(|(a, b)| {
+            a.iter()
+                .zip(b.iter())
+                .filter(|(x, y)| !glyphs_visibly_equal(x, y))
+                .count()
+        })
         .sum()
 }
 
@@ -726,6 +744,7 @@ fn save_note(issue_dir: &Path, number: &str, text: &str) -> Result<NoteOutcome, 
 /// Choose side-by-side or stacked panes by whichever shows more of the frame.
 /// Returns `(side_by_side, pane_width, pane_height)` in character cells/rows;
 /// `pane_width` is even so two-column squares stay aligned.
+#[cfg(test)]
 fn choose_layout(
     region_cols: usize,
     rows: usize,
@@ -912,10 +931,9 @@ impl ReviewApp {
     fn changed_cell_count(&self) -> usize {
         let view = self.current();
         let mut count = 0;
-        for (col, (a, b)) in view.before.iter().zip(view.after.iter()).enumerate() {
-            for (row, (ga, gb)) in a.iter().zip(b.iter()).enumerate() {
-                let _ = (col, row);
-                if ga != gb {
+        for (a, b) in view.before.iter().zip(view.after.iter()) {
+            for (ga, gb) in a.iter().zip(b.iter()) {
+                if !glyphs_visibly_equal(ga, gb) {
                     count += 1;
                 }
             }
@@ -1510,7 +1528,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
 }
 
 fn run_tui(app: &mut ReviewApp) -> Result<Vec<NoteOutcome>, String> {
-    let mut out = stdout().into_raw_mode().map_err(|error| error.to_string())?;
+    let mut out = MouseTerminal::from(stdout().into_raw_mode().map_err(|error| error.to_string())?);
     let _ = write!(out, "{}{}", ToAlternateScreen, cursor::Hide);
 
     app.dirty = true;
@@ -1808,6 +1826,14 @@ mod tests {
         assert_eq!(panes[0].len(), panes[1].len());
         assert_eq!(panes[1].len(), panes[2].len());
         assert_eq!(panes[0][0].len(), panes[2][0].len());
+    }
+
+    #[test]
+    fn transparent_bg_flag_does_not_count_as_a_visible_diff() {
+        let a = Glyph::new(' ', RGB8::new(255, 255, 255), RGB8::new(10, 20, 30));
+        let b = a.with_transparent_bg(true);
+        assert!(glyphs_visibly_equal(&a, &b));
+        assert_eq!(diff_pane_count(&vec![vec![a]], &vec![vec![b]]), 0);
     }
 
     #[test]

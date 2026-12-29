@@ -9,6 +9,27 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Ignore invisible transparent-bg flag in review diffs
+
+### tooling: compare visible glyph fields in issue_review diffs
+
+- Screen-buffer glyphs can carry `bg_transparent` while parsed saved
+  `screen.txt` glyphs cannot; issue_review now compares character, fg, and bg
+  colors only for matches/diff counts and diff-pane highlighting, avoiding
+  false diffs on visually identical renders (e.g. 0004).
+
+---
+
+## 2026-12-29 — Enable mouse reporting in issue_review
+
+### tooling: wrap issue_review terminal output in MouseTerminal
+
+- `issue_review` now enters/exits terminal mouse-reporting mode via
+  `termion::input::MouseTerminal`, matching the game TUI so tmux no longer
+  intercepts drags as copy-mode selection and region drags reach the app.
+
+---
+
 ## 2026-12-29 — Add diff pane and pane borders to issue review
 
 ### tooling: show diff pane when renders differ and add view separators
