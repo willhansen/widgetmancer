@@ -9,6 +9,220 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Remove invented note taxonomy and rename reference to snapshot_review
+
+### docs(tooling): simplify notes to freeform snapshot notes and rename doc
+
+- Removed the invented problem-note vs snapshot/region-note taxonomy and
+  approval-note domain concept: notes are freeform snapshot/region commentary
+  that may mention any problems or none; problem tracking can remain informal
+  elsewhere; approval is simply approving a snapshot (+ regions).
+- Documented the legacy implementation details (`issue.md` bottom editor,
+  region note/link, optional `approval.json.note` comment field) explicitly as
+  compatibility/legacy rather than design rules.
+- Renamed `docs/ISSUE_REVIEW.md` to `docs/SNAPSHOT_REVIEW.md`, updated README
+  and code references, and proposed renaming the binary/command/wrapper/paths
+  from `issue_review`/`issues` to `snapshot_review`/`snapshots` with migration
+  aliases and no duplicate snapshot copies.
+
+---
+
+## 2026-12-29 — Clarify problem vs snapshot notes and snapshot terminology
+
+### docs(tooling): explain note scopes and propose issue-to-snapshot rename
+
+- Split note scopes explicitly: ad-hoc problem notes track a defect across
+  sessions/snapshots and status; snapshot/region/approval notes record review
+  rationale for one snapshot/region/approval decision.
+- Proposed renaming issue bundles/directories/CLI terminology to snapshots
+  with migration aliases, extracting lightweight ad-hoc problem records with
+  many-to-many snapshot links, and flattening redundant snapshot nesting.
+- Updated unified-queue terminology/examples to be snapshot-centric.
+
+---
+
+## 2026-12-29 — Separate snapshot, problem, region, and approval identities
+
+### docs(tooling): model snapshots and problems as distinct many-to-many entities
+
+- Added a domain-entity section separating snapshot/capture bundles, problem/
+  report records, snapshot-owned regions/approval, and problem notes, noting
+  one snapshot can exhibit multiple problems and one problem can reference
+  multiple snapshots.
+- Documented the current directory bundle conflation and its consequences
+  (duplicate snapshot copies, snapshot approval vs problem resolution,
+  singular region links), and added target directions plus P1 proposal for a
+  snapshot/problem split with many-to-many links.
+- Updated the uniqueness safety invariant, failure states, and design
+  tradeoffs to distinguish duplicate problem records from duplicate snapshot
+  copies.
+
+---
+
+## 2026-12-29 — Clarify region semantics, resolution outcomes, and identity safety
+
+### docs(tooling): unify region model, outcomes, and one-issue-one-location safety
+
+- Clarified one region model for open and solved fixtures (bounds/status/note/
+  link; default `bad`): notes/links are optional metadata at any time, not a
+  separate note-region or issue-annotation type; “draft until approval” means
+  not yet verification-effective, and region numbers are positional not
+  durable ids (stable ids proposed).
+- Documented `ignore` vs `bad` vs `good` vs no region with a verification
+  table; clarified resolution outcomes are structured actions/flags rather
+  than notes, and distinct from approving a whole solved golden.
+- Added a strong one-issue-one-location safety invariant (no id in both open
+  and solved; hard-error duplicates; atomic rename-only moves if added), with
+  failure-state and design-tradeoff/proposal updates.
+
+---
+
+## 2026-12-29 — Rework needs presentation and clarify mixed-lifecycle semantics
+
+### docs(tooling): replace wide matrix with need cards and fix open-issue semantics
+
+- Replaced the seven-column needs/presentation/actions table with per-need
+  cards (N1–N9) carrying the same fields, keeping the feature-inventory warning
+  beside them.
+- Clarified golden approval regions vs open-issue annotations with a comparison
+  table (verdict/storage/verification/promotion).
+- Corrected open-issue render semantics: `matches capture` means still
+  reproduces, while `changed since capture` may be a fix/regression/other and
+  must not be labeled automatically fixed.
+- Defined “both sides have edits” for open→solved transitions and the
+  authoritative-solved/pending-promotion conflict behavior.
+
+---
+
+## 2026-12-29 — Handle mixed-lifecycle open/golden fixtures in unified queue
+
+### docs(tooling): address open-issue annotations and possibly-fixed fixtures
+
+- Added mixed-lifecycle design notes for a unified queue: issue annotations
+  with the same mouse workflow on open fixtures (distinct from golden approval
+  regions), `possibly fixed` detection and explicit outcome/note capture for
+  open issues resolved by unrelated changes, mutable fixture-kind reloading,
+  and open→solved work migration.
+- Updated the needs-to-UI matrix and improvement proposals for open-fixture
+  annotations and resolution outcomes.
+
+---
+
+## 2026-12-29 — Expand UI-design matrix and describe unified queue direction
+
+### docs(tooling): detail future unified queue and enrich needs-to-UI matrix
+
+- Described a proposed simplification of the open/golden entry points into one
+  fixture queue with launch presets/filters, fixture-derived capabilities and
+  default focus, one state partition, richer queue filtering, and migration
+  risks.
+- Expanded the needs-to-UI matrix with task/mode, presentation hierarchy,
+  action/input, state/feedback, failure/guard behavior, and
+  discoverability/constraints columns while keeping the feature-inventory
+  warning beside the table.
+
+---
+
+## 2026-12-29 — Document queue motivation and needs-to-UI matrix
+
+### docs(tooling): add queue-mode rationale and information-needs UI matrix
+
+- Documented why open-issue and solved-golden queues are distinct entry points
+  over one review view (different motivation/artifact lifecycle, default focus,
+  queue state partition, and approval/region capability) and noted that a
+  unified queue is a possible simplification.
+- Added a task/needs-first matrix mapping each reviewer question to its current
+  presentation and available action, serving as a design completeness check
+  between user stories and screen anatomy.
+
+---
+
+## 2026-12-29 — Model each fixture review as a self-contained sub-session
+
+### docs(tooling): make fixture sub-sessions standalone and derive resume state
+
+- Reframed persistence around independent fixture-editing sub-sessions: leaving
+  any fixture must fully save that fixture's work, with no cross-fixture
+  session draft or end-of-sweep bulk save.
+- Clarified that progress/resume should come from fixture-owned review state
+  (e.g. a review flag skipping fixtures already human-approved on the current
+  commit), noting the manifest currently lacks commit/revision metadata.
+- Removed the obsolete session-draft tradeoff row and updated proposals and
+  explicit non-goals accordingly.
+
+---
+
+## 2026-12-29 — Clarify durable per-fixture save meaning
+
+### docs(tooling): clarify that saved fixtures survive later navigation or restart
+
+- Reworded the save-boundary non-functional requirement to state precisely
+  that leaving a fixture must durably persist its draft work, not merely keep
+  it in process memory: continuing to later fixtures, returning to an earlier
+  one, or restarting later must preserve every fixture already left.
+
+---
+
+## 2026-12-29 — Clarify issue_review session vs per-issue save model
+
+### docs(tooling): distinguish annotation sessions from per-issue save boundary
+
+- Clarified that an annotation session can span many issues and be long, while
+  annotating one issue is short; saves happen when leaving each issue, making
+  the whole session resumable.
+- Updated success criteria, non-functional requirements, tradeoffs, and the P1
+  draft-store proposal so a crash can lose at most the active fixture while
+  every already-left fixture is saved.
+
+---
+
+## 2026-12-29 — Align issue_review design with reviewer workflow expectations
+
+### docs(tooling): record mouse-first annotation and save-on-navigation expectations
+
+- Recorded that region marking is mouse-first by design (no keyboard region
+  creation fallback required) and that crash-safe/continuous autosave of the
+  current fixture is not required.
+- Added the save-on-navigation requirement: moving off a fixture must preserve
+  its draft issue note, approval note, and regions instead of discarding them;
+  raised a per-fixture draft store to P1 and updated the design tradeoffs and
+  complexity risks accordingly.
+- Removed the keyboard region-creation and crash-draft-persistence proposals.
+
+---
+
+## 2026-12-29 — Expand issue_review design reference and review tool design
+
+### docs(tooling): expand issue_review design document and design review
+
+- Added audience/roles, success criteria, non-functional requirements, module
+  and data-flow architecture, CLI output/error behavior, on-disk schemas, layout
+  thresholds/title fields, input/terminal constraints, failure/empty-state
+  catalog, and story-to-test traceability.
+- Added design decisions and tradeoffs plus a prioritized proposal table for
+  improving the tool: keyboard region creation, safer approve-with-unsaved-note
+  flow, pending-change review, undo for region edits/discards, archive hash
+  integrity validation, effective-region selection, approval history, better
+  queue search, draft persistence, and small-terminal modal handling.
+- Recorded the known archive-integrity gap and document maintenance conventions
+  separating normative current behavior from proposed changes.
+
+---
+
+## 2026-12-29 — Tighten issue_review reference accuracy and clarity
+
+### docs(tooling): review and tighten issue_review reference
+
+- Corrected current-behavior wording and edge cases: note-baseline behavior
+  after approval, move-vs-quit dirty guards, last-fixture approve-and-next
+  semantics, approval-prompt `Esc`/`Ctrl+S` submodes, and the approval
+  transaction's render/duplicate-manifest steps.
+- Removed duplicated region/warning prose, added a table of contents, clarified
+  overlay/label visibility, notification precedence, and region validation
+  requirements, and expanded the verification map.
+
+---
+
 ## 2026-12-29 — Rename issue_review reference to match its purpose
 
 ### docs(tooling): rename ISSUE_REVIEW_PLAN to ISSUE_REVIEW

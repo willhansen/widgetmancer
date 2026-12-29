@@ -7,7 +7,7 @@
 //! through the queue; `Ctrl+G` prompts to approve a solved golden with its
 //! regions and optional approval note. Overlays, regions, notes, and approval
 //! state are derived from one reference/approval model. See
-//! `docs/ISSUE_REVIEW.md`. (The repo-root `./issue-review` wrapper runs
+//! `docs/SNAPSHOT_REVIEW.md`. (The repo-root `./issue-review` wrapper runs
 //! this bin through cargo.)
 
 use std::collections::HashMap;

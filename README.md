@@ -120,7 +120,7 @@ exclude differences entirely. Overlaps resolve `ignore` > `bad` > `good`. The
 title shows reference/approval state, diff breakdown, candidate delta, focus,
 region counts, overlay state, and `DIRTY(note/regions)`.
 
-See [`docs/ISSUE_REVIEW.md`](docs/ISSUE_REVIEW.md) for the CLI,
+See [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md) for the CLI,
 screen anatomy, complete key map, user stories, and sync invariants.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
