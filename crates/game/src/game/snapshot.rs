@@ -2005,7 +2005,10 @@ pub mod debug {
                 b[2].as_i64()? as i32,
                 b[3].as_i64()? as i32,
             ];
-            let status = value.get("status")?.as_str()?.to_string();
+            let raw_status = value.get("status")?.as_str()?;
+            // Legacy `ignore` regions are normalised to bad (tolerated) regions;
+            // new model only has bad regions plus good overlay cutouts.
+            let status = if raw_status == "ignore" { "bad" } else { raw_status }.to_string();
             Some(GoldenRegion {
                 number: value
                     .get("number")
@@ -2060,11 +2063,17 @@ pub mod debug {
 
     pub fn validate_golden_regions(regions: &[GoldenRegion]) -> Result<(), String> {
         for (index, region) in regions.iter().enumerate() {
-            if !matches!(region.status.as_str(), "good" | "bad" | "ignore") {
+            if !matches!(region.status.as_str(), "bad" | "good") {
                 return Err(format!(
-                    "region #{} has invalid status {:?} (expected good, bad, or ignore)",
+                    "region #{} has invalid status {:?} (expected bad or good overlay)",
                     index + 1,
                     region.status
+                ));
+            }
+            if region.status == "bad" && region.number == 0 {
+                return Err(format!(
+                    "region #{} bad region must have a positive stable number",
+                    index + 1
                 ));
             }
             let [x0, y0, x1, y1] = region.bounds;
@@ -2085,22 +2094,23 @@ pub mod debug {
         x: i32,
         y: i32,
     ) -> DiffClass {
-        let rank = |status: &str| match status {
-            "ignore" => 0,
-            "bad" => 1,
-            "good" => 2,
-            _ => 3,
-        };
-        let best = regions
+        // Default plane is golden/gated. Good overlay cutouts sit above bad
+        // regions and mask them back to golden; bad regions (legacy ignore
+        // normalised to bad on load) tolerate differences as known-bad.
+        let containing: Vec<&GoldenRegion> = regions
             .iter()
             .filter(|region| region.contains_screen_square(x, y))
-            .map(|region| rank(region.status.as_str()))
-            .min();
-        match best {
-            Some(0) => DiffClass::Ignored,
-            Some(1) => DiffClass::KnownBad,
-            _ => DiffClass::Gated,
+            .collect();
+        if containing.iter().any(|region| region.status == "good") {
+            return DiffClass::Gated;
         }
+        if containing
+            .iter()
+            .any(|region| region.status == "bad" || region.status == "ignore")
+        {
+            return DiffClass::KnownBad;
+        }
+        DiffClass::Gated
     }
 
     pub fn diff_breakdown(regions: &[GoldenRegion], diffs: &[CellDiff]) -> DiffBreakdown {
@@ -2125,7 +2135,7 @@ pub mod debug {
                     .enumerate()
                     .filter_map(|(index, item)| {
                         GoldenRegion::from_json(item).map(|mut region| {
-                            if region.number == 0 {
+                            if region.number == 0 && region.status != "good" {
                                 // Legacy manifests had no explicit number: fall
                                 // back to the old positional numbering.
                                 region.number = (index + 1) as u32;
@@ -3489,7 +3499,7 @@ pub mod debug {
         for entry in entries {
             let path = entry.map_err(|error| error.to_string())?.path();
             let snapshot = path.join("snapshot");
-            if snapshot.join("screen.txt").exists() && snapshot.join("game_state.json").exists() {
+            if snapshot.join("screen.txt").exists() {
                 dirs.push(snapshot);
             }
         }
@@ -4243,9 +4253,9 @@ pub mod debug {
         }
 
         #[test]
-        fn region_classifier_uses_ignore_bad_good_precedence() {
-            let make = |bounds: [i32; 4], status: &str| GoldenRegion {
-                number: 1,
+        fn region_classifier_uses_good_cutout_over_bad_precedence() {
+            let make = |number: u32, bounds: [i32; 4], status: &str| GoldenRegion {
+                number,
                 bounds,
                 status: status.to_string(),
                 note: None,
@@ -4253,13 +4263,13 @@ pub mod debug {
                 reason: None,
             };
             let regions = [
-                make([0, 0, 4, 4], "good"),
-                make([1, 1, 3, 3], "bad"),
-                make([2, 2, 2, 2], "ignore"),
+                make(1, [0, 0, 4, 4], "bad"),
+                make(0, [2, 2, 2, 2], "good"),
             ];
-            assert_eq!(classify_screen_square(&regions, 0, 0), DiffClass::Gated);
+            assert_eq!(classify_screen_square(&regions, 5, 5), DiffClass::Gated);
+            assert_eq!(classify_screen_square(&regions, 0, 0), DiffClass::KnownBad);
             assert_eq!(classify_screen_square(&regions, 1, 1), DiffClass::KnownBad);
-            assert_eq!(classify_screen_square(&regions, 2, 2), DiffClass::Ignored);
+            assert_eq!(classify_screen_square(&regions, 2, 2), DiffClass::Gated);
             let cell = |ch: char| Cell {
                 character: ch,
                 fg: RGB8::new(255, 255, 255),
@@ -4272,8 +4282,8 @@ pub mod debug {
             ];
             let breakdown = diff_breakdown(&regions, &diffs);
             assert_eq!(breakdown.gated, 1);
-            assert_eq!(breakdown.known_bad, 1);
-            assert_eq!(breakdown.ignored, 1);
+            assert_eq!(breakdown.known_bad, 2);
+            assert_eq!(breakdown.ignored, 0);
             assert_eq!(breakdown.total(), 3);
         }
 
@@ -4329,7 +4339,7 @@ pub mod debug {
             let legacy = serde_json::json!({
                 "regions": [
                     {"bounds": [0, 0, 1, 1], "status": "bad"},
-                    {"bounds": [2, 2, 3, 3], "status": "good"}
+                    {"bounds": [2, 2, 3, 3], "status": "ignore"}
                 ]
             });
             let parsed = approval_regions(&legacy);

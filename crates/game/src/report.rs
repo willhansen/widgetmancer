@@ -905,6 +905,31 @@ pub fn finish_snapshot(
         .map_err(|error| format!("could not write notes.md: {error}"))?;
     std::fs::write(dir.join("flags.json"), flags_json(session.regions()))
         .map_err(|error| format!("could not write flags.json: {error}"))?;
+    let approved = session.regions().is_empty() && session.description().trim().is_empty();
+    let regions_json: Vec<serde_json::Value> = session
+        .regions()
+        .iter()
+        .map(|region| {
+            serde_json::json!({
+                "number": region.number,
+                "bounds": [region.screen_min.x, region.screen_min.y, region.screen_max.x, region.screen_max.y],
+                "status": "bad",
+                "note": null,
+                "linked_snapshot": null,
+                "reason": null,
+            })
+        })
+        .collect();
+    let review = serde_json::json!({
+        "kind": "game",
+        "approved": approved,
+        "regions": regions_json,
+    });
+    std::fs::write(
+        dir.join("snapshot/review.json"),
+        serde_json::to_string_pretty(&review).unwrap_or_default() + "\n",
+    )
+    .map_err(|error| format!("could not write review.json: {error}"))?;
     eprintln!("Filed snapshot at {}", dir.display());
     Ok(dir)
 }

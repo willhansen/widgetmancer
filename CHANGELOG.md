@@ -9,6 +9,98 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Finish snapshot review polish: prompt, cutouts, atomic saves, unified storage
+
+### tooling: add quit prompt, cutout undo/delete, atomic saves, unified review metadata
+
+- Added quit prompt (`s` save current, `d` discard all, `Esc` stay) for dirty
+  visible/hidden work and `Ctrl+D` clear-current-draft command; navigation
+  continues to preserve in-memory drafts without autosave.
+- Added middle-click cutout deletion and geometry undo (`u`), plus cleanup of
+  fully masked bad regions/cutouts.
+- Hardened snapshot saving/moving with staged temp dirs, atomic temp+sync+rename
+  writes, destination checks, and a save lockfile; made solved self-snapshots
+  discoverable.
+- Unified in-game snapshot filing to write `snapshot/review.json` (bad regions +
+  approved flag) so report and reviewer share canonical review metadata while
+  retaining legacy `flags.json` loading.
+- Added tests for cutout deletion/undo and clear-draft; workspace tests and
+  verify-issues pass.
+
+---
+
+## 2026-12-29 — Implement simplified region/approved-flag/snapshot workflow
+
+### tooling: implement bad-region model, approved flag, snapshot creation, resume stack
+
+- Simplified regions to numbered bad regions plus unnumbered good overlay
+  cutouts (right-drag); removed `good` verdict/`ignore` UI and migrated legacy
+  flags/regions to bad regions; classification/verify now mask bad with good
+  overlays and normalize full-cover deletion.
+- Added snapshot-level approved flag (`a` toggles; auto-true when no regions/no
+  note); `Ctrl+S` saves/submits snapshot changes, writes `snapshot/review.json`
+  and notes, moves approved snapshots atomically into `snapshots/solved/` (and
+  non-approved under `snapshots/`).
+- Added in-memory snapshot creation from current render (`Ctrl+K`) and reviewer
+  terminal self-snapshots (`Ctrl+T`, screenshot-only no reconstruction), with
+  resume-stack queue insertion (new next, current moved behind, cursor to new);
+  queue order stays in-memory and unsubmitted snapshots are not written until
+  save and are lost on exit. Navigation preserves in-memory drafts without
+  autosave/discard.
+- Added unit tests for good-cutout masking/full-cover deletion, resume-stack
+  insertion/nesting, self-snapshot save open/solved/load, and approved-flag
+  behavior; updated existing region/control tests. Workspace tests and
+  verify-issues pass.
+
+---
+
+## 2026-12-29 — Finalize simplified snapshot/approved-flag/in-memory draft model
+
+### docs(tooling): consolidate region/approved/draft model per reviewer decisions
+
+- Unified in-game flags as numbered bad regions; good overlays act as a layer
+  above bad regions (mask/subtract; full cover deletes bad); dropped ignore and
+  affirmative good statuses.
+- Replaced non-visible-issue flag with per-snapshot `approved` boolean (default
+  false, auto-true when no regions and no note); saving/submitting approved
+  snapshots writes/moves them to snapshots/solved/, otherwise snapshots/.
+- Removed auto-save on leave: drafts/new unsubmitted snapshots stay in memory
+  for resumption, optional save/discard prompt, and exit loses unsubmitted
+  work; submitted snapshots write files.
+- Kept self-snapshots as best-effort terminal screenshots for annotation with
+  no reconstructive comparison; resume stack in memory with default order on
+  restart; listed remaining small implementation details.
+
+---
+
+## 2026-12-29 — Define draft vs submitted/approved snapshot lifecycle
+
+### docs(tooling): clarify draft caching, submission, empty-annotation and discard rules
+
+- Split draft/cached (resumable, not submitted; save/leave caches but does not
+  approve) from submitted/approved reference (explicit submit/approve action
+  archives baseline and permits solved sorting).
+- Defined empty-annotation handling: no note/regions requires confirmation that
+  it marks an approved all-good reference; note-only auto-sets the editable
+  non-visible-issue flag; abandoning unsubmitted captures discards them;
+  creation via review interface is provenance, not implicit approval.
+- Noted in-game finish can be the explicit submission event while cancelling
+  discards; reviewer-created snapshots start as drafts.
+
+---
+
+## 2026-12-29 — Recommend implementation contracts for simplified snapshot workflow
+
+### docs(tooling): record recommended resolutions for region/save/snapshot workflow
+
+- Added concrete recommendations for save-on-leave (`review.json`, atomic note
+  append), bad-region + unnumbered good-cutout schema/classification and mouse/
+  key mappings, explicit solved-sorting vs approval with non-visible flag
+  blocking, game-render vs self-snapshot artifact contents, in-memory resume
+  stack reordering, and acceptance tests.
+
+---
+
 ## 2026-12-29 — Clarify self-snapshot and in-memory resume stack
 
 ### docs(tooling): self-snapshots are terminal screenshots; resume stack is in-memory

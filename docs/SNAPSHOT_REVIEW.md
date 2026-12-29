@@ -1216,111 +1216,127 @@ Everything else (duplicate guard, resume flag, unified queue, solve handoff,
 directory naming) depends on that answer.
 
 
-### 10.6 Region/approval simplification and snapshot workflow (decisions)
+### 10.6 Confirmed snapshot, region, note, and approval model
 
-**Chosen semantics (option A):** the default plane of a snapshot is golden/
-good; a **bad region** marks an area where differences are tolerated
-known-bad defects, and everything outside bad regions is golden and gated
-(differences fail verification). `ignore` and affirmative "good" verdicts do
-not exist as separate statuses.
+Final simplified model:
 
-- **Bad regions:** numbered (stable numbers as above), the only stored
-  top-level region status. Bad-region overlays union (`ignore` > `bad` > `good`
-  precedence is replaced by bad-minus-good).
-- **Good overlays are subtractive cutouts, not independent verdicts.**
-  Right-click adds a good overlay over bad area to mask out a sub-area;
-  effective bad = `union(bad) − union(good cutouts)`. A good overlay fully
-  covering a bad region deletes that bad region (and the now-empty cutout);
-  partial cutouts remain holes. Cutouts are geometry edits on their parent bad
-  region, not separately numbered note-referenced regions unless later
-  required.
-- **Approval/archive remains the baseline record.** A snapshot with no bad
-  regions is all-golden/approved in region terms, but explicit approval still
-  records the archived reference copy/hash used to compare future renders and
-  detect regressions; approval metadata is not replaced by region emptiness.
-- **Create new snapshot from current render (requested workflow).** While
-  comparing a snapshot against the current render, the reviewer can realize a
-  new problem exists and create a new numbered open snapshot from the current
-  render: allocate the next snapshot id under `snapshots/`, write
-  `snapshot/screen.txt` from the current headless render, copy the captured
-  `game_state.json`/`input_history.json` from the source snapshot (same game
-  state under current code), create a snapshot note template (optionally
-  recording source snapshot provenance), and add it to the queue. The source
-  snapshot is unchanged. Keybinding/UI placement still to choose.
-- **`non-visible issue` is a boolean flag on the snapshot**, exposed as a
-  checkbox/side-panel control (not a region or note). A snapshot with the flag
-  set remains valid for visual diff/approval review, but is **not sorted into
-  `snapshots/solved/`** the way an ordinary all-good snapshot would be; it
-  stays pending in open snapshots until explicitly handled/approved. The flag
-  must persist fixture-locally (metadata schema/file to define), be visible in
-  queue/document panes, and be toggleable without destroying regions/notes.
-  This implies a future automatic-sort/solve workflow for ordinary snapshots;
-  exact trigger, approval interaction, and move safety remain to specify
-  (moving must still be atomic rename and respect the one-snapshot-one-location
-  invariant).
+- **Default plane is golden.** A snapshot's screen is golden everywhere by
+  default. Only **bad regions** (previously in-game flags, unified into the
+  same snapshot region model) are stored/verdict-bearing; there is no
+  `ignore` status and no stored affirmative `good` verdict. Regions are
+  numbered stably (deleting/redrawing never renumbers or reuses numbers); notes
+  refer to those numbers as evidence.
+- **Notes are freeform** snapshot text (appended/edited via the snapshot note
+  editor). A snapshot may have notes mentioning any problems/regions or none;
+  notes are not approval states and do not encode “fixed”. Problems remain
+  informal elsewhere.
+- **Good overlay regions sit one level above bad regions**, acting like
+  selection/mask regions over the bad region layer. They are unnumbered
+  geometry (not note-referenced regions):
+  - Effective bad = union(bad regions) − union(good overlay regions).
+  - A good overlay partially masks overlapping bad area; if it fully covers a
+    bad region, that bad region is deleted (and empty/redundant cutouts are
+    cleaned up).
+  - Overlays over no bad area are no-ops/unneeded.
+  - Classification: effective bad cells are tolerated known-bad differences
+    (option A); everything outside is golden/gated and differences there fail
+    verification.
+- **`approved` boolean flag replaces `non_visible_issue`.** Per-snapshot
+  checkbox/side control, default `false`.
+  - It automatically flips to `true` when the snapshot has **no regions and no
+    note** (all-good default); adding a region or note leaves/keeps it `false`
+    until the reviewer explicitly toggles it true.
+  - When a snapshot is saved/submitted with `approved == true`, it is written/
+    moved into `snapshots/solved/`; with `approved == false`, it stays under
+    `snapshots/` (open). Moving uses atomic rename with destination-absent
+    preflight and lock under the one-snapshot-one-location invariant.
+  - Visual diff/comparison/annotation works regardless of the flag; approved
+    is snapshot lifecycle/approval state. Submitting/approving accepts all
+    regions outside effective bad as golden and records bad regions as
+    known-bad exceptions.
+- **No auto-save on leave; drafts are in-memory.** Leaving a snapshot may
+  offer a save/discard prompt (discarding is allowed) but does not
+  automatically write changes. Unsubmitted (including newly created) snapshots
+  are **not written to files** until submitted/saved. Switching away from a
+  snapshot within the running interface keeps its regions/text in memory for
+  resumption; the user can clear/discard those drafts. On program exit, any
+  unsubmitted in-memory work is lost (acceptable). Submitted snapshots/tools
+  write their files under `snapshots/` or `snapshots/solved/` according to the
+  approved flag.
+- **Existing approved-reference/archive mechanics remain** for submitted
+  solved snapshots: archived `screen.txt`/approved copy/hash + manifest regions
+  define future diffs and `verify-issues` gating. Self-snapshots are
+  screenshots and do not reconstruct/diff against game renders.
 
-Remaining implementation details/question to settle:
-- Cutout storage/overlap normalization and deterministic geometry; right-click
-  currently deletes—needs replacement delete control and clear cutout visuals.
-- Exact solved-sorting trigger (`no effective bad regions` + approval? flag
-  cleared?) and whether `non-visible issue` blocks sorting only or also approval
-  status; archive/baseline behavior for non-visible snapshots.
-- New-snapshot UI key/dialog, source provenance metadata, whether copied
-  snapshot includes flags/notes, and how it enters the queue without reusing
-  numbers.
+### 10.7 Snapshot creation and in-memory resume stack
 
-### 10.7 Creating snapshots while reviewing: queue insertion and resume stack
+Two snapshot creation kinds are supported from the review interface:
 
-When the reviewer creates a new snapshot while reviewing a current snapshot,
-there are two creation kinds to support:
+1. **Game-render snapshot:** new open snapshot using the source snapshot's
+   copied `game_state.json`/`input_history.json` and the current headless
+   render as `snapshot/screen.txt`, plus a fresh snapshot note template. It is
+   held in memory as an unsubmitted snapshot until saved/submitted; on submit
+   it is written to `snapshots/<next-id>/` (or `snapshots/solved/` if
+   `approved == true`).
+2. **Snapshot-reviewer self-snapshot:** best-effort simple capture of the
+   reviewer's terminal screen for annotation with regions/notes; no
+   reconstructive comparison/current-render diff for now. The screenshot
+   artifact and kind marker are saved with the snapshot on submit; it is
+   single-pane and annotation-only/visual (no game render/verify diff).
 
-1. **Game-render snapshot:** create a new open snapshot from the current
-   headless render of the source snapshot's game state (current working tree),
-   copying source game state/input history and writing a new numbered snapshot
-   directory (see 10.6).
-2. **Snapshot-reviewer self-snapshot:** save the reviewer's **terminal state as
-   a simple screenshot** for annotation with regions and notes. For now there
-   is **no reconstructive comparison/current-render diff** for this kind; it
-   is a single annotatable image-like capture rather than a
-   `game_state.json`-renderable game snapshot. The exact stored artifact/schema
-   (kind marker, screenshot text/dimensions, location) remains implementation
-   detail, but it should reuse the snapshot note/region annotation model where
-   applicable.
+Queue behavior for either kind:
 
-Queue/advance behavior in either case:
+- The queue is generated in memory at snapshot-review start in default order.
+- Creating a new snapshot `S` from current `C` with next `N` inserts `S` next,
+  moves current `C` immediately behind `S` (keeping its in-memory draft/state
+  for resumption, without auto-writing files), and advances the cursor to `S`:
 
-- The new snapshot is placed **next on the queue**.
-- The current snapshot's work is saved first and the current snapshot is placed
-  **immediately behind the new snapshot** in the queue, so after dealing with
-  the new one the reviewer resumes the original snapshot next.
-- The cursor advances to the new snapshot immediately.
+  ```
+  before:  ... P, C, N ...
+  after:   ... P, S, C, N ...
+  cursor:                    ^ S
+  ```
 
-Example order (`C` = current before action, `N` = next, `S` = new):
+- Repeated creation nests as a resume stack: `... S2, S, C, N ...`.
+- Queue order/resume stack is **not persisted**; a crash/interruption returns
+  to default ordering on next open. In-memory unsubmitted snapshots/drafts
+  vanish on exit.
+- Save/submit current work explicitly if you want it written before program
+  exit; optional leave prompt can offer save/discard, never silent autosave.
 
-```
-before:  ... P, C, N ...
-after:   ... P, S, C, N ...
-cursor:                    ^ S
-```
+### 10.8 Implemented interaction notes and remaining details
 
-If the reviewer creates another snapshot from `S`, it nests naturally:
-`... P, S2, S, C, N ...`, making the queue an in-memory **resume stack**.
+Implemented:
 
-Queue lifecycle and persistence decisions:
+- **Save/discard UX:** navigation keeps in-memory drafts without autosave;
+  quitting with dirty visible/hidden work opens a prompt (`s` save current &
+  quit, `d` discard all & quit, `Esc` stay); `Ctrl+D` clears the current
+  in-memory draft.
+- **Cutout editing:** right-drag adds good overlays; middle-click on a masked
+  area removes that cutout; middle-click/x/Delete removes bad regions; `u`
+  undoes region geometry edits; full-cover normalization cleans up bad regions
+  and redundant cutouts.
+- **Self-snapshots:** terminal screenshot saved as `screen.txt` with
+  `review.json.kind = "self_snapshot"` and no `game_state.json`;
+  solved self-snapshots are discoverable in `snapshots/solved/`; region mapping
+  remains best-effort using the shared two-column square convention.
+- **Save/move robustness:** new snapshot directories are staged in a temp dir
+  with atomic file writes/sync before rename; existing file writes use
+  temp+sync+rename; moves check destinations; saves hold a simple lock file.
+- **Unified storage/migration:** in-game report filing writes
+  `snapshot/review.json` with unified bad regions + approved flag alongside
+  legacy `flags.json`; loaders prefer review/approval regions and migrate
+  legacy `flags.json`/`ignore` to numbered bad regions.
 
-- **Generate the queue in memory at snapshot-review start** from normal
-  snapshot discovery/default ordering; adjusting/reordering it live (resume
-  stack push on snapshot creation) is easy in memory.
-- **Do not persist the non-default resume-stack order.** If the session is
-  interrupted/crashed while the queue is in resume-stack order, next open just
-  uses the default ordering again (at worst the reviewer reselects the
-  in-progress snapshot). This avoids queue-order override state and its
-  migrations; existing persisted cursor/reviewed state, if kept, must tolerate
-  resetting to default order.
-- Saving `C` must succeed before the live queue reorder/advance changes; the
-  filesystem snapshot stays in place (only the in-memory queue order changes).
-- Both creation kinds must use the same insertion/advance path; cursor/session
-  state remains attached to fixture identity rather than index while live.
+Remaining polish:
+
+- Old `Ctrl+G` approval-prompt/approval-note legacy modal still exists for
+  compatibility alongside the new approved-flag/`Ctrl+S` workflow; remove when
+  no callers depend on it.
+- Self-snapshot coordinate mapping is best-effort two-column squares rather
+  than dedicated terminal-cell geometry; preview/scaling polish remains.
+- Cutout geometry editing is add/delete/undo; no resize/move/merge handles yet.
+- Concurrency lock is a simple lockfile (no stale-lock recovery).
 
 ## 11. Verification
 
