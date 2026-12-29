@@ -87,11 +87,15 @@ appends the note to `issue.md` under a dated `## Appended note` header (an empty
 note is skipped) and moves on; `Ctrl+G` re-blesses a solved golden's current
 render (press twice to confirm); `Ctrl+R` toggles its last-approved reference
 pane; `Ctrl+P` cancels; `PageUp`/`PageDown` scroll the document.
-`./issue-review goldens` opens solved goldens interactively: the image pane
-supports drag-to-create regions (`Tab` focuses it), `g`/`b`/`i` mark the
-selected region good/bad/ignore, `x` removes it, and `Ctrl+G` approves the
-current render (with the current regions) as the new archived golden after
-confirmation. Issue text is split into human-authored `issue.md` and
+`./issue-review goldens` opens solved goldens interactively against the
+approved reference: identical current/reference views collapse into one pane,
+differing renders add a `diff vs approved` pane, and a committed candidate is
+shown only when it differs from both. The image pane supports drag-to-create
+regions (`Tab` focuses it), `g`/`b`/`i` mark the selected region
+good/bad/ignore, `x` removes it, `m` toggles region overlays, and `Ctrl+G`
+approves the current render (with the current regions) as the new archived
+golden after confirmation. The title carries reference/diff/candidate/region/
+dirty status. Issue text is split into human-authored `issue.md` and
 LLM-generated `analysis.md`; both are shown labeled in the document pane.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying

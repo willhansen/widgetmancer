@@ -217,6 +217,10 @@ struct IssueView {
     approved: Option<Vec<Vec<Glyph>>>,
     regions: Vec<Region>,
     golden_regions: Vec<debug::GoldenRegion>,
+    /// Committed candidate render (`screen.txt`) for solved goldens.
+    candidate: Option<Vec<Vec<Glyph>>>,
+    /// Whether `before` came from the archived human-approved copy.
+    reference_is_approved: bool,
     /// The issue's human notes plus LLM analysis, shown beside the pictures.
     document: String,
 }
@@ -460,13 +464,32 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
             after[0].len(),
         ));
     }
+    let candidate = before;
+    let (approval_state, approval_detail, approved) =
+        approval_fields(&snapshot_dir, &saved_text)?;
+    let approved_copy = debug::latest_approval(&snapshot_dir).and_then(|entry| {
+        let saved_copy = entry.get("saved_copy").and_then(|v| v.as_str())?;
+        if saved_copy.is_empty() {
+            return None;
+        }
+        let path = snapshot_dir.join(saved_copy);
+        let rows = debug::parse_screen_text_file(&path).ok()?;
+        Some(cells_to_buffer(&rows))
+    });
+    let (reference, reference_is_approved) = if solved {
+        match approved_copy.clone() {
+            Some(copy) => (copy, true),
+            None => (candidate.clone(), false),
+        }
+    } else {
+        (candidate.clone(), false)
+    };
+    let before = reference;
     let matches_golden = before.iter().zip(after.iter()).all(|(a, b)| {
         a.iter()
             .zip(b.iter())
             .all(|(ga, gb)| glyphs_visibly_equal(ga, gb))
     });
-    let (approval_state, approval_detail, approved) =
-        approval_fields(&snapshot_dir, &saved_text)?;
     let golden_regions = debug::latest_approval(&snapshot_dir)
         .map(|entry| debug::approval_regions(&entry))
         .unwrap_or_default();
@@ -500,6 +523,12 @@ fn load_view(issue_dir: &Path) -> Result<IssueView, String> {
         approved,
         regions,
         golden_regions,
+        candidate: if solved {
+            Some(candidate)
+        } else {
+            None
+        },
+        reference_is_approved,
         document,
     })
 }
@@ -609,7 +638,7 @@ fn golden_region_tint(region: &debug::GoldenRegion) -> (RGB8, usize) {
     match region.status.as_str() {
         "good" => (RGB8::new(60, 220, 90), 1),
         "bad" => (RGB8::new(255, 80, 60), 2),
-        "ignore" => (RGB8::new(140, 140, 140), 0),
+        "ignore" => (RGB8::new(140, 140, 140), 1),
         _ => (FLAG_TINT, 3),
     }
 }
@@ -664,6 +693,46 @@ fn build_panes(
 }
 
 // --- note ---
+
+fn build_overlay_pane(
+    source: &[Vec<Glyph>],
+    crop: &Crop,
+    flags: &[Region],
+    golden_regions: &[debug::GoldenRegion],
+    overlay_on: bool,
+    selected: Option<usize>,
+) -> Vec<Vec<Glyph>> {
+    let width = crop.width();
+    let height = crop.height();
+    let mut pane = vec![vec![blank_glyph(); height]; width];
+    for cx in crop.x0..crop.x1 {
+        for cy in crop.y0..crop.y1 {
+            let mut glyph = source[cx][cy];
+            if overlay_on {
+                if let Some(region) = golden_regions.iter().enumerate().rev().find(|(_, region)| {
+                    let sx = (cx / 2) as i32;
+                    let sy = cy as i32;
+                    sx >= region.bounds[0]
+                        && sx <= region.bounds[2]
+                        && sy >= region.bounds[1]
+                        && sy <= region.bounds[3]
+                }) {
+                    let (index, region) = region;
+                    let (color, strength) = if selected == Some(index) {
+                        (RGB8::new(255, 220, 40), 2)
+                    } else {
+                        golden_region_tint(region)
+                    };
+                    glyph = tint_glyph(glyph, color, 0.3 * strength as f32);
+                } else if in_region(flags, cx, cy) {
+                    glyph = tint_glyph(glyph, FLAG_TINT, FLAG_STRENGTH);
+                }
+            }
+            pane[cx - crop.x0][cy - crop.y0] = glyph;
+        }
+    }
+    pane
+}
 
 /// Visible glyph equality: parsed screen text cannot represent
 /// `bg_transparent`, while live screen buffers can carry it even though it is
@@ -822,6 +891,10 @@ struct ReviewApp {
     drag_anchor: Option<(i32, i32)>,
     drag_current: Option<(i32, i32)>,
     after_pane: Option<PaneGeometry>,
+    overlay_on: bool,
+    dirty_regions: bool,
+    quit_armed: bool,
+    save_armed: bool,
 }
 
 impl ReviewApp {
@@ -845,6 +918,10 @@ impl ReviewApp {
             drag_anchor: None,
             drag_current: None,
             after_pane: None,
+            overlay_on: true,
+            dirty_regions: false,
+            quit_armed: false,
+            save_armed: false,
         }
     }
 
@@ -872,6 +949,10 @@ impl ReviewApp {
         self.drag_anchor = None;
         self.drag_current = None;
         self.after_pane = None;
+        self.overlay_on = true;
+        self.dirty_regions = false;
+        self.quit_armed = false;
+        self.save_armed = false;
         self.last.clear();
         self.dirty = true;
         self.index < self.views.len()
@@ -916,6 +997,9 @@ impl ReviewApp {
                 let view = &mut self.views[self.index];
                 view.before = view.after.clone();
                 view.matches_golden = true;
+                view.reference_is_approved = true;
+                view.candidate = Some(view.after.clone());
+                self.dirty_regions = false;
                 self.refresh_approval();
                 let state = self.current().approval_state.clone();
                 self.message = Some(format!(
@@ -930,15 +1014,12 @@ impl ReviewApp {
 
     fn changed_cell_count(&self) -> usize {
         let view = self.current();
-        let mut count = 0;
-        for (a, b) in view.before.iter().zip(view.after.iter()) {
-            for (ga, gb) in a.iter().zip(b.iter()) {
-                if !glyphs_visibly_equal(ga, gb) {
-                    count += 1;
-                }
-            }
-        }
-        count
+        let reference = if self.show_approved && view.approved.is_some() {
+            view.approved.as_ref().unwrap()
+        } else {
+            &view.before
+        };
+        diff_pane_count(reference, &view.after)
     }
 
     fn pane_screen_square(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
@@ -1020,6 +1101,7 @@ impl ReviewApp {
                         reason: None,
                     });
                     self.selected_golden_region = Some(view.golden_regions.len() - 1);
+                    self.dirty_regions = true;
                     self.message = Some(format!(
                         "new bad region #{}, bounds {bounds:?}; g=good b=bad i=ignore x=remove",
                         view.golden_regions.len()
@@ -1033,6 +1115,7 @@ impl ReviewApp {
                     if let Some(index) = self.golden_region_at(sx, sy) {
                         self.current_mut().golden_regions.remove(index);
                         self.selected_golden_region = None;
+                        self.dirty_regions = true;
                         self.message = Some("removed region".to_string());
                         return Action::Redraw;
                     }
@@ -1053,7 +1136,10 @@ impl ReviewApp {
             return Action::Redraw;
         };
         if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
-            region.status = status.to_string();
+            if region.status != status {
+                region.status = status.to_string();
+                self.dirty_regions = true;
+            }
             self.message = Some(format!("region #{} marked {status}", index + 1));
         }
         Action::Redraw
@@ -1108,6 +1194,12 @@ impl ReviewApp {
         if !matches!(event, Event::Key(Key::Ctrl('g'))) {
             self.rebless_armed = false;
         }
+        if !matches!(event, Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) | Event::Key(Key::Esc)) {
+            self.quit_armed = false;
+        }
+        if !matches!(event, Event::Key(Key::Ctrl('s'))) {
+            self.save_armed = false;
+        }
         if self.mode == ReviewMode::Golden {
             match &event {
                 Event::Mouse(me) if self.focus == Focus::Image => {
@@ -1119,8 +1211,40 @@ impl ReviewApp {
         match event {
             Event::Key(Key::Ctrl('p'))
             | Event::Key(Key::Ctrl('c'))
-            | Event::Key(Key::Esc) => Action::Cancel,
-            Event::Key(Key::Ctrl('s')) => Action::Save,
+            | Event::Key(Key::Esc) => {
+                if self.mode == ReviewMode::Golden && self.dirty_regions && !self.quit_armed {
+                    self.quit_armed = true;
+                    self.message = Some(
+                        "unsaved region edits; press again to discard and quit, or Ctrl+G to approve"
+                            .to_string(),
+                    );
+                    Action::Redraw
+                } else {
+                    Action::Cancel
+                }
+            }
+            Event::Key(Key::Ctrl('s')) => {
+                if self.mode == ReviewMode::Golden && self.dirty_regions && !self.save_armed {
+                    self.save_armed = true;
+                    self.message = Some(
+                        "unsaved region edits; press Ctrl+S again to discard regions and advance"
+                            .to_string(),
+                    );
+                    Action::Redraw
+                } else {
+                    Action::Save
+                }
+            }
+            Event::Key(Key::Char('m'))
+                if self.focus == Focus::Image || (self.mode == ReviewMode::Golden && self.focus == Focus::Image) =>
+            {
+                self.overlay_on = !self.overlay_on;
+                self.message = Some(format!(
+                    "overlay {}",
+                    if self.overlay_on { "on" } else { "off" }
+                ));
+                Action::Redraw
+            }
             Event::Key(Key::Char('\t')) => {
                 self.focus = if self.focus == Focus::Editor {
                     Focus::Image
@@ -1148,6 +1272,7 @@ impl ReviewApp {
                 if let Some(index) = self.selected_golden_region.take() {
                     if index < self.current().golden_regions.len() {
                         self.current_mut().golden_regions.remove(index);
+                        self.dirty_regions = true;
                         self.message = Some("removed region".to_string());
                     }
                 } else {
@@ -1225,23 +1350,47 @@ impl ReviewApp {
         let document_rect = self.document_rect(editor_rect.y);
         let left_width = document_rect.map_or(self.term_width, |rect| rect.x);
 
-        // The crop depends on the terminal size, so the panes are built here:
-        // pick the layout that shows more of the frame, then window the frame to
-        // the pane centered on the flagged regions (or the frame center).
+        // The crop depends on the terminal size, so the panes are built here.
         let view = self.current();
         let show_approved = self.show_approved && view.approved.is_some();
-        let active_before = if show_approved {
+        let active_reference = if show_approved {
             view.approved.as_ref().expect("approved checked above")
         } else {
             &view.before
         };
-        let frame_width = active_before.len();
-        let frame_height = active_before.first().map_or(0, Vec::len);
+        let frame_width = active_reference.len();
+        let frame_height = active_reference.first().map_or(0, Vec::len);
         let region_cols = left_width as usize;
         let rows = editor_rect.y.saturating_sub(2) as usize;
-        let diff_count = diff_pane_count(active_before, &view.after);
+        let diff_count = diff_pane_count(active_reference, &view.after);
         let show_diff = diff_count > 0;
-        let pane_count = if show_diff { 4 } else { 3 };
+        let reference_name = if view.solved {
+            if view.reference_is_approved {
+                "approved"
+            } else {
+                "unapproved candidate"
+            }
+        } else {
+            "capture"
+        };
+        // A candidate pane is only useful when the committed screen.txt differs
+        // from both the approved reference and the current render.
+        let candidate_pane = if view.solved && view.reference_is_approved {
+            view.candidate.as_ref().and_then(|candidate| {
+                let candidate_diff = diff_pane_count(active_reference, candidate);
+                let same_as_current = diff_pane_count(&view.after, candidate) == 0;
+                (candidate_diff > 0 && !same_as_current).then(|| (candidate_diff, candidate))
+            })
+        } else {
+            None
+        };
+        let pane_count = if show_diff {
+            2 + usize::from(candidate_pane.is_some()) + 1
+        } else if candidate_pane.is_some() {
+            2
+        } else {
+            1
+        };
         let (side_by_side, pane_width, pane_height) = choose_layout_n(
             region_cols,
             rows,
@@ -1256,18 +1405,77 @@ impl ReviewApp {
             pane_height,
             focus_rect(&view.regions),
         );
-        let (base_panes, pane_width, pane_height) = build_panes(
-            active_before,
-            &view.after,
-            &crop,
-            &view.regions,
-            &view.golden_regions,
-        );
         let pane_width = pane_width as usize;
         let pane_height = pane_height as usize;
-        let mut panes: Vec<Vec<Vec<Glyph>>> = base_panes.into_iter().collect();
-        if show_diff {
-            panes.push(build_diff_pane(active_before, &view.after, &crop));
+        let mut panes: Vec<(String, Vec<Vec<Glyph>>)> = Vec::new();
+        let mut current_pane_index = 0usize;
+        if !show_diff {
+            let label = format!("{reference_name} = current");
+            panes.push((
+                label,
+                build_overlay_pane(
+                    &view.after,
+                    &crop,
+                    &view.regions,
+                    &view.golden_regions,
+                    self.overlay_on,
+                    self.selected_golden_region,
+                ),
+            ));
+            if let Some((delta, candidate)) = candidate_pane {
+                panes.push((
+                    format!("candidate (Δ{delta} vs approved)"),
+                    build_overlay_pane(
+                        candidate,
+                        &crop,
+                        &view.regions,
+                        &view.golden_regions,
+                        self.overlay_on,
+                        self.selected_golden_region,
+                    ),
+                ));
+            }
+        } else {
+            panes.push((
+                reference_name.to_string(),
+                build_overlay_pane(
+                    active_reference,
+                    &crop,
+                    &view.regions,
+                    &view.golden_regions,
+                    self.overlay_on,
+                    self.selected_golden_region,
+                ),
+            ));
+            if let Some((delta, candidate)) = candidate_pane {
+                panes.push((
+                    format!("candidate (Δ{delta} vs approved)"),
+                    build_overlay_pane(
+                        candidate,
+                        &crop,
+                        &view.regions,
+                        &view.golden_regions,
+                        self.overlay_on,
+                        self.selected_golden_region,
+                    ),
+                ));
+            }
+            current_pane_index = panes.len();
+            panes.push((
+                "current".to_string(),
+                build_overlay_pane(
+                    &view.after,
+                    &crop,
+                    &view.regions,
+                    &view.golden_regions,
+                    self.overlay_on,
+                    self.selected_golden_region,
+                ),
+            ));
+            panes.push((
+                format!("diff vs {reference_name} ({diff_count})"),
+                build_diff_pane(active_reference, &view.after, &crop),
+            ));
         }
         let origins: Vec<(u16, u16)> = if side_by_side {
             (0..panes.len())
@@ -1279,28 +1487,14 @@ impl ReviewApp {
                 .collect()
         };
         self.after_pane = Some(PaneGeometry {
-            origin: origins[2],
+            origin: origins[current_pane_index],
             crop,
             width: pane_width,
             height: pane_height,
         });
 
-        let mut labels: Vec<String> = if show_approved {
-            ["last-approved", "last-approved-marked", "after"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        } else {
-            ["before", "before-marked", "after"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        };
-        if show_diff {
-            labels.push(format!("diff ({diff_count})"));
-        }
-        for (index, (origin, pane)) in origins.iter().zip(panes.iter()).enumerate() {
-            self.put_pane_label(&mut cells, &labels[index], *origin, left_width, editor_rect.y);
+        for (index, ((label, pane), origin)) in panes.iter().zip(origins.iter()).enumerate() {
+            self.put_pane_label(&mut cells, label, *origin, left_width, editor_rect.y);
             self.put_pane(
                 &mut cells,
                 pane,
@@ -1310,6 +1504,7 @@ impl ReviewApp {
                 left_width,
                 editor_rect.y,
             );
+            let _ = index;
         }
         // Separator borders between panes.
         let sep_fg = DOC_BORDER;
@@ -1317,7 +1512,7 @@ impl ReviewApp {
         if side_by_side {
             for i in 0..origins.len().saturating_sub(1) {
                 let x = origins[i].0 + pane_width as u16;
-                let y0 = 1;
+                let y0 = 2;
                 let y1 = (origins[i].1 + pane_height as u16).min(editor_rect.y);
                 for y in y0..y1 {
                     cells.insert((x, y), Glyph::new('│', sep_fg, sep_bg));
@@ -1346,11 +1541,32 @@ impl ReviewApp {
             " note (^S save & next, ^P/Esc/^C cancel) ",
             EDITOR_COLORS,
         );
+        let selected_detail = self.selected_golden_region.and_then(|index| {
+            self.current().golden_regions.get(index).map(|region| {
+                format!(
+                    "region #{} {} [{},{},{},{}]{} note={}",
+                    index + 1,
+                    region.status,
+                    region.bounds[0],
+                    region.bounds[1],
+                    region.bounds[2],
+                    region.bounds[3],
+                    region
+                        .linked_issue
+                        .as_ref()
+                        .map(|issue| format!(" issue={issue}"))
+                        .unwrap_or_else(|| " issue=unlinked".to_string()),
+                    region.note.as_deref().unwrap_or(""),
+                )
+            })
+        });
         let help = self.message.clone().unwrap_or_else(|| {
-            if self.mode == ReviewMode::Golden {
-                " tab: image/editor  drag: region  g/b/i: status  x: remove  ^G: approve  ^R: approved ref  ^S: note & next  ^P: quit".to_string()
+            if let Some(detail) = selected_detail {
+                detail
+            } else if self.mode == ReviewMode::Golden {
+                " tab: image/editor  drag: region  g/b/i: status  x: remove  m: overlay  ^G: approve  ^S: next  ^P: quit".to_string()
             } else {
-                " magenta: flagged regions  pgup/pgdn: doc  ^S: save&next  ^G: approve  ^R: approved ref  ^P: cancel".to_string()
+                " tab: focus  drag: region  m: overlay  pgup/pgdn: doc  ^S: save&next  ^P: cancel".to_string()
             }
         });
         self.put_line(
@@ -1421,20 +1637,50 @@ impl ReviewApp {
             String::new()
         };
         let view = self.current();
-        let status = format!(
-            "{} | {} | {}",
-            if view.solved { "SOLVED" } else { "OPEN" },
-            if view.matches_golden {
-                "render=golden"
+        let reference = if view.solved {
+            if view.reference_is_approved {
+                "approved"
             } else {
-                "render!=golden"
+                "unapproved candidate"
+            }
+        } else {
+            "capture"
+        };
+        let reference_buffer = if self.show_approved && view.approved.is_some() {
+            view.approved.as_ref().unwrap()
+        } else {
+            &view.before
+        };
+        let diff = diff_pane_count(reference_buffer, &view.after);
+        let candidate_delta = if view.solved && view.reference_is_approved {
+            view.candidate
+                .as_ref()
+                .map(|candidate| diff_pane_count(reference_buffer, candidate))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let good = view.golden_regions.iter().filter(|r| r.status == "good").count();
+        let bad = view.golden_regions.iter().filter(|r| r.status == "bad").count();
+        let unlinked = view
+            .golden_regions
+            .iter()
+            .filter(|r| r.status == "bad" && r.linked_issue.is_none())
+            .count();
+        let ignore = view.golden_regions.iter().filter(|r| r.status == "ignore").count();
+        let status = format!(
+            "{} | ref={reference} | {} | candidate Δ{candidate_delta} | {} | regions g{good} b{bad} u{unlinked} i{ignore} | overlay:{} | {}",
+            if view.solved { "SOLVED" } else { "OPEN" },
+            if diff == 0 {
+                "current matches reference".to_string()
+            } else {
+                format!("current differs by {diff}")
             },
-            view.approval_state
+            view.approval_state,
+            if self.overlay_on { "on" } else { "off" },
+            if self.dirty_regions { "DIRTY" } else { "clean" },
         );
-        format!(
-            "Issue {}{position} [{status}] — before | before-marked | after (after = current working tree)",
-            view.number
-        )
+        format!("Issue {}{position} [{status}]", view.number)
     }
 
     fn put_line(&self, cells: &mut HashMap<(u16, u16), Glyph>, row: u16, text: &str, fg: RGB8, bg: RGB8) {
@@ -1629,6 +1875,10 @@ mod tests {
             drag_anchor: None,
             drag_current: None,
             after_pane: None,
+            overlay_on: true,
+            dirty_regions: false,
+            quit_armed: false,
+            save_armed: false,
         };
         app.resize(100, 30);
         assert_eq!((app.term_width, app.term_height), (100, 30));
@@ -1657,6 +1907,8 @@ mod tests {
             approved: None,
             regions: Vec::new(),
             golden_regions: Vec::new(),
+            candidate: None,
+            reference_is_approved: false,
             document: String::new(),
         }
     }

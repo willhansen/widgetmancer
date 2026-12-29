@@ -9,6 +9,25 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Refine golden review views, overlays, and status
+
+### tooling: default golden reference, collapse matching views, overlay regions
+
+- Golden review now uses the latest approved copy as its reference (falling
+  back to a labeled unapproved candidate), with candidate shown only when it
+  differs from both reference and current.
+- Matching current/reference views collapse into one pane; differing renders
+  show reference + current + `diff vs <reference> (N)`.
+- Replaced the dedicated marked duplicate pane with an in-place region/flag
+  overlay toggle (`m`), highlighting the selected region and making ignore
+  regions visible.
+- Added persistent title status for reference source, diff count, candidate
+  delta, approval state, region counts, overlay state, and dirty edits, plus
+  dirty guards on advance/quit and selected-region detail in the footer.
+- Updated README and ISSUE_REVIEW_PLAN; workspace tests pass.
+
+---
+
 ## 2026-12-29 — Ignore invisible transparent-bg flag in review diffs
 
 ### tooling: compare visible glyph fields in issue_review diffs
