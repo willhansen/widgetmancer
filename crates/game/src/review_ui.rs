@@ -1,5 +1,5 @@
 //! Shared terminal-UI widgets used by the in-game report overlay (`report.rs`)
-//! and the standalone issue review tool (`bin/issue_review.rs`).
+//! and the standalone issue review tool (`bin/snapshot_review.rs`).
 //!
 //! These are deliberately free of any `Game`/gameplay coupling so the review
 //! tool can reuse them without pulling in the `report` feature or the game
@@ -31,6 +31,9 @@ pub const REGION_SELECTED_LABEL_BG: RGB8 = RGB8::new(230, 190, 20);
 /// investigated, so it is not duplicated into the filed issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
+    /// Stable 1-based display/reference number; deleting one region never
+    /// renumbers the others.
+    pub number: u32,
     pub world_min: WorldSquare,
     pub world_max: WorldSquare,
     pub screen_min: ScreenBufferSquare,
@@ -671,6 +674,7 @@ mod tests {
     #[test]
     fn region_contains_its_box() {
         let region = Region {
+            number: 1,
             world_min: WorldSquare::new(1, 2),
             world_max: WorldSquare::new(3, 4),
             screen_min: ScreenBufferSquare::new(0, 0),

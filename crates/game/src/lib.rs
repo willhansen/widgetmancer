@@ -430,7 +430,7 @@ pub fn do_everything(
         if file_requested {
             let result = report
                 .as_ref()
-                .map(|session| report::finish_issue(&game, &input_history, map_name.as_deref(), session));
+                .map(|session| report::finish_snapshot(&game, &input_history, map_name.as_deref(), session));
             match result {
                 Some(Ok(dir)) => {
                     report = None;

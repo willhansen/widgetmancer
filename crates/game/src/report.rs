@@ -29,7 +29,7 @@ use termion::event::{Event, Key, MouseButton, MouseEvent};
 use terminal_rendering::glyph::Glyph;
 use terminal_rendering::*;
 
-use crate::game::snapshot::{create_issue_dir, write_snapshot_to, InputRecord};
+use crate::game::snapshot::{create_snapshot_dir, write_snapshot_to, InputRecord};
 use crate::game::Game;
 use crate::graphics::hud::{
     compute_report_layout, draw_status_toast, report_legend_widget, HudWidget, ReportLayout,
@@ -67,6 +67,7 @@ const EDITOR_COLORS: EditorColors = EditorColors {
 #[derive(Clone, Debug)]
 pub struct ReportDraft {
     regions: Vec<Region>,
+    next_region_number: u32,
     buffer: TextBuffer,
 }
 
@@ -104,6 +105,7 @@ enum RegionDrag {
 /// the frozen frame, and the terminal-direct drawing state.
 pub struct ReportSession {
     regions: Vec<Region>,
+    next_region_number: u32,
     selected_region: Option<usize>,
     drag: Option<RegionDrag>,
     /// The frozen frame captured on open (`screen_buffer` clone, indexed `[x][y]`).
@@ -157,12 +159,13 @@ impl ReportSession {
         let draft_restored = draft
             .as_ref()
             .is_some_and(|draft| !draft.regions.is_empty() || !draft.buffer.text().is_empty());
-        let (regions, buffer) = match draft {
-            Some(draft) => (draft.regions, draft.buffer),
-            None => (Vec::new(), TextBuffer::new()),
+        let (regions, next_region_number, buffer) = match draft {
+            Some(draft) => (draft.regions, draft.next_region_number, draft.buffer),
+            None => (Vec::new(), 1, TextBuffer::new()),
         };
         ReportSession {
             regions,
+            next_region_number,
             selected_region: None,
             drag: None,
             frame: screen.screen_buffer.clone(),
@@ -188,6 +191,7 @@ impl ReportSession {
     pub fn into_draft(self) -> ReportDraft {
         ReportDraft {
             regions: self.regions,
+            next_region_number: self.next_region_number,
             buffer: self.buffer,
         }
     }
@@ -670,7 +674,10 @@ impl ReportSession {
             corner_a.x.max(corner_b.x),
             corner_a.y.max(corner_b.y),
         );
+        let number = self.next_region_number;
+        self.next_region_number = self.next_region_number.saturating_add(1);
         self.regions.push(Region {
+            number,
             world_min,
             world_max,
             screen_min,
@@ -725,7 +732,7 @@ impl ReportSession {
                 (FLAG_TINT, FLAG_TINT_STRENGTH)
             };
             self.tint_region(&mut cells, region, color, strength);
-            self.draw_label(&mut cells, region.screen_min, index + 1, selected);
+            self.draw_label(&mut cells, region.screen_min, region.number, selected);
         }
 
         // Live creation drag preview.
@@ -738,7 +745,7 @@ impl ReportSession {
                 let a = screen.world_square_to_screen_buffer_square(anchor);
                 let b = screen.world_square_to_screen_buffer_square(current);
                 let top_left = ScreenBufferSquare::new(a.x.min(b.x), a.y.min(b.y));
-                self.draw_label(&mut cells, top_left, self.regions.len() + 1, false);
+                self.draw_label(&mut cells, top_left, self.next_region_number, false);
             }
         }
 
@@ -800,7 +807,7 @@ impl ReportSession {
         &self,
         cells: &mut HashMap<(u16, u16), Glyph>,
         top_left: ScreenBufferSquare,
-        index: usize,
+        number: u32,
         selected: bool,
     ) {
         let (tx, ty) = self.screen_square_to_term(top_left);
@@ -815,7 +822,7 @@ impl ReportSession {
             (LABEL_FG, LABEL_BG)
         };
         let mut x = tx;
-        for character in index.to_string().chars() {
+        for character in number.to_string().chars() {
             let pos = point2(x, row);
             if !vp.contains(pos) {
                 break;
@@ -878,31 +885,31 @@ fn screen_rect_to_review_rect(rect: ScreenRect) -> Rect {
 
 /// File the issue: create the numbered dir, write the snapshot (with the
 /// un-altered screen), then wrap the typed description and the flagged regions
-/// into `issue.md` and `flags.json`.
-pub fn finish_issue(
+/// into `notes.md` and `flags.json`.
+pub fn finish_snapshot(
     game: &Game,
     input_history: &[InputRecord],
     map_name: Option<&str>,
     session: &ReportSession,
 ) -> Result<std::path::PathBuf, String> {
-    let dir = create_issue_dir()?;
+    let dir = create_snapshot_dir()?;
     write_snapshot_to(&dir.join("snapshot"), game, input_history, map_name);
 
-    let note = render_issue_markdown(
-        issue_number_of(&dir),
+    let note = render_snapshot_markdown(
+        snapshot_number_of(&dir),
         map_name.unwrap_or(crate::DEFAULT_MAP_NAME),
         &session.description(),
         session.regions(),
     );
-    std::fs::write(dir.join("issue.md"), note)
-        .map_err(|error| format!("could not write issue.md: {error}"))?;
+    std::fs::write(dir.join("notes.md"), note)
+        .map_err(|error| format!("could not write notes.md: {error}"))?;
     std::fs::write(dir.join("flags.json"), flags_json(session.regions()))
         .map_err(|error| format!("could not write flags.json: {error}"))?;
-    eprintln!("Filed issue at {}", dir.display());
+    eprintln!("Filed snapshot at {}", dir.display());
     Ok(dir)
 }
 
-fn issue_number_of(dir: &std::path::Path) -> u32 {
+fn snapshot_number_of(dir: &std::path::Path) -> u32 {
     dir.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.parse().ok())
@@ -912,14 +919,14 @@ fn issue_number_of(dir: &std::path::Path) -> u32 {
 /// Build the issue markdown: template header, the reporter's description, then
 /// a compact list of the flagged regions (bounds only — the per-square detail
 /// is re-derivable when the issue is investigated).
-pub fn render_issue_markdown(
+pub fn render_snapshot_markdown(
     number: u32,
     map: &str,
     description: &str,
     regions: &[Region],
 ) -> String {
     let mut out = format!(
-        "# Issue {number:04}\n\nMap: {map}\nCaptured: {}\n\n## Description\n\n",
+        "# Snapshot {number:04}\n\nMap: {map}\nCaptured: {}\n\n## Description\n\n",
         crate::game::snapshot::today_utc()
     );
     let trimmed = description.trim_end();
@@ -934,10 +941,10 @@ pub fn render_issue_markdown(
     if regions.is_empty() {
         out.push_str("(none)\n");
     } else {
-        for (index, region) in regions.iter().enumerate() {
+        for region in regions.iter() {
             out.push_str(&format!(
                 "{}. world({}, {})..({}, {}) — screen({}, {})..({}, {})\n",
-                index + 1,
+                region.number,
                 region.world_min.x,
                 region.world_min.y,
                 region.world_max.x,
@@ -957,7 +964,8 @@ fn flags_json(regions: &[Region]) -> String {
         .iter()
         .map(|region| {
             format!(
-                "  {{\"world\": [[{}, {}], [{}, {}]], \"screen\": [[{}, {}], [{}, {}]]}}",
+                "  {{\"number\": {}, \"world\": [[{}, {}], [{}, {}]], \"screen\": [[{}, {}], [{}, {}]]}}",
+                region.number,
                 region.world_min.x,
                 region.world_min.y,
                 region.world_max.x,
@@ -978,6 +986,7 @@ mod tests {
 
     fn region(min: (i32, i32), max: (i32, i32)) -> Region {
         Region {
+            number: 1,
             world_min: WorldSquare::new(min.0, min.1),
             world_max: WorldSquare::new(max.0, max.1),
             screen_min: ScreenBufferSquare::new(min.0, min.1),
@@ -1056,8 +1065,8 @@ mod tests {
 
     #[test]
     fn markdown_lists_regions_without_explain_detail() {
-        let note = render_issue_markdown(42, "cubes", "the tint is wrong", &[region((4, 8), (5, 9))]);
-        assert!(note.starts_with("# Issue 0042\n\nMap: cubes\n"));
+        let note = render_snapshot_markdown(42, "cubes", "the tint is wrong", &[region((4, 8), (5, 9))]);
+        assert!(note.starts_with("# Snapshot 0042\n\nMap: cubes\n"));
         assert!(note.contains("## Description\n\nthe tint is wrong\n"));
         assert!(note.contains("## Flagged regions"));
         assert!(note.contains("1. world(4, 8)..(5, 9) — screen(4, 8)..(5, 9)"));
@@ -1066,9 +1075,57 @@ mod tests {
 
     #[test]
     fn markdown_handles_empty_description_and_no_regions() {
-        let note = render_issue_markdown(1, "cubes", "   \n", &[]);
+        let note = render_snapshot_markdown(1, "cubes", "   \n", &[]);
         assert!(note.contains("(no description)"));
         assert!(note.contains("(none)"));
+    }
+
+    #[test]
+    fn region_numbers_stay_stable_across_delete_and_redraw() {
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        let square = |x| (WorldSquare::new(x, 8), WorldSquare::new(x, 8));
+        for x in [10, 11, 12] {
+            session.add_region(&game, square(x).0, square(x).1);
+        }
+        assert_eq!(
+            session.regions().iter().map(|r| r.number).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        session.selected_region = Some(1);
+        session.delete_selected_region();
+        assert_eq!(
+            session.regions().iter().map(|r| r.number).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        session.add_region(&game, square(13).0, square(13).1);
+        assert_eq!(
+            session.regions().iter().map(|r| r.number).collect::<Vec<_>>(),
+            vec![1, 3, 4]
+        );
+        let json = flags_json(session.regions());
+        assert!(json.contains("\"number\": 1"));
+        assert!(json.contains("\"number\": 3"));
+        assert!(json.contains("\"number\": 4"));
+        assert!(!json.contains("\"number\": 2"));
+        let markdown = render_snapshot_markdown(1, "cubes", "note", session.regions());
+        assert!(markdown.contains("1. world(10, 8)"));
+        assert!(markdown.contains("3. world(12, 8)"));
+        assert!(markdown.contains("4. world(13, 8)"));
+        assert!(!markdown.contains("2. world"));
+
+        let draft = session.into_draft();
+        let mut reopened = ReportSession::open_with_draft(&game, Some(draft));
+        reopened.add_region(
+            &game,
+            WorldSquare::new(14, 8),
+            WorldSquare::new(14, 8),
+        );
+        assert_eq!(
+            reopened.regions().iter().map(|r| r.number).collect::<Vec<_>>(),
+            vec![1, 3, 4, 5],
+            "next number survives draft close/reopen and never reuses deleted numbers"
+        );
     }
 
     #[test]

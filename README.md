@@ -20,13 +20,13 @@ sight).
 
 Press `Ctrl-P` while playing to file a bug from a live session. The game pauses,
 writes the current game state, rendered screen, and input history into a new
-sequentially numbered issue directory (`issues/0001/snapshot/`, `0002/`, ...),
-opens `$VISUAL`/`$EDITOR` (falling back to `vi`) on that issue's `issue.md` for
+sequentially numbered issue directory (`snapshots/0001/snapshot/`, `0002/`, ...),
+opens `$VISUAL`/`$EDITOR` (falling back to `vi`) on that issue's `notes.md` for
 a description, and resumes when the editor exits. This is meant for capturing
 transient rendering bugs from a live session.
 
 Load a snapshot back and keep playing with
-`cargo run --release -- --load issues/0001/snapshot` (or `--load <dir>`). The
+`cargo run --release -- --load snapshots/0001/snapshot` (or `--load <dir>`). The
 persistent world state (player, pieces, blocks, portals, floating entities,
 turn/world clock) is restored, so the session continues where it left off.
 Transient visuals that are not serialized (in-flight animations, selectors)
@@ -34,8 +34,8 @@ reset. Snapshots can be combined with `--map` only when not loading.
 
 The repo-root `snapshot/` directory is a gitignored local scratch dump for
 `snapshot_tool` and manual dumps; it is not a tracked golden reference.
-`Ctrl-P` files captures under `issues/` instead, and solved golden fixtures
-live under `issues/solved/*/snapshot/`.
+`Ctrl-P` files captures under `snapshots/` instead, and solved golden fixtures
+live under `snapshots/solved/*/snapshot/`.
 
 ### `snapshot-tool` (headless debug)
 
@@ -56,7 +56,7 @@ explains each changed cell in the current render; `render [--no-terrain-pass]
 so a suspected pass can be isolated; `render-at <dir> [--player X Y] [--rotate N]`
 renders a capture with the player moved (e.g. one step from where it was filed);
 `simulate <dir> --keys <chars> [--render-each]` steps a capture forward; and
-`verify-issues` checks that every `issues/solved/*` render matches its blessed
+`verify-issues` checks that every `snapshots/solved/*` render matches its blessed
 `screen.txt` and still differs from `screen.pre-fix.txt` (a fixture that matches
 both proves nothing).
 
@@ -70,31 +70,31 @@ examples and cross-revision diff scripts. Example:
 
     printf '%s\n' '{"id":1,"cmd":"state"}' \
       '{"id":2,"cmd":"explain_cell","x":31,"y":27,"layers":true}' |
-      ./snapshot-tool serve issues/0060/snapshot
+      ./snapshot-tool serve snapshots/0060/snapshot
 
-### `issue_review` (review captures, notes, and goldens)
+### `snapshot_review` (review captures, notes, and goldens)
 
-    ./issue-review --all
-    ./issue-review goldens
-    ./issue-review 59 64
+    ./snapshot-review --all
+    ./snapshot-review goldens
+    ./snapshot-review 59 64
 
 Shows the saved capture or approved golden reference beside a fresh render of
 the current working tree (one shared crop), with a classified diff pane when
 they visibly differ. Identical current/reference views collapse into one pane;
 a committed candidate `screen.txt` pane appears only when it differs from both.
-On a wide terminal the split human notes (`issue.md`), draft golden-region
+On a wide terminal the split human notes (`notes.md`), draft golden-region
 annotations (status, bounds, note, link), and LLM analysis (`analysis.md`) are
 shown in a scrollable column.
 
 With no target (or `--all`) it sweeps every open issue; numeric/path targets are
-reviewed in order, resolving open then solved. `./issue-review goldens` opens
+reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
 solved goldens. The queue overlay (`Ctrl+O`) supports filters, issue jumps, and
 resuming the last position; `--fresh` ignores saved state.
 
 Keys:
 
-- `Ctrl+S` — save the note to `issue.md` under a dated header and stay (empty
-  notes/no `issue.md` write nothing).
+- `Ctrl+S` — save the note to `notes.md` under a dated header and stay (empty
+  notes/no `notes.md` write nothing).
 - `Ctrl+N` / `Ctrl+B` — next / previous fixture; unsaved note or region edits
   prompt before being discarded.
 - `Ctrl+G` — open golden approval confirmation (solved only). It shows the
@@ -124,7 +124,7 @@ See [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md) for the CLI,
 screen anatomy, complete key map, user stories, and sync invariants.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
-command is `cargo run -p game --features debug-tools --bin issue_review --`.
+command is `cargo run -p game --features debug-tools --bin snapshot_review --`.
 
 ## Font debugging
 

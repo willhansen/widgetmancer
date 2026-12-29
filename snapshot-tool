@@ -3,8 +3,8 @@
 # sources. Invoking target/**/snapshot_tool directly risks a stale binary
 # silently producing wrong diffs; cargo's incremental build makes this ~1s
 # when nothing changed. Extra args are forwarded to snapshot_tool, e.g.:
-#   ./snapshot-tool diff issues/solved/0013/snapshot
-#   ./snapshot-tool replay issues/solved/0013/snapshot
+#   ./snapshot-tool diff snapshots/solved/0013/snapshot
+#   ./snapshot-tool replay snapshots/solved/0013/snapshot
 set -euo pipefail
 
 # Re-exec inside the nix dev shell when cargo isn't on PATH (e.g. invoked

@@ -9,7 +9,7 @@ in a headless process. The terminal game has no live debug control socket.
 
 ```bash
 ./snapshot-tool --help        # command list + JSON protocol command names
-./issue-review --help         # interactive issue/golden review help
+./snapshot-review --help         # interactive issue/golden review help
 ```
 
 The protocol below is implemented by `game::headless::HeadlessSession` and
@@ -27,7 +27,7 @@ cargo run -p game --features game/debug-tools --bin game -- \
   --headless --map pillars --socket /tmp/game.sock
 
 # Serve a snapshot directory (stdio, or --socket <path>)
-./snapshot-tool serve issues/0033/snapshot
+./snapshot-tool serve snapshots/0033/snapshot
 
 # Send one request to a Unix socket server and print its JSON response
 ./snapshot-tool query /tmp/live.sock '{"id":1,"cmd":"explain_cell","x":27,"y":12}'
@@ -99,7 +99,7 @@ session from a map or snapshot instead; use `capture-map` or the in-game capture
 `snapshot_tool` there:
 
 ```bash
-scripts/render-at-rev.sh <rev> render issues/0033/snapshot
+scripts/render-at-rev.sh <rev> render snapshots/0033/snapshot
 ```
 
 `scripts/diff-revs.sh` renders the same snapshot at two revisions and reports a
@@ -107,8 +107,8 @@ structured JSON cell diff. Pass `--layers` to additionally diff `explain
 --layers` for each changed cell:
 
 ```bash
-scripts/diff-revs.sh <revA> <revB> issues/0033/snapshot
-scripts/diff-revs.sh --layers <revA> <revB> issues/0033/snapshot
+scripts/diff-revs.sh <revA> <revB> snapshots/0033/snapshot
+scripts/diff-revs.sh --layers <revA> <revB> snapshots/0033/snapshot
 ```
 
 For a single revision, `snapshot_tool render-diff-json <dir> [ref]` and

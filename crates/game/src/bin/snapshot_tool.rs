@@ -129,7 +129,7 @@ fn main() -> ExitCode {
     let Some(command) = args.first() else {
         return usage();
     };
-    // `verify-issues` takes optional dirs and defaults to all of `issues/solved`.
+    // `verify-issues` takes optional dirs and defaults to all of `snapshots/solved`.
     if command == "review-golden" {
         if args.len() > 1 {
             return usage();
@@ -429,7 +429,12 @@ fn main() -> ExitCode {
                             let mut parsed = Vec::new();
                             for (index, item) in items.iter().enumerate() {
                                 match debug::GoldenRegion::from_json(item) {
-                                    Some(region) => parsed.push(region),
+                                    Some(mut region) => {
+                                        if region.number == 0 {
+                                            region.number = (index + 1) as u32;
+                                        }
+                                        parsed.push(region)
+                                    }
                                     None => {
                                         eprintln!(
                                             "error: invalid region #{} in {}",

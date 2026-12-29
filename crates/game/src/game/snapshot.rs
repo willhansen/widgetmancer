@@ -1,7 +1,7 @@
 //! Runtime debug dumps: the full game state, the rendered screen, and the
 //! input history as of a moment during play. Triggered by pressing Ctrl-P so a
 //! transient rendering bug can be captured from a live session. Each capture
-//! becomes a new numbered issue directory with a typed `issue.md` note.
+//! becomes a new numbered snapshot directory with a typed `notes.md` note.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -36,17 +36,17 @@ pub fn snapshot_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../snapshot")
 }
 
-/// The repo root's `issues/` directory, where live captures are filed.
-pub fn issues_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../issues")
+/// The repo root's `snapshots/` directory, where live captures are filed.
+pub fn snapshots_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../snapshots")
 }
 
 /// One past the highest integer issue number among `existing_names`, so numbers
 /// are assigned strictly upward and never reused. Names that are not purely
 /// numeric (e.g. `README.md`, descriptive issues) are ignored. Callers must pass
-/// the archived numbers too (see [`issue_number_names`]), or a solved issue's
+/// the archived numbers too (see [`snapshot_number_names`]), or a solved issue's
 /// number would be handed out again. Exposed for testing.
-pub fn next_issue_number(existing_names: impl IntoIterator<Item = String>) -> u32 {
+pub fn next_snapshot_number(existing_names: impl IntoIterator<Item = String>) -> u32 {
     existing_names
         .into_iter()
         .filter_map(|name| name.parse::<u32>().ok())
@@ -55,10 +55,10 @@ pub fn next_issue_number(existing_names: impl IntoIterator<Item = String>) -> u3
         .unwrap_or(1)
 }
 
-/// Every candidate issue name, from both the open `issues/` directory and the
-/// `issues/solved/` archive. Solved issues are moved (not deleted) so their
+/// Every candidate issue name, from both the open `snapshots/` directory and the
+/// `snapshots/solved/` archive. Solved issues are moved (not deleted) so their
 /// numbers stay reserved and are never handed out again.
-fn issue_number_names(issues: &Path) -> Vec<String> {
+fn snapshot_number_names(issues: &Path) -> Vec<String> {
     [issues.to_path_buf(), issues.join("solved")]
         .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
@@ -68,25 +68,25 @@ fn issue_number_names(issues: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Create a fresh, sequentially numbered issue directory containing an empty
-/// `snapshot/` subdirectory and a templated `issue.md`. Returns the issue root.
-pub fn create_new_issue(map_name: Option<&str>) -> Result<PathBuf, String> {
-    let issues = issues_dir();
-    let number = next_issue_number(issue_number_names(&issues));
+/// Create a fresh, sequentially numbered snapshot directory containing an empty
+/// `snapshot/` subdirectory and a templated `notes.md`. Returns the snapshot root.
+pub fn create_new_snapshot(map_name: Option<&str>) -> Result<PathBuf, String> {
+    let issues = snapshots_dir();
+    let number = next_snapshot_number(snapshot_number_names(&issues));
     let issue_dir = issues.join(format!("{number:04}"));
     std::fs::create_dir_all(issue_dir.join("snapshot"))
         .map_err(|error| format!("Could not create issue dir {}: {error}", issue_dir.display()))?;
-    write_file(&issue_dir.join("issue.md"), &issue_note_template(number, map_name));
+    write_file(&issue_dir.join("notes.md"), &snapshot_note_template(number, map_name));
     Ok(issue_dir)
 }
 
-/// Create a fresh, sequentially numbered issue directory with an empty
-/// `snapshot/` subdirectory but **no** `issue.md` yet. Used by the report
+/// Create a fresh, sequentially numbered snapshot directory with an empty
+/// `snapshot/` subdirectory but **no** `notes.md` yet. Used by the report
 /// overlay (issue 0021), which edits a plain note file first and only then
 /// wraps it with the template.
-pub fn create_issue_dir() -> Result<PathBuf, String> {
-    let issues = issues_dir();
-    let number = next_issue_number(issue_number_names(&issues));
+pub fn create_snapshot_dir() -> Result<PathBuf, String> {
+    let issues = snapshots_dir();
+    let number = next_snapshot_number(snapshot_number_names(&issues));
     let issue_dir = issues.join(format!("{number:04}"));
     std::fs::create_dir_all(issue_dir.join("snapshot"))
         .map_err(|error| format!("Could not create issue dir {}: {error}", issue_dir.display()))?;
@@ -95,10 +95,10 @@ pub fn create_issue_dir() -> Result<PathBuf, String> {
 
 /// The stub written before the editor opens. A short header so the saved note
 /// is self-describing even if left mostly empty.
-fn issue_note_template(number: u32, map_name: Option<&str>) -> String {
+fn snapshot_note_template(number: u32, map_name: Option<&str>) -> String {
     let map = map_name.unwrap_or(crate::DEFAULT_MAP_NAME);
     format!(
-        "# Issue {number:04}\n\n\
+        "# Snapshot {number:04}\n\n\
          Map: {map}\n\
          Captured: {}\n\n\
          ## Description\n\n",
@@ -1144,15 +1144,15 @@ mod tests {
     use utility::{STEP_DOWN, STEP_LEFT, STEP_RIGHT, STEP_UP};
 
     #[test]
-    fn next_issue_number_picks_one_past_the_max() {
+    fn next_snapshot_number_picks_one_past_the_max() {
         let names = ["README.md", "0002", "0001", "black-diagonal-seam", "0010"].map(String::from);
-        assert_eq!(next_issue_number(names), 11);
-        assert_eq!(next_issue_number(Vec::<String>::new()), 1);
-        assert_eq!(next_issue_number(["not-a-number"].map(String::from)), 1);
+        assert_eq!(next_snapshot_number(names), 11);
+        assert_eq!(next_snapshot_number(Vec::<String>::new()), 1);
+        assert_eq!(next_snapshot_number(["not-a-number"].map(String::from)), 1);
     }
 
     #[test]
-    fn archived_issue_numbers_are_still_reserved() {
+    fn archived_snapshot_numbers_are_still_reserved() {
         let dir = std::env::temp_dir().join(format!(
             "widgetmancer_issue_numbers_{}",
             std::process::id()
@@ -1163,15 +1163,15 @@ mod tests {
 
         // 0002 is solved (archived), 0001 is open: the next number must clear
         // both. A top-level-only scan would return 2 and reuse the solved issue.
-        assert_eq!(next_issue_number(issue_number_names(&dir)), 3);
+        assert_eq!(next_snapshot_number(snapshot_number_names(&dir)), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn issue_note_template_is_self_describing() {
-        let note = issue_note_template(7, Some("racetrack"));
-        assert!(note.contains("# Issue 0007"));
+    fn snapshot_note_template_is_self_describing() {
+        let note = snapshot_note_template(7, Some("racetrack"));
+        assert!(note.contains("# Snapshot 0007"));
         assert!(note.contains("Map: racetrack"));
         assert!(note.contains("## Description"));
     }
@@ -1190,7 +1190,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "widgetmancer_snapshot_dir_{}_{}",
             std::process::id(),
-            next_issue_number(Vec::<String>::new())
+            next_snapshot_number(Vec::<String>::new())
         ));
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -1467,7 +1467,7 @@ mod tests {
 
     #[test]
     fn stacked_portal_seam_has_no_out_of_sight_partial() {
-        // Reproduces issues/solved/black-diagonal-portal-seam: standing on a portal in
+        // Reproduces snapshots/solved/black-diagonal-portal-seam: standing on a portal in
         // a stacked pair used to render a diagonal of OUT_OF_SIGHT black
         // partials along the 45-degree seam between their openings.
         let mut game = crate::utils_for_tests::set_up_nxm_game(44, 63);
@@ -1576,7 +1576,7 @@ pub mod debug {
     use crate::fov_stuff::FieldOfViewResult;
 
     use super::{
-        game_state_json, issues_dir, load_snapshot_game, screen_text, snapshot_dir, Game,
+        game_state_json, snapshots_dir, load_snapshot_game, screen_text, snapshot_dir, Game,
         SnapshotData,
     };
 
@@ -1970,22 +1970,26 @@ pub mod debug {
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct GoldenRegion {
+        /// Stable 1-based display/reference number; deleting one region never
+        /// renumbers the others.
+        pub number: u32,
         /// Inclusive screen-buffer square bounds `[x0, y0, x1, y1]`.
         pub bounds: [i32; 4],
         /// `"good"`, `"bad"`, or `"ignore"`.
         pub status: String,
         pub note: Option<String>,
-        pub linked_issue: Option<String>,
+        pub linked_snapshot: Option<String>,
         pub reason: Option<String>,
     }
 
     impl GoldenRegion {
         pub fn json(&self) -> serde_json::Value {
             serde_json::json!({
+                "number": self.number,
                 "bounds": self.bounds,
                 "status": self.status,
                 "note": self.note,
-                "linked_issue": self.linked_issue,
+                "linked_snapshot": self.linked_snapshot,
                 "reason": self.reason,
             })
         }
@@ -2003,11 +2007,17 @@ pub mod debug {
             ];
             let status = value.get("status")?.as_str()?.to_string();
             Some(GoldenRegion {
+                number: value
+                    .get("number")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32)
+                    .unwrap_or(0),
                 bounds,
                 status,
                 note: value.get("note").and_then(|v| v.as_str()).map(str::to_owned),
-                linked_issue: value
-                    .get("linked_issue")
+                linked_snapshot: value
+                    .get("linked_snapshot")
+                    .or_else(|| value.get("linked_snapshot"))
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
                 reason: value.get("reason").and_then(|v| v.as_str()).map(str::to_owned),
@@ -2109,8 +2119,33 @@ pub mod debug {
         entry
             .get("regions")
             .and_then(|v| v.as_array())
-            .map(|items| items.iter().filter_map(GoldenRegion::from_json).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        GoldenRegion::from_json(item).map(|mut region| {
+                            if region.number == 0 {
+                                // Legacy manifests had no explicit number: fall
+                                // back to the old positional numbering.
+                                region.number = (index + 1) as u32;
+                            }
+                            region
+                        })
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
+    }
+
+    /// Highest region number ever recorded in the fixture's approval history,
+    /// so new regions never reuse an old number after deletion.
+    pub fn max_region_number(dir: &Path) -> u32 {
+        approval_entries(dir)
+            .iter()
+            .flat_map(|entry| approval_regions(entry).into_iter().map(|r| r.number))
+            .max()
+            .unwrap_or(0)
     }
 
     /// The two-sided fixture check: for every solved capture with a
@@ -2120,7 +2155,7 @@ pub mod debug {
     /// regions carve out known exceptions. The second half is
     /// what makes a regression test non-vacuous — a fixture that renders the
     /// same before and after proves nothing. With no `dirs`, walks
-    /// `issues/solved/*/snapshot`.
+    /// `snapshots/solved/*/snapshot`.
     pub fn verify_issues(dirs: &[PathBuf]) -> Result<String, String> {
         let targets: Vec<PathBuf> = if dirs.is_empty() {
             default_issue_snapshot_dirs()?
@@ -2202,7 +2237,7 @@ pub mod debug {
     }
 
     fn default_issue_snapshot_dirs() -> Result<Vec<PathBuf>, String> {
-        let solved = issues_dir().join("solved");
+        let solved = snapshots_dir().join("solved");
         let entries =
             std::fs::read_dir(&solved).map_err(|error| format!("read {}: {error}", solved.display()))?;
         let mut dirs: Vec<PathBuf> = Vec::new();
@@ -3590,7 +3625,7 @@ pub mod debug {
 
     /// Pager text for every solved golden fixture (numbered and named).
     pub fn review_golden_report() -> Result<String, String> {
-        golden_review_report_in(&issues_dir())
+        golden_review_report_in(&snapshots_dir())
     }
 
     /// Send `text` through `less -R` on an interactive terminal, or write it
@@ -4056,7 +4091,7 @@ pub mod debug {
         /// (here the direct cube) was actually shown.
         #[test]
         fn portal_void_wall_does_not_overpaint_a_direct_cube() {
-            let dir = issues_dir().join("0026").join("snapshot");
+            let dir = snapshots_dir().join("0026").join("snapshot");
             if !dir.join("game_state.json").exists() {
                 return;
             }
@@ -4077,7 +4112,7 @@ pub mod debug {
             // Issue 0026 region 2: an on-board gap (a missing column) seen
             // through a portal used to render as a black hole in the aperture.
             // The portal-depth tint must wash the whole opening, gap included.
-            let dir = issues_dir().join("0026").join("snapshot");
+            let dir = snapshots_dir().join("0026").join("snapshot");
             if !dir.join("game_state.json").exists() {
                 return;
             }
@@ -4210,10 +4245,11 @@ pub mod debug {
         #[test]
         fn region_classifier_uses_ignore_bad_good_precedence() {
             let make = |bounds: [i32; 4], status: &str| GoldenRegion {
+                number: 1,
                 bounds,
                 status: status.to_string(),
                 note: None,
-                linked_issue: None,
+                linked_snapshot: None,
                 reason: None,
             };
             let regions = [
@@ -4254,23 +4290,65 @@ pub mod debug {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("screen.txt"), "screen").unwrap();
             let bad_status = GoldenRegion {
+                number: 1,
                 bounds: [0, 0, 1, 1],
                 status: "maybe".to_string(),
                 note: None,
-                linked_issue: None,
+                linked_snapshot: None,
                 reason: None,
             };
             assert!(record_snapshot_approval_with_regions(&dir, "t", "", &[bad_status]).is_err());
             assert!(!dir.join("approval.json").exists());
             let unordered = GoldenRegion {
+                number: 1,
                 bounds: [2, 2, 1, 1],
                 status: "bad".to_string(),
                 note: None,
-                linked_issue: None,
+                linked_snapshot: None,
                 reason: None,
             };
             assert!(record_snapshot_approval_with_regions(&dir, "t", "", &[unordered]).is_err());
             assert!(!dir.join("approval.json").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn golden_region_numbers_round_trip_with_legacy_fallback() {
+            let region = GoldenRegion {
+                number: 7,
+                bounds: [1, 2, 3, 4],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            };
+            let json = region.json();
+            assert_eq!(json["number"], 7);
+            assert_eq!(GoldenRegion::from_json(&json).unwrap(), region);
+
+            let legacy = serde_json::json!({
+                "regions": [
+                    {"bounds": [0, 0, 1, 1], "status": "bad"},
+                    {"bounds": [2, 2, 3, 3], "status": "good"}
+                ]
+            });
+            let parsed = approval_regions(&legacy);
+            assert_eq!(parsed.iter().map(|r| r.number).collect::<Vec<_>>(), vec![1, 2]);
+
+            let dir = std::env::temp_dir().join(format!(
+                "golden-region-numbers-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("approval.json"), r#"{"approvals": [
+                {"regions": [{"number": 2, "bounds": [0,0,1,1], "status": "bad"}]},
+                {"regions": [{"bounds": [0,0,1,1], "status": "bad"}]}
+            ]}"#).unwrap();
+            assert_eq!(max_region_number(&dir), 2);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -4342,10 +4420,11 @@ pub mod debug {
             .unwrap();
 
             let full = GoldenRegion {
+                number: 1,
                 bounds: [0, 0, 1000, 1000],
                 status: "bad".to_string(),
                 note: Some("known".to_string()),
-                linked_issue: None,
+                linked_snapshot: None,
                 reason: None,
             };
             record_snapshot_approval_with_regions(&dir, "tester", "", &[full]).unwrap();
@@ -4354,10 +4433,11 @@ pub mod debug {
 
             // A region that does not cover the changed area cannot exempt it.
             let unrelated = GoldenRegion {
+                number: 1,
                 bounds: [0, 0, 0, 0],
                 status: "bad".to_string(),
                 note: None,
-                linked_issue: None,
+                linked_snapshot: None,
                 reason: None,
             };
             record_snapshot_approval_with_regions(&dir, "tester", "", &[unrelated]).unwrap();

@@ -1,8 +1,8 @@
 # `snapshot_review` — workflow, state model, UI, and user stories
 
 This is the behavioral/design reference for the snapshot review TUI. It is
-currently implemented under the legacy name `issue_review`
-(`crates/game/src/bin/issue_review.rs`); the target rename is
+currently implemented under the legacy name `snapshot_review`
+(`crates/game/src/bin/snapshot_review.rs`); the target rename is
 `snapshot_review` / `./snapshot-review` (see 4.1). It documents current
 behavior: the CLI, state model, source-of-truth rules that keep regions and
 notes in sync, screen anatomy and interaction model, user stories the tool
@@ -29,12 +29,11 @@ explicitly in
 
 ## 1. Purpose and scope
 
-`snapshot_review` (currently implemented under the legacy name
-`issue_review`) is a terminal-only reviewer for two snapshot queues:
+`snapshot_review` is a terminal-only reviewer for two snapshot queues:
 
-- **Open snapshots** (legacy `issues/`): review a filed capture (`screen.txt`)
+- **Open snapshots** (legacy `snapshots/`): review a filed capture (`screen.txt`)
   beside a fresh headless render of the working tree, write a freeform snapshot
-  note (currently `issue.md`), and inspect capture flags.
+  note (currently `notes.md`), and inspect capture flags.
 - **Solved goldens**: review the approved reference against the current render,
   mark/annotate regions, and approve the current render with its committed
   regions (no required approval-note step).
@@ -43,7 +42,7 @@ Non-goals:
 
 - It never runs the game loop or interactive game controls.
 - It never moves snapshots between open and solved storage (currently
-  `issues/` and `issues/solved/`).
+  `snapshots/` and `snapshots/solved/`).
 - It never edits `flags.json`; capture flags are read-only evidence.
 - It never edits `analysis.md`; LLM text is displayed but not human-approved.
 
@@ -51,15 +50,15 @@ The tool's hard promise is: **nothing the reviewer typed or marked is silently
 lost, and every visible status/diff/count is derived from the same state that
 approval will persist.**
 
-### Queue modes: open issues vs solved goldens
+### Queue modes: open snapshots vs solved goldens
 
 The two queues are separate **entry points/queues over one fixture-review UI**,
 not two separate tools:
 
 | Queue | Motivation / intent | Corpus | Default focus | Commit capability |
 |---|---|---|---|---|
-| Open issues (default / `--all` / numeric target) | Triage/understand filed captures, compare against the current render, and record human snapshot notes/context | `issues/<number>/` | editor (snapshot note) | Snapshot note appends to `issue.md`; capture flags are read-only |
-| Solved goldens (`goldens`) | Audit a solved fixture against its approved reference/candidate and maintain the golden baseline | `issues/solved/*` | image (regions/overlays) | Regions + approval approve the current render (archive + `approval.json` + `screen.txt`) |
+| Open issues (default / `--all` / numeric target) | Triage/understand filed captures, compare against the current render, and record human snapshot notes/context | `snapshots/<number>/` | editor (snapshot note) | Snapshot note appends to `notes.md`; capture flags are read-only |
+| Solved goldens (`goldens`) | Audit a solved fixture against its approved reference/candidate and maintain the golden baseline | `snapshots/solved/*` | image (regions/overlays) | Regions + approval approve the current render (archive + `approval.json` + `screen.txt`) |
 
 They are separated because the **artifact of record and lifecycle** differ
 (filed issue report vs approved golden snapshot), because solved fixtures gain
@@ -105,7 +104,7 @@ fixtures whose lifecycle changes over time, while keeping issue identity and
 region semantics unambiguous:
 
 - **One region model, usable at any time.** A region is always
-  `bounds + status (good|bad|ignore) + optional note + optional linked_issue`.
+  `bounds + status (good|bad|ignore) + optional note + optional linked_snapshot`.
   Drag creates a `bad` region by default, and notes/links can be added to any
   region at any time. There is no separate "note region" or "issue annotation"
   region type: "note" is optional metadata attached to a region, not a kind of
@@ -139,7 +138,7 @@ region semantics unambiguous:
   solved), and a snapshot artifact must be stored once (multiple problems can
   reference the same snapshot without copying it). In the current co-located
   layout, the bundle id stands for both, so the same id must never exist in
-  both `issues/<id>/` and `issues/solved/<id>/`. Startup discovery, loading,
+  both `snapshots/<id>/` and `snapshots/solved/<id>/`. Startup discovery, loading,
   resolving numeric targets, and reload must check both locations and treat
   duplicates as a hard error listing both paths—refuse to load/edit/approve
   either until manually resolved; never auto-merge or silently choose one. If
@@ -209,7 +208,7 @@ state/feedback, failure/guard behavior, and discoverability/constraints.*
 
 **N4. What is the issue context/evidence?** *(both)*
 - **Presentation / hierarchy:** contextual document pane on wide terminals:
-  status/warnings, `issue.md`, golden region list, `analysis.md`; warning
+  status/warnings, `notes.md`, golden region list, `analysis.md`; warning
   summary in notification row.
 - **Action / input:** read; `PgUp`/`PgDn` scroll.
 - **State / feedback:** document rebuilds after save/region/discard/approval;
@@ -244,7 +243,7 @@ open annotations proposed for unified queue)*
   region modal + `Ctrl+S` applies draft metadata.
 - **State / feedback:** successful save clears note dirty and scrolls document
   to appended text; skipped save keeps text and notifies.
-- **Failure / guard:** empty note/missing `issue.md` skips fail-soft; dirty
+- **Failure / guard:** empty note/missing `notes.md` skips fail-soft; dirty
   navigation/quit warns two-press (currently discards on confirm); canceling a
   modal discards only its uncommitted field edits.
 - **Discoverability / constraints:** current labels still split note fields
@@ -302,7 +301,7 @@ open annotations proposed for unified queue)*
 - **Human reviewer/author**: runs the tool to inspect open captures and solved
   goldens, writes human notes, marks/annotates regions, and approves goldens.
 - **Maintainer/contributor**: relies on the tool's invariants and shared
-  `snapshot::debug` classification so `issue_review` and `verify-issues` agree.
+  `snapshot::debug` classification so `snapshot_review` and `verify-issues` agree.
 - **LLM/automation**: may produce `analysis.md` and fixture metadata, but never
   approves or overwrites human notes/regions through this tool.
 
@@ -353,19 +352,19 @@ open annotations proposed for unified queue)*
 
 | Component | Responsibility |
 |---|---|
-| `crates/game/src/bin/issue_review.rs` | CLI parsing, fixture discovery/loading, review state/session model, layout/rendering, input/modal handling, TUI event loop |
+| `crates/game/src/bin/snapshot_review.rs` | CLI parsing, fixture discovery/loading, review state/session model, layout/rendering, input/modal handling, TUI event loop |
 | `crates/game/src/review_ui.rs` | Shared terminal widgets: `TextBuffer`, soft-wrapped editor drawing/click mapping, glyph tinting, `Rect`, capture `Region`, and shared region styles/constants |
 | `game::game::snapshot::debug` | Shared golden-region model/validation/classification, approval manifest read/write transaction, screen parsing/headless rendering, `verify-issues` |
 | `terminal_rendering` | Glyph/screen-buffer types and colors used by capture/render buffers |
 
-`issue_review` does not duplicate approval classification or verification
+`snapshot_review` does not duplicate approval classification or verification
 rules: both the TUI and `snapshot_tool verify-issues` call
 `debug::classify_screen_square` with `GoldenRegion` values, and both approval
 paths use the same transaction helper.
 
 ### 2.2 Data flow
 
-1. **Load**: resolve open/golden queue → read `flags.json`, `issue.md`,
+1. **Load**: resolve open/golden queue → read `flags.json`, `notes.md`,
    `analysis.md`, `screen.txt` → render the current tree headlessly → load
    latest approval/archive/regions → build initial `IssueView`.
 2. **View**: derive active reference, visible-glyph diff breakdown, pane
@@ -375,7 +374,7 @@ paths use the same transaction helper.
    `golden_regions`; refresh derived document/crop/diff/title as needed; dirty
    state is baseline comparison.
 4. **Persist**:
-   - snapshot note → append to `issue.md` immediately;
+   - snapshot note → append to `notes.md` immediately;
    - reviewed/queue state → JSON under user state dir;
    - regions (plus legacy approval-comment metadata) → only via approval
      transaction into `approval.json` (+ archive, and `screen.txt` for
@@ -386,17 +385,17 @@ paths use the same transaction helper.
 ## 3. CLI
 
 ```
-issue_review [<NNNN|path>...] [--all] [--issues-dir DIR] [--fresh] [--help]
-issue_review goldens [--issues-dir DIR] [--fresh]
+snapshot_review [<NNNN|path>...] [--all] [--snapshots-dir DIR] [--fresh] [--help]
+snapshot_review goldens [--snapshots-dir DIR] [--fresh]
 ```
 
-- No target or `--all`: every open issue under `issues/` in numeric order.
+- No target or `--all`: every open issue under `snapshots/` in numeric order.
 - Explicit numeric/path targets: reviewed in order; numbers resolve open first,
-  then `issues/solved/`, and may omit leading zeros.
+  then `snapshots/solved/`, and may omit leading zeros.
 - `goldens`: every solved golden snapshot for interactive approval review.
 - `--fresh`: ignore saved queue position and reviewed markers. Otherwise state
   is stored under the user state directory keyed by canonical issues dir/mode.
-- `--issues-dir DIR`: alternate base directory (also used by tests).
+- `--snapshots-dir DIR`: alternate base directory (also used by tests).
 
 
 ### CLI output and errors
@@ -427,10 +426,10 @@ snapshots.** Keep the entities distinct:
 | Problem (informal) | A defect/question the developer is tracking; problem notes can live informally anywhere (outside the tool too) | Not required to be a tool-owned record; may refer to 0..N snapshots; one snapshot may mention multiple problems |
 | Region / annotation | Spatial mark on one snapshot's screen (`bounds`, `good`/`bad`/`ignore`, optional freeform note/link) | Owned by one snapshot; may mention problems or not; status/verification semantics belong to that snapshot's approval |
 | Golden approval | Approval of one snapshot's current render as its golden reference (archive/manifest/regions) | Per snapshot, not per problem; approving a snapshot does **not** mean all problems visible in it are solved |
-| Note (freeform) | Freeform text on a snapshot (currently bottom editor/`issue.md`) or optional metadata on a region; may mention problems or not | Not an entity/lifecycle and not a required approval step; no enforced problem-note vs snapshot-note taxonomy |
+| Note (freeform) | Freeform text on a snapshot (currently bottom editor/`notes.md`) or optional metadata on a region; may mention problems or not | Not an entity/lifecycle and not a required approval step; no enforced problem-note vs snapshot-note taxonomy |
 
 Current implementation conflates snapshot and issue-directory identity by
-storing one `issue.md`/`analysis.md` beside one `snapshot/` directory and
+storing one `notes.md`/`analysis.md` beside one `snapshot/` directory and
 using the directory name as both issue and snapshot id. Consequences:
 
 - One snapshot with several problems cannot be represented cleanly without
@@ -442,7 +441,7 @@ using the directory name as both issue and snapshot id. Consequences:
   problem in a multi-problem snapshot does not imply approving that snapshot.
 - A snapshot should be stored once and reviewed/approved once even if notes
   mention several problems; regions link/mention problems optionally (current
-  singular `linked_issue` is just an optional metadata field, not an enforced
+  singular `linked_snapshot` is just an optional metadata field, not an enforced
   problem-record relation).
 - Target direction: make snapshots the primary stored/reviewed artifact,
   keep approval/regions snapshot-owned, and keep notes freeform (snapshot note
@@ -450,34 +449,29 @@ using the directory name as both issue and snapshot id. Consequences:
   structured problem tracking can live elsewhere. Until migrated, the current
   directory bundle id must remain unique (see 9).
 
-#### Renaming `issue_review`/`issues` to snapshots (proposed)
+#### Snapshot naming migration (completed)
 
-Because the reviewed artifact is a snapshot, rename the tool and primary
-storage accordingly:
+The tool and primary storage now use snapshot terminology:
 
-- Rename the binary/command/wrapper from `issue_review`/`issue-review` to
-  `snapshot_review`/`snapshot-review`, and CLI terminology `--issues-dir` →
-  `--snapshots-dir` (with legacy aliases accepted during migration). Update
-  code comments/docs/tests; the repo-root wrapper can keep `./issue-review` as
-  a compatibility shim initially.
-- Rename directories from `issues/` to `snapshots/` (for example
-  `snapshots/<id>/` and `snapshots/solved/<id>/`), avoiding a redundant
-  `snapshots/<id>/snapshot/` nesting during migration. Keep old paths readable
-  as aliases until callers/fixtures migrate.
-- Rename the legacy `issue.md` snapshot-note file/label to snapshot terminology
-  (for example `notes.md` or `note.md`) during migration; existing content is
-  just a freeform snapshot note. Do **not** invent a required separate problem
-  record format: problem notes may stay informal elsewhere, and a snapshot note
-  may mention zero or more problems.
-- Safety during migration: do not copy snapshot artifacts to create both old
-  and new locations; perform a checked move/rename, reject duplicate snapshot
-  identities, and avoid touching existing content unnecessarily.
+- Binary/command/wrapper/test/doc renamed from `issue_review`/`issue-review`
+  to `snapshot_review`/`snapshot-review`; CLI uses `--snapshots-dir` (legacy
+  `--issues-dir` remains accepted as an alias); reviewer state lives under
+  `snapshot_review/<hash>.json`.
+- Directories renamed from `issues/` to `snapshots/` (`snapshots/<id>/`,
+  `snapshots/solved/<id>/`). Snapshot note files are `notes.md` (loader/save
+  still accept a legacy `issue.md` when that is the only file present). Existing
+  fixture markdown content is historical and was not rewritten.
+- Problem tracking remains informal elsewhere; snapshot notes are freeform and
+  may mention any problems or none. No required problem-record schema is
+  imposed.
+- Future solve/move operations must still use checked moves/renames (never
+  copying snapshot artifacts to create duplicates).
 
 ### 4.2 Fixtures and references
 
 | Term | Meaning | Source of truth |
 |---|---|---|
-| Fixture / snapshot bundle | Current directory bundle under `issues/` or `issues/solved/` (currently named like an issue; may later be separated from problem reports) | directory containing `snapshot/game_state.json` |
+| Fixture / snapshot bundle | Current directory bundle under `snapshots/` or `snapshots/solved/` (currently named like an issue; may later be separated from problem reports) | directory containing `snapshot/game_state.json` |
 | Open capture | Filed screen for an open issue | `snapshot/screen.txt` |
 | Candidate | Committed `screen.txt` for a solved fixture | `snapshot/screen.txt` |
 | Current | Fresh headless render of the working tree | rendered at load/approval time |
@@ -528,22 +522,26 @@ status and optional metadata.
 `ignore` suppresses the failure and marks the area as intentionally excluded.
 `bad` also suppresses failure but records a known defect to track; overlap
 precedence is `ignore` > `bad` > `good`. There is no "note-only region" type:
-`note` and `linked_issue` are optional metadata on any region and can be
+`note` and `linked_snapshot` are optional metadata on any region and can be
 edited at any time; a note documents rationale, it does not change region
-status. Region labels currently show 1..N by array order for the live view;
-they are **not durable ids**—deleting a region renumbers later ones. If
-free-text notes need to reference a region across edits/time, persist a stable
-region id (proposed) or keep the explanation in that region's own note.
+status. Regions carry a stable explicit 1-based `number`: the in-game
+annotator assigns monotonic numbers (stored in `flags.json` and the note's
+region list), and `snapshot_review` persists `number` in approval regions and
+uses it for pane labels, warnings, document lists, and selected-region detail.
+Deleting a region never renumbers existing regions; newly drawn regions take
+the next number above the max current/historical number (deleted numbers are
+not reused). Legacy flags/manifests without `number` fall back to positional
+order on load.
 
 Regions must have ordered inclusive bounds (`x0 <= x1`, `y0 <= y1`) and a valid
-status; approval rejects invalid regions before writing. `linked_issue` is
+status; approval rejects invalid regions before writing. `linked_snapshot` is
 optional and resolved against the issues root: numeric links are zero-padded to
 four digits and checked as open first, then under `solved/`. Persistent
 warnings flag unlinked `bad` regions, links to already-solved issues, and
-missing links. `linked_issue` is currently a single optional problem link; the
+missing links. `linked_snapshot` is currently a single optional problem link; the
 domain model in 4.1 allows a region to relate to multiple problems/snapshots
 over time, so many-to-many problem links are a schema direction. Region `note`
-and `linked_issue` are editable in the review modal (`e`); `reason` is kept as
+and `linked_snapshot` are editable in the review modal (`e`); `reason` is kept as
 a read-only legacy field. The document pane
 lists all draft regions with status, bounds, note, and link so per-region notes
 stay visible instead of only appearing while a region is selected.
@@ -571,8 +569,8 @@ details, not design rules):
 
 | Surface | Current behavior | Design treatment |
 |---|---|---|
-| Snapshot note | Bottom editor appends to `issue.md` under `## Appended note (<date>)` (`Ctrl+S`); currently labeled “issue note” | Rename to snapshot note/freeform text; mentions problems or not; no problem/snapshot taxonomy enforced |
-| Region metadata | Region edit modal (`e`) edits optional freeform `note` + optional `linked_issue`; committed with region on approval | Just optional metadata on a region; no “note region” type; not a status/outcome |
+| Snapshot note | Bottom editor appends to `notes.md` under `## Appended note (<date>)` (`Ctrl+S`); currently labeled “issue note” | Rename to snapshot note/freeform text; mentions problems or not; no problem/snapshot taxonomy enforced |
+| Region metadata | Region edit modal (`e`) edits optional freeform `note` + optional `linked_snapshot`; committed with region on approval | Just optional metadata on a region; no “note region” type; not a status/outcome |
 | Legacy approval `note` field | `approval.json` entries may carry a `note` string from earlier CLI/TUI versions; current `Ctrl+G` prompt (`n`) preloads/edits it | Approval means approving the snapshot (current render + chosen regions); the legacy field is optional metadata kept for compatibility, not a required workflow step. Target UI can drop the distinct approval-note editing step |
 | `analysis.md` | Read-only LLM-generated text shown in document pane | Not human-authored/approved; no lifecycle coupling |
 
@@ -590,7 +588,7 @@ an open problem fixed, change region status, or replace approval.
 
 Queue position and reviewed markers live under the user state directory
 (`$XDG_STATE_HOME` or `~/.local/state`, falling back to temp) at
-`issue_review/<hash>.json`, keyed by a hash of canonical issues directory +
+`snapshot_review/<hash>.json`, keyed by a hash of canonical issues directory +
 mode (`open`/`golden`). Keys use stable fixture identity (`solved/0004`,
 `open/0022`), not queue index, so inserting fixtures does not shift reviewed
 state. `--fresh` ignores loaded state. This state is only queue position and
@@ -602,7 +600,7 @@ fixture-owned saved state rather than a session-level cursor.
 
 ### 4.7 On-disk data model
 
-The current layout co-locates one problem report (`issue.md`, `analysis.md`)
+The current layout co-locates one problem report (`notes.md`, `analysis.md`)
 with one snapshot bundle (`snapshot/...`); this is the conflation described in
 4.1. Paths below use `<issue>` for the current directory bundle.
 
@@ -613,10 +611,10 @@ with one snapshot bundle (`snapshot/...`); this is the conflation described in
 | `<issue>/snapshot/screen.pre-fix.txt` | not read by TUI | Used by `verify-issues` for two-sided regression checks |
 | `<issue>/snapshot/approval.json` | read + approval writes | `{ "approvals": [ ... ] }`; latest entry is authoritative |
 | `<issue>/snapshot/approved/screen-<hash>.txt` | read + approval writes | Archived copy of approved render; hash is 16-hex FNV-1a of screen text |
-| `<issue>/issue.md` | read + snapshot-note append | Freeform snapshot notes; appended under dated heading (legacy filename/label) |
+| `<issue>/notes.md` | read + snapshot-note append | Freeform snapshot notes; appended under dated heading (legacy filename/label) |
 | `<issue>/analysis.md` | read only | LLM analysis, shown separately and not human-approved |
 | `<issue>/flags.json` | read only | Optional capture flags; accepts `world`/`screen` and legacy `region`/`screen_region` pairs |
-| `<state_dir>/issue_review/<hash>.json` | read/write on navigation/advance | Queue position (`current`) and `reviewed` map keyed by fixture identity |
+| `<state_dir>/snapshot_review/<hash>.json` | read/write on navigation/advance | Queue position (`current`) and `reviewed` map keyed by fixture identity |
 
 Approval manifest entry shape:
 
@@ -630,9 +628,10 @@ Approval manifest entry shape:
   "regions": [
     {
       "bounds": [x0, y0, x1, y1],
+      "number": 1,
       "status": "good | bad | ignore",
       "note": "optional",
-      "linked_issue": "optional issue number/path",
+      "linked_snapshot": "optional snapshot/problem link (legacy linked_issue read)",
       "reason": "legacy read-only field"
     }
   ]
@@ -653,7 +652,7 @@ row 0   Issue NNNN (pos/total) [SOLVED|OPEN | ref= | approval= | diff g/k/i |
                               overlay | DIRTY(...)]
 row 1   pane labels
 row 2.. image pane(s)                          | document pane (right, wide terminals)
-        reference / candidate / current / diff | issue.md, warnings, golden regions,
+        reference / candidate / current / diff | notes.md, warnings, golden regions,
                                                 | analysis.md (scrollable)
 ...     ----------------------------------------
 ...     snapshot note editor (focus border + cursor)
@@ -697,7 +696,7 @@ panes and document column. Contents, top to bottom:
 1. Status (open/solved), match/diff against primary reference, approval state,
    approval detail.
 2. Region warnings (if any).
-3. `=== HUMAN NOTES (issue.md) ===` with raw `issue.md`.
+3. `=== HUMAN NOTES (notes.md) ===` with raw `notes.md`.
 4. `=== GOLDEN REGIONS (draft until approval) ===` listing each region's
    status, bounds, note, and link.
 5. `=== LLM ANALYSIS (analysis.md — not human-approved) ===` if present.
@@ -761,7 +760,7 @@ on whether the approval prompt is in note-editing mode.
 
 | Key | Action |
 |---|---|
-| `Ctrl+S` | append snapshot note to `issue.md` and stay; empty/missing file skips without clearing editor |
+| `Ctrl+S` | append snapshot note to `notes.md` and stay; empty/missing file skips without clearing editor |
 | `Ctrl+N` | next fixture (guards dirty note/region edits; exits after last) |
 | `Ctrl+B` | previous fixture (guards dirty edits; restores session incl. selected region) |
 | `Ctrl+G` | open approval confirmation (solved only) |
@@ -902,7 +901,7 @@ cancel the prompt.
 | `approval.json` absent | `unapproved` state; no archive; regions empty |
 | Archive missing/unreadable/wrong dims | `INVALID archive (<reviewer>)`; archived reference unavailable; falls back to unapproved candidate with explicit callout |
 | Approval or region-validation failure | Error notification; approval prompt and draft note stay open; no advance; transaction rolls back ordinary failures |
-| Empty snapshot note or missing `issue.md` | Save skipped (`issue NNNN: no note`); typed editor content preserved |
+| Empty snapshot note or missing `notes.md` | Save skipped (`issue NNNN: no note`); typed editor content preserved |
 | No capture flags / missing `flags.json` | Treated as zero capture flags (not an error) |
 | No selected region for status/edit/delete | Warning notification; no mutation |
 | Tiny terminal | Layout collapses/hides panes/document as needed; draw stays within bounds; modal content may clip |
@@ -922,11 +921,11 @@ As a reviewer sweeping open issues, I want to see the filed capture beside the
 current render, type a note, save it, and move on.
 
 Flow: start in editor focus → type note → `Ctrl+S` appends dated section to
-`issue.md`, clears editor, keeps me on the fixture and scrolls document to show
+`notes.md`, clears editor, keeps me on the fixture and scrolls document to show
 the note → `Ctrl+N` advances.
 
 Acceptance:
-- Empty note or missing `issue.md` writes nothing and leaves typed text in the
+- Empty note or missing `notes.md` writes nothing and leaves typed text in the
   editor.
 - Saved note appears immediately in the document pane without restarting.
 - `Ctrl+N` exits after the last fixture; each saved note is reported in the
@@ -937,7 +936,7 @@ Acceptance:
 As a golden reviewer, I need to know what the current tree changed relative to
 the approved reference and committed candidate.
 
-Flow: `./issue-review goldens` → see primary reference (`approved` or
+Flow: `./snapshot-review goldens` → see primary reference (`approved` or
 `unapproved candidate`), current/diff panes when changed, candidate pane when
 it diverges from both → `Ctrl+R` toggles alternate when available → panes are
 cropped around capture flags and golden regions.
@@ -1062,7 +1061,7 @@ document, and queue agree on the state.
    the region baseline from disk; the snapshot-note baseline clears only on save
    or discard (an unsaved snapshot note stays dirty across approve-&-stay).
 5. **Notes are freeform; approval is not a note.** Snapshot notes are
-   freeform commentary (currently written only to `issue.md`); they do not
+   freeform commentary (currently written only to `notes.md`); they do not
    determine region status, problem state, or approval. Region metadata and any
    legacy approval-entry comment become verification/manifest-effective only
    through approval; target fixture-local draft saves keep pending drafts
@@ -1105,7 +1104,7 @@ document, and queue agree on the state.
 | Decision | Rationale | Cost / tradeoff |
 |---|---|---|
 | Regions are uncommitted review drafts until approval | Prevents partial/unreviewed regions from changing verification; notes/links remain editable metadata on any region at any time; approval is the verification commit point | Pending drafts must be saved fixture-locally on leave (target); current implementation only supports regions on solved fixtures and keeps unapproved edits in memory |
-| Freeform notes; no typed note system or approval-note concept | A note on a snapshot/region may mention problems or not; problem notes can remain informal elsewhere; approval is approving the snapshot, not writing a note | Current implementation has over-split note fields (`issue.md`, region note, legacy approval-entry comment) and context-dependent `Ctrl+S`; target unifies/removes redundant approval-note UI |
+| Freeform notes; no typed note system or approval-note concept | A note on a snapshot/region may mention problems or not; problem notes can remain informal elsewhere; approval is approving the snapshot, not writing a note | Current implementation has over-split note fields (`notes.md`, region note, legacy approval-entry comment) and context-dependent `Ctrl+S`; target unifies/removes redundant approval-note UI |
 | Primary/alternate reference model instead of arbitrary comparison slots | Keeps labels/counts/approval semantics unambiguous and derivable | Cannot compare two arbitrary historical archives; only latest approved/current/candidate |
 | Approval transaction renders once and updates `screen.txt` last | Crash ordering never loses a recorded approval; candidate lag is detectable as `CHANGED` | Approval always rewrites `screen.txt`; archive hash/content verification should be strict |
 | Approval approves snapshot + current regions; idempotent re-approval | Approval needs no separate note concept; repeated confirms must not duplicate manifest entries | Legacy manifest `note` field remains for compatibility and needs read/preload/display handling without treating it as a required workflow step |
@@ -1116,11 +1115,11 @@ document, and queue agree on the state.
 | Mouse-first region marking | Fast spatial annotation directly on the rendered frame; no need for terminal-keyboard bounds entry | Region creation cannot be completed on terminals without mouse support; accepted tradeoff |
 | Strong identity invariant: no duplicate problems or snapshot copies | Prevents ambiguity between an open issue and a solved golden of the same id and removes open/solved merge conflicts | Current co-located bundle layout conflates problem and snapshot ids; requires duplicate checks everywhere, atomic moves if added, and legacy duplicates become hard errors |
 | Separate snapshot identity from problem/report identity (target model) | One snapshot can show multiple problems and one problem can span multiple snapshots; keeps approval/regions snapshot-scoped and lifecycle/notes problem-scoped | Larger schema/UX migration: explicit snapshot↔problem links, queue/display joins, region links many-to-many; current CLI/directories are bundle-centric |
-| Rename tool and issue bundles to snapshot_review/snapshots; notes stay freeform | Names match the reviewed artifact (snapshot); problems remain informal concepts and notes may mention them or not | Broad path/CLI/doc migration (binary/wrapper/`--issues-dir`/`issues/`/`issue.md`); must preserve aliases and avoid copying snapshot artifacts |
+| Rename tool and issue bundles to snapshot_review/snapshots; notes stay freeform | Names match the reviewed artifact (snapshot); problems remain informal concepts and notes may mention them or not | Broad path/CLI/doc migration (binary/wrapper/`--snapshots-dir`/`snapshots/`/`notes.md`); must preserve aliases and avoid copying snapshot artifacts |
 
 ### 10.3 Current complexity risks (watch in future changes)
 
-1. **Note surfaces are over-split in the current implementation**: `issue.md`
+1. **Note surfaces are over-split in the current implementation**: `notes.md`
    editor, region metadata, and legacy approval-entry comment all look like
    “notes.” Target model has just freeform snapshot note + optional region
    metadata; approval is approving the snapshot. Avoid introducing a typed
@@ -1159,8 +1158,8 @@ current tool.
 | P1 | Leaving a fixture can discard drafts (`Ctrl+N`/`Ctrl+B` two-press discard; queue jumps keep drafts only in memory; approve & next discards an unsaved snapshot note). This conflicts with "once I've moved on, work is saved" across a potentially long multi-snapshot sweep | Make each snapshot-editing sub-session self-contained: before switching, fully save that snapshot's work (snapshot note finalization and approval/fixture-owned draft for regions) into that snapshot's own storage. Do not rely on a cross-snapshot session draft or bulk end-of-sweep save; require an explicit discard decision if work is not being saved. |
 | P1 | Approve & next does not always advance and can discard an unsaved snapshot note | Make leaving save/finalize the pending snapshot note and region draft instead of discarding it; compute the action label dynamically (`Approve & stay` on last fixture). |
 | P1 | Resume progress currently relies on saved queue position/reviewed marks, which can drift from fixture truth | Add a review flag/filter that skips fixtures already human-approved on the current commit so a new run naturally resumes where the last saved fixture left off. Record commit/revision identity in approval metadata (or derive it from current render + approval) and define dirty-worktree behavior. |
-| P1 | Nothing currently enforces that the same issue id cannot exist in both open and solved (`resolve_issue_dir` picks open first; explicit paths could load both); no move workflow exists | Enforce strong uniqueness invariant across discovery/loading/resolving/reload: detect duplicates in both `issues/<id>` and `issues/solved/<id>`, abort loading/editing/approval with both paths listed, never auto-merge; add tests. Any future solve/move must be an atomic rename with destination-absent preflight/lock, never copy. |
-| P1 | Problem and snapshot are conflated as one directory bundle, so one snapshot cannot cleanly host multiple problems and one problem cannot reference multiple snapshots; tool/paths also use issue naming | Make snapshots the primary artifact and rename the tool/paths (`issue_review`→`snapshot_review`, `issues/`→`snapshots/`, `--issues-dir` alias): store each snapshot once, keep regions/approval snapshot-owned, keep notes freeform (may mention problems or not), and let problems remain informal/elsewhere rather than inventing a required problem-record schema; preserve legacy aliases during migration. |
+| P1 | Nothing currently enforces that the same issue id cannot exist in both open and solved (`resolve_issue_dir` picks open first; explicit paths could load both); no move workflow exists | Enforce strong uniqueness invariant across discovery/loading/resolving/reload: detect duplicates in both `snapshots/<id>` and `snapshots/solved/<id>`, abort loading/editing/approval with both paths listed, never auto-merge; add tests. Any future solve/move must be an atomic rename with destination-absent preflight/lock, never copy. |
+| Done | Problem and snapshot were conflated as one directory bundle; tool/paths used issue naming | Renamed tool/paths (`snapshot_review`/`snapshot-review`, `snapshots/`, `notes.md`, `--snapshots-dir` with legacy `--issues-dir` alias); snapshots are primary artifacts, regions/approval snapshot-owned, notes freeform, problems informal elsewhere. Snapshot/problem many-to-many modeling remains a design topic, not a required problem-record schema. |
 | P2 | Approval prompt summarizes only counts, so accidental region changes are easy to miss | Add a pending-change review block (added/removed/status-changed regions and region note/link changes) before committing; approval itself should just approve the snapshot |
 | P2 | No undo for region edits/discards; two-press discard is irreversible | Add per-fixture undo stack for region mutations (create/delete/status/metadata); combine with draft save so leaving/returning is non-destructive |
 | P2 | Archive integrity/trust gap | Validate archived copy content hash against manifest `saved_copy`/`screen_hash` and reject mismatches as `INVALID archive`; add test coverage |
@@ -1169,7 +1168,7 @@ current tool.
 | P2 | Region marking is tightly coupled to golden approval; an open issue discovered to need a region has nowhere to save it | Allow the same region model (bounds/status/note/link; default `bad`) as fixture-owned review drafts on open issues, saved on leave; approval/verification semantics remain solved-only, and if the issue is solved the draft moves with the fixture (atomic move under the uniqueness invariant) |
 | P3 | Approval history is stored but not browsable; legacy duplicates/blank notes obscure prior context | Add an approval-history modal (reviewer/date/note/regions/hash) and surface anomalies/legacy entries read-only |
 | P3 | Queue search only jumps numeric issue numbers; only four fixed filters | Add text search over number/descriptive name/status, combined with the per-fixture approval/review flag filters |
-| P3 | Region labels use positional 1..N indices and renumber when regions are deleted, so free-text references can drift | Persist an immutable region id in manifests/drafts (compatible optional field) and display/use it for stable references |
+| Done | Region labels used positional 1..N indices and renumbered when regions were deleted | Regions now carry persisted stable 1-based `number` fields in flags/manifests; delete/redraw never renumbers existing regions or reuses deleted numbers; legacy data falls back to positional numbering on load. |
 | P3 | Small terminals clip modals without indicating hidden content | Add compact modal pagination/scroll or a minimum-size notice; keep essential confirmation controls pinned |
 | P3 | Open/golden entry modes duplicate discovery/state partitioning while sharing one review view | Consolidate into one snapshot queue with snapshot-derived capabilities and presets/filters (`open`, `goldens`, `review needed`, `approved`, `still reproduces`, `changed since capture`), re-evaluating mutable fixture kind on entry/leave, as described in the future-simplification subsection above |
 
@@ -1187,13 +1186,43 @@ Explicitly not planned based on reviewer workflow expectations:
   moving to the next fixture; there is no session-wide work artifact to flush
   at the end.
 
+### 10.5 Design-review status of proposals
+
+The proposals below are reviewed against the current model and reviewer
+workflow constraints; “refine” means do not implement as currently worded,
+and “reconsider” means it may conflict with the snapshot/problem split.
+
+| Proposal | Verdict | Review notes / required refinement |
+|---|---|---|
+| Save each snapshot sub-session fully on leave; no cross-snapshot session draft | Keep, refine | Highest priority. Define exactly what is saved and where: snapshot note (`notes.md`/future rename), region drafts, and any outcome metadata. Save should be atomic and a save failure must block navigation (never silently leave with lost work); clarify whether snapshot notes auto-append or are draft files. |
+| Approve & next saves rather than discards; dynamic last-snapshot label | Keep, refine | Depends on save-on-leave storage above; approval should commit snapshot + regions, not a note. |
+| Resume by skipping snapshots already human-approved on the current commit | Refine | Manifest has no commit field; dirty worktrees, rebases/merges, and reviewed-but-not-approved snapshots need definition. Prefer a fixture-owned review/outcome flag or explicit completion predicate (approval + commit/dirty-tree fingerprint or render hash), not solely “approved”. |
+| Hard-error duplicate open/solved ids; atomic rename-only move | Keep, refine | Keep snapshot identity unique and refuse duplicate copies. First settle whether `open`/`solved` describes a problem lifecycle or snapshot approval state (current `snapshots/solved` conflates both); if snapshots are stored once independently of problem lifecycle, moving snapshots may disappear. Add lock/preflight and cross-path duplicate tests. |
+| Rename tool/paths to `snapshot_review`/`snapshots`; freeform notes; no approval-note concept | Keep | Good direction, but stage it as a compatibility migration: binary/wrapper/`--snapshots-dir`/`snapshots/`/`notes.md`/state paths/tests/docs and `verify-issues` references. Keep legacy `approval.json.note` read-compatible but remove it from the required approval workflow. |
+| Snapshot identity separate from informal problem notes | Keep | Do not introduce a required problem-record schema; problems can live informally elsewhere. Snapshots may mention several problems in freeform notes; approval/regions stay snapshot-owned. |
+| Pending-change review block in approval prompt | Keep | Summary should show region add/remove/status changes and metadata changes; keep approval itself a simple snapshot approval. |
+| Undo stack for region edits/discards | Keep, lower priority | Most valuable once draft save-on-leave exists; coordinate undo with save boundary; no undo for committed approvals. |
+| Validate archived copy content hash | Keep, raise priority | Concrete integrity gap; also validate `saved_copy` stays within the fixture archive directory and matches manifest hash/filename; add corrupt-same-size test. |
+| Effective-region selection for overlaps | Keep | Default selection/cycling to visible effective region + region list picker for hidden/lower-precedence edits. |
+| Open-snapshot region drafts using same region model | Refine | Semantics are good (default `bad`, optional note/link, no separate annotation type), but requires fixture-owned draft storage and must not make drafts verification-effective; defer until draft save model is defined. |
+| Explicit resolution outcome + solve/move handoff for open snapshots | Reconsider/defer | Risks re-conflating snapshot review with problem lifecycle. Keep tool observations factual (`matches capture/still reproduces` vs `changed since capture`); leave “fixed/dismissed” problem tracking informal or to a future problem store. A solve/move action also conflicts with the current never-moves-snapshots non-goal and the open/solved axis ambiguity; decide scope before building. |
+| Approval history, text search, small-terminal modal handling | Defer/keep | Useful after core save/identity/rename work; small-terminal modal clipping is a safety issue for approvals. (Stable region numbers are now implemented.) |
+| Unified snapshot queue with presets/filters | Keep, sequence later | Valuable simplification, but only after deciding the snapshot-vs-problem lifecycle axis, renaming, and self-contained save model; otherwise it merges uncertain state/capability semantics. |
+
+**Decision blocker to settle first:** define the lifecycle axes explicitly—what
+does `open`/`solved` belong to (problem report vs snapshot review/approval), and
+whether an approved golden snapshot can still be linked to an open problem?
+Everything else (duplicate guard, resume flag, unified queue, solve handoff,
+directory naming) depends on that answer.
+
+
 ## 11. Verification
 
-- **Unit tests** (`issue_review.rs`, `snapshot.rs`): state/approval loading,
+- **Unit tests** (`snapshot_review.rs`, `snapshot.rs`): state/approval loading,
   reference labels and candidate delta, region precedence/validation/metadata,
   dirty guards, session restore, document refresh/scroll clamp, approval
   idempotency, queue filters.
-- **PTY tests** (`crates/game/tests/issue_review_tui.rs`): note typing/save
+- **PTY tests** (`crates/game/tests/snapshot_review_tui.rs`): note typing/save
   flow, mouse-drag region creation and persistence through approval, region
   metadata + approve-stay, approve & next last-fixture note preservation, and
   previous-fixture navigation.

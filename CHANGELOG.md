@@ -9,6 +9,58 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Stable region numbers across delete/redraw
+
+### tooling: persist stable region numbers in annotator and snapshot reviewer
+
+- Added stable 1-based `number` to regions in the in-game report overlay
+  (`flags.json` + markdown), shared `Region`, and golden approval regions
+  (`approval.json` + JSON output), using monotonic allocation so deleting a
+  region never renumbers existing ones or reuses deleted numbers.
+- Snapshot reviewer labels, warnings, document lists, selected detail, and
+  region metadata use persisted region numbers; approval refresh derives the
+  next number from current + historical manifest regions, and legacy data
+  without numbers falls back to positional numbering on load.
+- Added stable-numbering unit/PTY tests across in-game drafting, draft
+  close/reopen, snapshot-review editor delete/redraw, legacy manifest fallback,
+  and persisted approval JSON.
+
+---
+
+## 2026-12-29 — Finish issue-to-snapshot naming migration
+
+### tooling: rename issue_review tool, paths, and notes to snapshot terminology
+
+- Renamed the interactive reviewer binary/test/wrapper from
+  `issue_review`/`issue-review` to `snapshot_review`/`snapshot-review`; CLI
+  uses `--snapshots-dir` with legacy `--issues-dir` accepted as an alias, and
+  reviewer state lives under `snapshot_review/<hash>.json`.
+- Moved fixture storage `issues/` → `snapshots/` (`snapshots/solved/` for
+  solved goldens) and renamed per-snapshot notes `issue.md` → `notes.md`
+  (loaders/save keep a legacy `issue.md` fallback). In-game report filing now
+  writes `snapshots/`, `notes.md`, and `# Snapshot` headers; functions/helpers
+  and `linked_issue` metadata (read legacy, write `linked_snapshot`) updated.
+- Updated docs, AGENTS/README, scripts (`snapshot_before_after.py`), and tests
+  for the new paths/names. Existing fixture markdown content was left intact.
+
+---
+
+## 2026-12-29 — Review snapshot_review design decisions and record verdicts
+
+### docs(tooling): add design-review status and blockers for proposals
+
+- Reviewed P1–P3 proposals: kept save-on-leave, pending-change review,
+  archive hash validation, duplicate identity guard, rename migration, and
+  undo; refined resume flags, open-snapshot drafts, and identity axis.
+- Flagged the open/solved lifecycle axis as the primary decision blocker
+  (problem lifecycle vs snapshot approval) and recommended reconsidering
+  snapshot-level resolution outcomes/solve handoff to avoid re-conflating
+  snapshots and problems.
+- Documented concrete refinements (save failure blocks navigation, legacy
+  approval note compatibility, archive path validation, staged rename).
+
+---
+
 ## 2026-12-29 — Remove invented note taxonomy and rename reference to snapshot_review
 
 ### docs(tooling): simplify notes to freeform snapshot notes and rename doc

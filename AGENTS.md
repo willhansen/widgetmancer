@@ -17,7 +17,7 @@ Snapshots and `snapshot_tool` exist to answer "why did this happen?". Work in
 this order, and don't skip to reading gameplay code:
 
 1. **Data before code.** Start from the failure's own data and check each
-   value against its bound. For an `issues/` capture, parse `game_state.json`
+   value against its bound. For an `snapshots/` capture, parse `game_state.json`
    (board size, player position, `floor_cells`, terrain, nearby entities) and
    inspect it with `./snapshot-tool cells <dir>`,
    `./snapshot-tool heights <dir>`, or `./snapshot-tool explain <dir> X Y`.
@@ -70,11 +70,11 @@ This archives the approved bytes under `<dir>/approved/screen-<hash>.txt` and
 appends an entry to `<dir>/approval.json`. Re-blessing a fixture whose screen
 no longer matches its latest approval prints a `CHANGED` warning while keeping
 the old approved copy for comparison; run `./snapshot-tool approvals` to see
-approved/stale fixtures. `./issue-review goldens` pages every solved golden
+approved/stale fixtures. `./snapshot-review goldens` pages every solved golden
 (numbered and descriptively named), showing its saved `screen.txt` (cropped to
 its visible bounds), whether the current render matches it (and the current
 render when it differs), plus its last human-approved copy when different.
-`./issue-review --all`/targets is the interactive front end: Ctrl+G re-blesses
+`./snapshot-review --all`/targets is the interactive front end: Ctrl+G re-blesses
 a solved golden's current render (double-press confirmation), Ctrl+R toggles
 the last-approved reference pane, and the title/document report open/solved
 and approval status. New issue fixtures do not need approval to be blessed;
@@ -90,7 +90,7 @@ while keeping the test in place
 `git stash pop`). If the fix and test share a file, or the fix adds untracked
 files (e.g. a new map), temporarily revert only the fix hunk or move the new
 files aside, then restore them. Say in the commit body that the test was shown
-to fail pre-fix. For a bug captured under `issues/`, prefer the two-sided
+to fail pre-fix. For a bug captured under `snapshots/`, prefer the two-sided
 fixture check (`./snapshot-tool verify-issues`): the render must match the
 blessed `screen.txt` and differ from `screen.pre-fix.txt`.
 
