@@ -31,7 +31,9 @@ issue_review goldens [--issues-dir DIR]
   the current regions via `Ctrl+G` (double-press confirmation). The title shows
   reference/diff/candidate/approval/region/overlay/dirty status. Human notes live
   in `issue.md`; LLM analysis lives in `analysis.md`, and both are shown
-  separately in the document pane.
+  separately in the document pane. The bottom two rows are separate: a
+  color-coded notification/selection row above, and an always-visible
+  context-sensitive controls row at the bottom (varying by mode and focus).
 - `--help` / `-h` — print usage and exit successfully.
 - `--issues-dir DIR` — base for discovery and numeric resolution. Defaults to
   `snapshot::issues_dir()`. It also lets the tool review a checkout elsewhere,

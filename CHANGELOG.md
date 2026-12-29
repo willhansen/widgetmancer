@@ -9,6 +9,44 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Auto-advance after approval and clarify Ctrl labels
+
+### tooling: advance after golden approval and spell out Ctrl shortcuts
+
+- Successful Ctrl+G approval in golden review now advances directly to the next
+  fixture (staying on the last one), instead of requiring Ctrl+S to move on.
+- Replaced `^X` control notation in the issue_review UI labels/help with
+  explicit `Ctrl+X` and updated usage text.
+
+---
+
+## 2026-12-29 — Fix issue_review pane bounds panic
+
+### tooling: use cropped pane dimensions and guard pane glyph lookup
+
+- Fixed an index-out-of-bounds panic when the frame crop is smaller than the
+  requested layout pane: pane drawing now uses the actual cropped width/height
+  and bounds-checks glyph access.
+- Added a regression test for oversized pane dimensions.
+
+---
+
+## 2026-12-29 — Separate controls help and notification rows in issue_review
+
+### tooling: dedicated contextual controls row and notification/selection row
+
+- Moved issue_review help keys to a dedicated always-visible bottom row whose
+  contents depend on mode and focus; the row above is reserved for color-coded
+  notifications or selected-region details.
+- Added persistent focus display in the title, focus-aware editor labels, and
+  mouse-click focus switching onto the image pane.
+- Notifications now clear on unrelated input, use info/success/warning/error
+  styling, and no longer overwrite the controls legend.
+- Adjusted Ctrl+R to toggle between approved reference and candidate when they
+  differ; updated docs.
+
+---
+
 ## 2026-12-29 — Refine golden review views, overlays, and status
 
 ### tooling: default golden reference, collapse matching views, overlay regions
