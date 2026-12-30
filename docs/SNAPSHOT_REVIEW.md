@@ -186,7 +186,8 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 - Panes share one crop sized to the pane, centered on the union of regions and
   clamped to the frame; layout picks side-by-side vs stacked by visible frame
   area. Right-dragging pans the shared crop, clamped to the frame; `Esc` resets
-  the pan. `Esc` during a drag cancels it and restores the original geometry/pan.
+  the pan. `Esc` during a drag cancels it, restores original region geometry,
+  and resets pan.
   During an active region move/resize the crop stays anchored to the drag-start
   geometry so the pointer keeps mapping to the same screen squares.
 - Identical reference/current collapse to one `<ref> = current` pane (plus a
@@ -270,9 +271,9 @@ overlapping a different region yields to that region's click target, while a
 label drawn over its own top row still moves the region. Pointer capture maps
 motion outside the pane to the nearest in-pane square; release commits the
 clamped rectangle shown by the preview. `Esc` cancels an active
-creation/move/resize/pan gesture without quitting, restores the original
-geometry/start state, and clears transient pan/undo as appropriate. Selection
-clicks and zero-movement drags do not create undo entries.
+creation/move/resize/pan gesture without quitting, restores original region
+geometry, and resets pan as appropriate. Selection clicks and zero-movement
+drags do not create undo entries.
 
 ### 5.3 Note editor focus
 

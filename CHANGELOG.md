@@ -9,6 +9,24 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Model snapshot review UI priorities and hierarchy
+
+### docs(tooling): model snapshot review UI priorities and hierarchy
+
+- Added prioritized information (`I1`-`I11`) and command (`C1`-`C16`) needs tables with frequency and immediacy expectations to `docs/SNAPSHOT_REVIEW_UI.md`.
+- Replaced the flat Layout section with a Hierarchical UI model (the UI information architecture): structural tree (`U0`-`U6`), relative allocation/emphasis/visibility table, mode-and-situation visibility table, and a requirements-to-UI traceability matrix tying the needs tables to the UI nodes.
+- Framed the document as a design rationale plus requirements-to-UI traceability model; no code changes; docs-only.
+
+---
+
+## 2026-12-30 — Add goals, interfaces, and edge-case sections to snapshot review UI doc
+
+### docs(tooling): add goals, interfaces, and edge-case sections to snapshot review UI doc
+
+- Added `Goals and Non-Goals`, `Interfaces and Data`, and `Edge Cases and Error Handling` sections to `docs/SNAPSHOT_REVIEW_UI.md` while keeping exact bindings, thresholds, and disk rules cross-linked to `docs/SNAPSHOT_REVIEW.md`.
+- Corrected UI-doc accuracy issues found during review: `Ctrl+D` is an immediate current-draft clear while quit flows prompt, creation-kind display is image-focus only, cyan tint is for creation previews rather than move/resize previews, `Esc` cancels region drags and resets pan (also aligned in `docs/SNAPSHOT_REVIEW.md`), keymap contract tests cover keyboard commands while mouse dispatch lives in gesture handling, and wording around approval details, context document, shared crop, and human-approval status is tighter.
+- No code changes; docs-only.
+
 ---
 
 ## 2026-12-30 — Refocus snapshot review UI doc on design rationale
