@@ -18,7 +18,7 @@ sight).
 
 ## Debug snapshots
 
-Press `Ctrl-P` while playing to file a bug from a live session. The game pauses,
+Press `^p` while playing to file a bug from a live session. The game pauses,
 writes the current game state, rendered screen, and input history into a new
 sequentially numbered issue directory (`snapshots/0001/snapshot/`, `0002/`, ...),
 opens `$VISUAL`/`$EDITOR` (falling back to `vi`) on that issue's `notes.md` for
@@ -34,7 +34,7 @@ reset. Snapshots can be combined with `--map` only when not loading.
 
 The repo-root `snapshot/` directory is a gitignored local scratch dump for
 `snapshot_tool` and manual dumps; it is not a tracked golden reference.
-`Ctrl-P` files captures under `snapshots/` instead, and solved golden fixtures
+`^p` files captures under `snapshots/` instead, and solved golden fixtures
 live under `snapshots/solved/*/snapshot/`.
 
 ### `snapshot-tool` (headless debug)
@@ -90,20 +90,20 @@ labels; every control is always shown in a compact wrapped block at the bottom
 
 With no target (or `--all`) it sweeps every open issue; numeric/path targets are
 reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
-solved goldens. The queue overlay (`Ctrl+O`) supports filters, issue jumps, and
+solved goldens. The queue overlay (`^o`) supports filters, issue jumps, and
 resuming the last position; `--fresh` ignores saved state.
 
-Keys and gestures:
+Keys and gestures (notation: `^x` = Ctrl+x; case respects Shift, so `^X` = Ctrl+Shift+x):
 
-- `Ctrl+S` — save/submit and advance (stays on the last fixture): writes
+- `^s` — save/submit and advance (stays on the last fixture): writes
   `snapshot/review.json`, appends a non-empty note to `notes.md`, moves approved
   snapshots to `snapshots/solved/`, commits archive approval for approved game
   snapshots, and shows a persistent result confirmation.
-- `Ctrl+N` / `Ctrl+P` — next / previous fixture; drafts stay in memory. On the
+- `^n` / `^p` — next / previous fixture; drafts stay in memory. On the
   last fixture with dirty drafts it opens the quit prompt instead of exiting.
-- `Ctrl+O` — queue overlay with filters, issue jumps, and resuming position;
+- `^o` — queue overlay with filters, issue jumps, and resuming position;
   `--fresh` ignores saved state.
-- `Ctrl+R` — toggle the alternate reference (`candidate`/`last-approved`) when
+- `^r` — toggle the alternate reference (`candidate`/`last-approved`) when
   it differs.
 - `Tab` / click — switch focus between image/regions and the snapshot-note
   editor; `PageUp`/`PageDown` scroll the context column; `F2` expands/collapses
@@ -120,11 +120,11 @@ Keys and gestures:
   toggles overlays. Right-drag pans the shared crop (`Esc` resets); `Esc`
   cancels an active drag and restores its geometry; pointer capture clamps
   outside-pane drags and release commits the clamped rectangle.
-- `Ctrl+C` / `Esc` — quit or cancel a modal (no extra quit binding; `Ctrl-P` is
-  previous, and `Ctrl-B` is deliberately unbound for tmux); dirty quit prompts
+- `^c` / `Esc` — quit or cancel a modal (no extra quit binding; `^p` is
+  previous, and `^b` is deliberately unbound for tmux); dirty quit prompts
   offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
   stay.
-- `Ctrl+D` clears the current draft; `Ctrl+K`/`Ctrl+T` create in-memory game
+- `^d` clears the current draft; `^k`/`^t` create in-memory game
   or self snapshots.
 - `snapshot_review ui-states list|show|verify|bless` manages the named,
   human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.

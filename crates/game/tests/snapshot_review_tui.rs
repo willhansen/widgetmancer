@@ -14,7 +14,7 @@ use support::pty::Pty;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ALT_SCREEN_ON: &[u8] = b"\x1b[?1049h";
 const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
-/// Ctrl+S: save the note and stay; Ctrl+N: next; Ctrl+P: previous; Ctrl+C: quit.
+/// ^s: save the note and stay; ^n: next; ^p: previous; ^c: quit.
 const SAVE: &[u8] = b"\x13";
 const NEXT: &[u8] = b"\x0e";
 const PREVIOUS: &[u8] = b"\x10";
@@ -151,9 +151,9 @@ fn default_sweep_appends_a_note_to_one_issue_and_skips_the_empty_other() {
         wait_for_growth(&pty, before, TIMEOUT),
         "typing produced no redraw"
     );
-    // 0022 is first: finish the note and Ctrl+S saves/submits and advances.
-    // 0027 is next: Ctrl+S saves the empty note and stays on the last fixture;
-    // Ctrl+C exits with the collected summary.
+    // 0022 is first: finish the note and ^s saves/submits and advances.
+    // 0027 is next: ^s saves the empty note and stays on the last fixture;
+    // ^c exits with the collected summary.
     pty.send(b" note").unwrap();
     pty.send(SAVE).unwrap();
     assert!(pty.wait_for_screen("Snapshot 0027", TIMEOUT), "save did not advance to 0027");
@@ -235,7 +235,7 @@ fn golden_review_typing_and_backspace_edit_the_note() {
 }
 
 /// Golden review region creation through real mouse escape sequences: press,
-/// drag, release creates a numbered region, and Ctrl+S persists it.
+/// drag, release creates a numbered region, and ^s persists it.
 #[test]
 fn golden_review_mouse_drag_creates_a_persisted_region() {
     let snapshots = fixture("golden_drag", &["solved/0004"]);
@@ -345,8 +345,8 @@ fn saving_last_golden_persists_unsaved_note() {
     assert!(approval.contains("\"regions\""), "approval missing regions:\n{approval}");
 }
 
-/// Ctrl+P returns to the previous fixture in the queue, restoring that
-/// fixture so subsequent region/approval work targets it. Ctrl-B is unbound
+/// ^p returns to the previous fixture in the queue, restoring that
+/// fixture so subsequent region/approval work targets it. ^b is unbound
 /// so tmux's default prefix does not collide with review navigation.
 #[test]
 fn previous_returns_to_the_previous_golden() {
@@ -364,12 +364,12 @@ fn previous_returns_to_the_previous_golden() {
     assert_eq!(
         pty.output().len(),
         before_ctrl_b,
-        "Ctrl-B must be unbound for tmux compatibility"
+        "^b must be unbound for tmux compatibility"
     );
     pty.send(PREVIOUS).unwrap();
     assert!(
         pty.wait_for_screen("already at first snapshot", TIMEOUT),
-        "Ctrl-P should mean previous, not quit:\n{}",
+        "^p should mean previous, not quit:\n{}",
         pty.screen_text()
     );
     pty.send(NEXT).unwrap();
@@ -391,7 +391,7 @@ fn previous_returns_to_the_previous_golden() {
 }
 
 
-/// Ctrl+S must redraw immediately and show a persistent save confirmation (the
+/// ^s must redraw immediately and show a persistent save confirmation (the
 /// old loop left the screen stale until the next input and cleared the message).
 #[test]
 fn ctrl_s_redraws_immediately_with_visible_confirmation() {
@@ -406,7 +406,7 @@ fn ctrl_s_redraws_immediately_with_visible_confirmation() {
     pty.send(SAVE).unwrap();
     assert!(
         pty.wait_for_screen("saved #0004: 5-char note", TIMEOUT),
-        "Ctrl+S did not immediately render its confirmation:\n{}",
+        "^s did not immediately render its confirmation:\n{}",
         pty.screen_text()
     );
     let screen = pty.screen_text();
@@ -483,10 +483,10 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
     for label in [
         "IMAGE FOCUS",
         "Tab:focus",
-        "Ctrl+S:save & next",
-        "Ctrl+N:next",
-        "Ctrl+P:prev",
-        "Ctrl+C:quit",
+        "^s:save & next",
+        "^n:next",
+        "^p:prev",
+        "^c:quit",
         "L-drag:new/move/resize",
         "g:new=bad/good",
         "R-drag:pan",
@@ -526,7 +526,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), TIMEOUT));
     for label in [
         "IMAGE FOCUS",
-        "Ctrl+S:save & next",
+        "^s:save & next",
         "g:new=bad/good",
         "R-drag:pan",
         "F2:analysis",
@@ -549,7 +549,7 @@ fn queue_overlay_keys_filter_search_and_close_through_pty() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
     assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
 
-    pty.send(b"\x0f").unwrap(); // Ctrl+O
+    pty.send(b"\x0f").unwrap(); // ^o
     assert!(pty.wait_for_screen("Review queue", TIMEOUT));
     pty.send(b"f").unwrap();
     assert!(

@@ -92,7 +92,7 @@ structural assertions for performance).
 
 ## Execution phases
 
-1. Harness + loop redraw invariant; Ctrl+S immediate redraw, visible save
+1. Harness + loop redraw invariant; ^s immediate redraw, visible save
    confirmation, dirty/clean title update; save-and-next primary flow.
 2. Command/keymap registry, contract tests, focus behavior, always-visible
    compact controls block replacing the F1 help overlay and region edit modal.

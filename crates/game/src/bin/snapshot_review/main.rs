@@ -2,9 +2,9 @@
 //!
 //! Standalone and terminal-only: it renders the current working tree beside the
 //! saved reference, shows a classified diff, and edits snapshot notes/regions.
-//! `Ctrl+S` is the single save/submit action (approved snapshots move to
-//! `snapshots/solved/` and game snapshots commit archive approval); `Ctrl+N`/
-//! `Ctrl+P` navigate while preserving in-memory drafts. See
+//! `^s` is the single save/submit action (approved snapshots move to
+//! `snapshots/solved/` and game snapshots commit archive approval); `^n`/
+//! `^p` navigate while preserving in-memory drafts. See
 //! `docs/SNAPSHOT_REVIEW.md`. (The repo-root `./snapshot-review` wrapper runs
 //! this bin through cargo.)
 
@@ -669,7 +669,7 @@ impl ReviewApp {
         let id = view.number.clone();
         self.insert_new_snapshot(view);
         self.notify(
-            format!("created in-memory game snapshot {id}; annotate then Ctrl+S to save"),
+            format!("created in-memory game snapshot {id}; annotate then ^s to save"),
             MessageLevel::Info,
         );
         Action::Redraw
@@ -714,7 +714,7 @@ impl ReviewApp {
         let id = view.number.clone();
         self.insert_new_snapshot(view);
         self.notify(
-            format!("captured reviewer self-snapshot {id}; annotate then Ctrl+S to save"),
+            format!("captured reviewer self-snapshot {id}; annotate then ^s to save"),
             MessageLevel::Info,
         );
         Action::Redraw
@@ -728,7 +728,7 @@ impl ReviewApp {
         self.refresh_current_document();
         self.notify(
             format!(
-                "approved flag set to {}; Ctrl+S {}",
+                "approved flag set to {}; ^s {}",
                 new,
                 if new { "saves/moves to snapshots/solved/" } else { "saves under snapshots/" }
             ),
@@ -2369,7 +2369,7 @@ impl ReviewApp {
         }
 
         let editor_label = if self.focus == Focus::Editor {
-            " snapshot note [editing] (Tab image, Ctrl+S append to notes.md) "
+            " snapshot note [editing] (Tab image, ^s append to notes.md) "
         } else {
             " snapshot note (Tab to edit) "
         };
@@ -3715,11 +3715,11 @@ mod tests {
                 "L-drag:new/move/resize",
                 "g:new=bad/good",
                 "R-drag:pan",
-                "Ctrl+S:save & next",
-                "Ctrl+N:next",
-                "Ctrl+P:prev",
-                "Ctrl+O:queue",
-                "Ctrl+C:quit",
+                "^s:save & next",
+                "^n:next",
+                "^p:prev",
+                "^o:queue",
+                "^c:quit",
                 "F2:analysis",
             ] {
                 assert!(joined.contains(label), "width {width} omitted {label}:\n{joined}");
@@ -4641,8 +4641,8 @@ mod tests {
         let (outcomes, exit) = session.key_ctrl('s');
         assert!(!exit);
         assert_eq!(outcomes.len(), 1);
-        assert_eq!(session.app.index, 1, "Ctrl+S should advance to the next snapshot");
-        assert!(session.frames > frames_before, "Ctrl+S must draw immediately");
+        assert_eq!(session.app.index, 1, "^s should advance to the next snapshot");
+        assert!(session.frames > frames_before, "^s must draw immediately");
         let screen = session.screen_text();
         assert!(screen.contains("saved #0001: 4-char note -> open"), "{screen}");
         assert!(screen.contains("Snapshot 0002"), "{screen}");

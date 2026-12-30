@@ -87,8 +87,8 @@ modal.
 
 | ID | Command / gesture | Purpose | Frequency | Immediacy / placement expectation |
 |---|---|---|---|---|
-| C1 | `Ctrl+S` save/submit and advance | Finish and submit a snapshot | Once per snapshot | Primary/global; always listed |
-| C2 | `Ctrl+N` / `Ctrl+P` next / previous | Move through the queue | Frequent between snapshots | Global; always listed |
+| C1 | `^s` save/submit and advance | Finish and submit a snapshot | Once per snapshot | Primary/global; always listed |
+| C2 | `^n` / `^p` next / previous | Move through the queue | Frequent between snapshots | Global; always listed |
 | C3 | `Tab` or click editor/image to focus | Switch note/image target | Multiple times per snapshot | Global/pointer; reinforced by focus cues |
 | C4 | Left-drag empty/interior/edge/label | Create, move, or resize regions | Repeated per geometry task | Image focus; plain drags, no modifiers |
 | C5 | `g` toggle new-region kind | Choose bad/good creation | Occasional per geometry session | Image focus; shown on controls first line |
@@ -97,12 +97,12 @@ modal.
 | C8 | Right-drag pan; `Esc` reset | Inspect off-crop detail | As needed while reviewing image | Image focus/pointer; `Esc` resets |
 | C9 | `m` toggle overlays | Show/hide region clutter | Occasional | Image focus; always listed |
 | C10 | `a` toggle approved flag | Set lifecycle flag | Occasional per snapshot | Image focus; reflected in title |
-| C11 | `Ctrl+R` toggle alternate reference | Compare alternate render when it differs | Occasional | Global; always listed |
+| C11 | `^r` toggle alternate reference | Compare alternate render when it differs | Occasional | Global; always listed |
 | C12 | `PgUp`/`PgDn` scroll context; `F2` toggle LLM analysis | Read context and analysis | As needed / occasional | Global; targets context pane |
-| C13 | `Ctrl+O` queue; then `f`, `/`, `j/k`, `Enter`, `Esc` | Browse, filter, and jump the queue | Between snapshots, occasional | Global; modal with explicit cancel |
-| C14 | `Ctrl+C`/`Esc` quit; prompt `s`/`d`/`Esc` | Finish or abort safely | Once per session / rare abort | Global; modal only when dirty; `Esc` contextual |
-| C15 | `Ctrl+D` clear current draft | Reset current in-memory draft | Rare | Global immediate (no prompt) |
-| C16 | `Ctrl+K` / `Ctrl+T` create in-memory snapshot | Secondary capture path | Rare | Global; listed under extra/advanced |
+| C13 | `^o` queue; then `f`, `/`, `j/k`, `Enter`, `Esc` | Browse, filter, and jump the queue | Between snapshots, occasional | Global; modal with explicit cancel |
+| C14 | `^c`/`Esc` quit; prompt `s`/`d`/`Esc` | Finish or abort safely | Once per session / rare abort | Global; modal only when dirty; `Esc` contextual |
+| C15 | `^d` clear current draft | Reset current in-memory draft | Rare | Global immediate (no prompt) |
+| C16 | `^k` / `^t` create in-memory snapshot | Secondary capture path | Rare | Global; listed under extra/advanced |
 
 ## Information hierarchy
 
@@ -168,7 +168,7 @@ key behavior lives in [`SNAPSHOT_REVIEW.md` §5.2](SNAPSHOT_REVIEW.md#52-image-f
 and [§5.3](SNAPSHOT_REVIEW.md#53-note-editor-focus).
 
 Modal keys are explicit. Quit flows prompt when there are dirty drafts (save
-all / discard all / stay) instead of silently dropping work; `Ctrl+D` is a
+all / discard all / stay) instead of silently dropping work; `^d` is a
 separate, intentional immediate clear of the current snapshot's draft.
 
 ## Hierarchical UI model
@@ -221,7 +221,7 @@ U0 Screen (terminal W x H)
 | U3 Note editor | Full width; height `(H/3).clamp(4, 12)` capped to leave status row and controls block | Focus border, cursor, and `[editing]` label when active; dimmed strongly in image focus | Always reserved and bounded; cursor only in note focus |
 | U4 Status/notification row | Fixed 1 row, full width | Color by info/success/warning/error level; wording carries meaning too | Always; fixed priority: notification, selected-region detail, persistent save result, legend if overlays are on, else blank |
 | U5 Controls block | Full width at bottom; one or more wrapped rows | Low-weight chrome; first row uses focus color and focus/kind wording | Always; every non-modal control token shown, wrapped between tokens, never truncated |
-| U6 Modal layer | Centered box width-clamped to terminal; overlays only its box area | Opaque modal box drawn above the working layout; title/border and explicit choices | Queue modal on `Ctrl+O`; quit prompt only when quitting with dirty sessions; both offer an explicit cancel path and clip within the terminal |
+| U6 Modal layer | Centered box width-clamped to terminal; overlays only its box area | Opaque modal box drawn above the working layout; title/border and explicit choices | Queue modal on `^o`; quit prompt only when quitting with dirty sessions; both offer an explicit cancel path and clip within the terminal |
 
 ### Visibility by mode or situation
 
@@ -234,7 +234,7 @@ U0 Screen (terminal W x H)
 | Context column fits vs narrow/short | U2.3 shows STATUS, SNAPSHOT NOTES (`(no notes)` if empty), REGIONS when present, and LLM ANALYSIS when present | Column omitted when thresholds fail; LLM collapsed by default; scroll with `PgUp`/`PgDn`; image takes full width when omitted |
 | Overlays on vs off (`m`) | On: red/green region tints, numbered `N:B`/`N:G` labels, selected outline, legend | Off: region tints/labels/legend hidden; active creation preview and status/editor behavior remain |
 | Active region gesture | Creation: cyan preview with next-number label; move/resize: live committed geometry with selected styling | Pointer capture clamps to nearest in-pane square; crop stays anchored; `Esc` cancels region geometry and resets pan |
-| Alternate reference or expanded LLM | `Ctrl+R` swaps reference content/label/metrics when alternate differs; `F2` expands muted analysis lines | Layout does not change; LLM collapsed shows only a hidden-line count |
+| Alternate reference or expanded LLM | `^r` swaps reference content/label/metrics when alternate differs; `F2` expands muted analysis lines | Layout does not change; LLM collapsed shows only a hidden-line count |
 | Dirty or notification state | Title dirty markers and queue rows update; U4 shows the highest-priority notification or persistent save result | Warnings/errors persist; save confirmation remains as last result; lower status entries wait behind higher priorities |
 | Queue or quit modal | U6.1 queue list/filter/jump or U6.2 dirty-quit choices appear centered above U1-U5 | Underlying working layout stays in place outside the box; explicit cancel returns without mutating drafts |
 | Narrow or short terminal | Panes choose side-by-side or stacked by visible frame area; controls wrap; modals clamp | U2.3 drops first; U1 sheds trailing segments; U3 height caps so U4 and U5 stay visible |
@@ -265,7 +265,7 @@ Command traceability:
 | C1-C3, C14 | U5 plus global dispatch; focus cues in U1, U3, U5 | Primary flow keys work from either focus and are always listed; quit prompts only when dirty and keeps an escape path |
 | C4-C6, C8-C10 | U2.2 gestures and U5; image-focus dispatch | Geometry actions use plain drags/keys, creation kind is visible on U5 first line, and image-only keys do not fire in note focus |
 | C7 | U3 and U5 type hint | Note focus routes letters to the text buffer; editor cursor/border and `[editing]` make the target unambiguous |
-| C11, C12, C15, C16 | U5 plus U2.3 for context scrolling/analysis | Global/secondary commands stay listed; `F2`/paging operate on U2.3; `Ctrl+D` is explicitly immediate rather than a hidden modal |
+| C11, C12, C15, C16 | U5 plus U2.3 for context scrolling/analysis | Global/secondary commands stay listed; `F2`/paging operate on U2.3; `^d` is explicitly immediate rather than a hidden modal |
 | C13 | U6.1 and U5 | Queue browsing is modal and on demand; filter/search/selection keys live with the modal; `Esc` cancels it |
 
 Design checks for future changes:
@@ -321,11 +321,13 @@ There is no hidden help mode. Every non-modal control is shown in a compact
 block at the bottom, wrapped between readable tokens to fit the terminal width.
 Its first line starts with the current focus and, in image focus, the active
 creation kind (`new:bad`/`new:good`), so the same row answers "what can I
-press?" and "where am I typing / what will a drag create?". The block is
-generated from the single keymap registry shared with keyboard dispatch and
-`--help`; contract tests verify every advertised keyboard key maps to its
-command. Mouse-gesture hints come from the same registry, while their dispatch
-lives in the gesture handler.
+press?" and "where am I typing / what will a drag create?". Key hints use `^`
+as shorthand for Ctrl and letter case respects Shift: `^s` is Ctrl+s and `^S`
+is Ctrl+Shift+S. This is keybinding notation, not byte-code caret notation.
+The block is generated from the single keymap registry shared with keyboard
+dispatch and `--help`; contract tests verify every advertised keyboard key maps
+to its command. Mouse-gesture hints come from the same registry, while their
+dispatch lives in the gesture handler.
 
 ## Status, errors, and modality
 
@@ -378,7 +380,7 @@ lives in the gesture handler.
 - **Drafts and quitting.** Navigation preserves every snapshot's draft and
   session state, including hidden sessions; dirty state is shown in the title
   and queue. Quitting (or advancing past the last fixture) with any dirty
-  session prompts to save all, discard all, or stay. `Ctrl+D` intentionally
+  session prompts to save all, discard all, or stay. `^d` intentionally
   clears only the current snapshot's draft immediately.
 - **Gestures and overlapping regions.** Zero-movement clicks and drags do not
   mutate geometry or push undo; middle-click deletion is immediate. Pointer

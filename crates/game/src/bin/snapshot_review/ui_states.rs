@@ -688,9 +688,10 @@ mod tests {
             let second = render_plain(def.name).unwrap();
             assert_eq!(first, second, "state {} is not deterministic", def.name);
             assert!(first.contains("FOCUS"), "state {} lacks focus heading", def.name);
-            assert!(first.contains("Ctrl+S:save & next"), "state {} lacks controls", def.name);
-            assert!(first.contains("Ctrl+P:prev"), "state {} lacks previous control", def.name);
-            assert!(!first.contains("Ctrl+B:"), "state {} still advertises tmux Ctrl-B", def.name);
+            assert!(first.contains("^s:save & next"), "state {} lacks controls", def.name);
+            assert!(first.contains("^p:prev"), "state {} lacks previous control", def.name);
+            assert!(!first.contains("^b:"), "state {} still advertises tmux ^b", def.name);
+            assert!(!first.contains("Ctrl+"), "state {} still uses Ctrl+ key notation", def.name);
             assert!(!first.contains("F1:"), "state {} still advertises F1", def.name);
         }
     }

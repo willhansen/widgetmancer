@@ -57,7 +57,7 @@ A self-snapshot has `review.json.kind == "self_snapshot"` and needs only
   - open: saved capture (`capture`)
   - solved with valid archive: `approved`
   - solved without valid archive: `unapproved candidate`
-- **Alternate reference** (`Ctrl+R`, only toggles when it differs)
+- **Alternate reference** (`^r`, only toggles when it differs)
   - open with prior archive: `last-approved`
   - solved with archive: `candidate` when it differs from approved
 
@@ -110,8 +110,8 @@ numbers treated as missing.
 ### 2.4 Approved flag vs archive approval
 
 Both concepts still exist as derived state, but there is **one primary action**:
-`Ctrl+S` saves/submits **and advances** to the next fixture (staying on the
-last). `Ctrl+G` is not used.
+`^s` saves/submits **and advances** to the next fixture (staying on the
+last). `^g` is not used.
 
 - **Approved flag** (`a` in image focus; `flag:true/false` in title;
   `Approved flag:` in document): lifecycle/submission flag. New/in-memory
@@ -120,9 +120,9 @@ last). `Ctrl+G` is not used.
   auto-approve empty open snapshots (solved snapshots default true).
 - **Archive approval** (`Archive approval:` in document): writes the archival
   approved copy and `approval.json` entry for the displayed current render +
-  regions. `Ctrl+S` commits archive approval whenever an approved game snapshot
+  regions. `^s` commits archive approval whenever an approved game snapshot
   is saved (in-memory or existing); self-snapshots have no archive. Legacy
-  manifest `note` metadata remains load-compatible/read-only. `Ctrl+S`
+  manifest `note` metadata remains load-compatible/read-only. `^s`
   writes/moves approved snapshots to `snapshots/solved/` and non-approved
   snapshots under `snapshots/`.
 - The save confirmation is rendered immediately and the latest result persists
@@ -133,7 +133,7 @@ last). `Ctrl+G` is not used.
 
 - Fixture writes are owned by `store.rs`: temp + sync + rename for files,
   parent-directory sync, and atomic directory staging/moves where supported.
-- `Ctrl+S` holds `snapshots/.snapshot_review.lock` (PID + Linux process start
+- `^s` holds `snapshots/.snapshot_review.lock` (PID + Linux process start
   token; dead/recycled PIDs and aged corrupt locks are stale; live holders
   block). This is the only write lock.
 - In-memory snapshots are staged in `.tmp-*`, approved inside the staging dir,
@@ -149,26 +149,26 @@ last). `Ctrl+G` is not used.
 
 ## 3. Navigation, drafts, undo, and quitting
 
-- Queue order and drafts are in memory. `Ctrl+N`/`Ctrl+P` preserve each
+- Queue order and drafts are in memory. `^n`/`^p` preserve each
   snapshot's note draft, selected region, document scroll, overlay state,
   alternate-reference state, and view pan; navigating to a different snapshot
   starts from its own session state (default unpanned), and approval resets the
   current pan.
-- Regions and notes remain **dirty** until saved (`Ctrl+S`), approved, or
-  discarded (`Ctrl+D` clears current draft). Title and queue show
+- Regions and notes remain **dirty** until saved (`^s`), approved, or
+  discarded (`^d` clears current draft). Title and queue show
   `DIRTY(note,regions)`.
 - Undo (`u`, image focus) covers region create/delete/move/resize. Selection
   clicks and zero-movement drags do not create undo entries; cancelling a drag
   with `Esc` restores the original geometry and removes its undo entry. Undo
   stacks clear on save, approval, and discard; they are capped at 32 entries.
-- `Ctrl+N` on the last fixture exits when clean. If there are dirty visible or
+- `^n` on the last fixture exits when clean. If there are dirty visible or
   hidden sessions, it opens the quit prompt instead of exiting.
-- Quit (`Ctrl+C`, `Esc`) with any dirty session opens a prompt:
+- Quit (`^c`, `Esc`) with any dirty session opens a prompt:
   - `s`: save **all** dirty snapshots, then quit (outcomes appear in the exit
     summary)
   - `d`: discard all drafts and quit
   - `Esc` / quit keys: stay
-- `Ctrl+D` clears only the current snapshot's in-memory draft.
+- `^d` clears only the current snapshot's in-memory draft.
 
 ## 4. Screen anatomy
 
@@ -228,20 +228,24 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 
 | Key | Action |
 |---|---|
-| `Ctrl+S` | save/submit and advance (`review.json`, note, move, archive approval; stays on last) |
-| `Ctrl+N` / `Ctrl+P` | next / previous snapshot (last dirty prompts) |
-| `Ctrl+O` | queue overlay (filter, jump) |
-| `Ctrl+C` / `Esc` | quit (dirty prompt) |
-| `Ctrl+D` | clear current draft |
+| `^s` | save/submit and advance (`review.json`, note, move, archive approval; stays on last) |
+| `^n` / `^p` | next / previous snapshot (last dirty prompts) |
+| `^o` | queue overlay (filter, jump) |
+| `^c` / `Esc` | quit (dirty prompt) |
+| `^d` | clear current draft |
 | `Tab` | toggle image / note-editor focus |
 | `F2` | expand / collapse LLM analysis |
 | `PgUp` / `PgDn` | scroll context pane |
-| `Ctrl+K` / `Ctrl+T` | create in-memory game snapshot / self-snapshot (secondary) |
-| `Ctrl+R` | toggle alternate reference when available (secondary) |
+| `^k` / `^t` | create in-memory game snapshot / self-snapshot (secondary) |
+| `^r` | toggle alternate reference when available (secondary) |
 
-`Ctrl-P` is previous (readline-style) and `Ctrl-B` is intentionally unbound so
-tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
+`^p` is previous (readline-style) and `^b` is intentionally unbound so
+tmux's default prefix does not collide; quit uses only `^c` and contextual
 `Esc` (no redundant quit chord).
+
+Key notation: `^x` is shorthand for Ctrl+x and letter case respects Shift
+(`^X` is Ctrl+Shift+x). This is keybinding notation, not standard caret
+notation for ASCII control bytes.
 
 ### 5.2 Image focus
 
@@ -283,7 +287,7 @@ not the approved flag.
 
 ### 5.4 Modals
 
-- Queue overlay (`Ctrl+O`): cached entry lines; `f` cycles
+- Queue overlay (`^o`): cached entry lines; `f` cycles
   `all → review-needed → dirty → approved`; `/` enters numeric jump search
   (`Enter` jumps, `Esc` exits search and keeps the overlay); `j/k` or arrows
   select; `Enter` opens; `Esc` closes.
@@ -386,7 +390,7 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   modal wrapping, parallel load ordering, persisted region-number history, and
   UI state snapshot rendering/verify/approval flow.
 - PTY tests (`crates/game/tests/snapshot_review_tui.rs`): note typing/save,
-  immediate Ctrl+S redraw/confirmation, focus-dependent hotkeys, raw SGR
+  immediate ^s redraw/confirmation, focus-dependent hotkeys, raw SGR
   left/right-button mouse gestures and `g`-toggle good creation (region persistence and pan reset),
   compact always-visible controls block/F2 analysis, last-golden save, previous
   navigation, queue overlay, clean resize/exit; the shared PTY harness parses

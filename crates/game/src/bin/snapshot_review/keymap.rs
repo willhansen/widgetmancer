@@ -71,14 +71,15 @@ const GROUPS: &[&str] = &[
 
 pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "Tab", action: "toggle image / snapshot-note focus", label: "Tab:focus", commands: &[Command::Focus], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+S", action: "save/submit snapshot and advance (stays on last)", label: "Ctrl+S:save & next", commands: &[Command::SaveAndNext], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+N", action: "next snapshot (drafts stay in memory)", label: "Ctrl+N:next", commands: &[Command::Next], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+P", action: "previous snapshot", label: "Ctrl+P:prev", commands: &[Command::Previous], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+O", action: "queue list / filters / jump", label: "Ctrl+O:queue", commands: &[Command::Queue], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+C", action: "quit (dirty snapshots prompt save-all / discard-all)", label: "Ctrl+C:quit", commands: &[Command::Quit], group: "Navigate & save" },
+    // `^x` is shorthand for Ctrl+x; case respects Shift (`^X` = Ctrl+Shift+x).
+    KeyHint { key: "^s", action: "save/submit snapshot and advance (stays on last)", label: "^s:save & next", commands: &[Command::SaveAndNext], group: "Navigate & save" },
+    KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", label: "^n:next", commands: &[Command::Next], group: "Navigate & save" },
+    KeyHint { key: "^p", action: "previous snapshot", label: "^p:prev", commands: &[Command::Previous], group: "Navigate & save" },
+    KeyHint { key: "^o", action: "queue list / filters / jump", label: "^o:queue", commands: &[Command::Queue], group: "Navigate & save" },
+    KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", label: "^c:quit", commands: &[Command::Quit], group: "Navigate & save" },
     KeyHint { key: "Esc", action: "cancel drag/modal/search, reset pan, or quit", label: "Esc:cancel/reset/quit", commands: &[Command::Quit], group: "Navigate & save" },
     KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+D", action: "clear current in-memory draft", label: "Ctrl+D:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
+    KeyHint { key: "^d", action: "clear current in-memory draft", label: "^d:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
     KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", label: "L-drag:new/move/resize", commands: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", label: "R-drag:pan", commands: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", label: "M-click:delete", commands: &[], group: "Mouse" },
@@ -89,9 +90,9 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "a", action: "toggle approved lifecycle flag", label: "a:approved flag", commands: &[Command::ToggleApproved], group: "Image & regions" },
     KeyHint { key: "m", action: "toggle region overlays", label: "m:overlay", commands: &[Command::ToggleOverlay], group: "Image & regions" },
     KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", label: "g:new=bad/good", commands: &[Command::ToggleCreateKind], group: "Image & regions" },
-    KeyHint { key: "Ctrl+R", action: "toggle alternate reference when it differs", label: "Ctrl+R:alt ref", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
-    KeyHint { key: "Ctrl+K", action: "create in-memory game snapshot from current render", label: "Ctrl+K:new game", commands: &[Command::NewGame], group: "Extra / advanced" },
-    KeyHint { key: "Ctrl+T", action: "create reviewer terminal self-snapshot", label: "Ctrl+T:self snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
+    KeyHint { key: "^r", action: "toggle alternate reference when it differs", label: "^r:alt ref", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
+    KeyHint { key: "^k", action: "create in-memory game snapshot from current render", label: "^k:new game", commands: &[Command::NewGame], group: "Extra / advanced" },
+    KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", label: "^t:self snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
     KeyHint { key: "F2", action: "expand / collapse LLM analysis in the context pane", label: "F2:analysis", commands: &[Command::ToggleAnalysis], group: "Extra / advanced" },
 ];
 
@@ -166,7 +167,8 @@ pub(crate) fn usage_text() -> String {
          omit leading zeros and resolve to open snapshots first, then\n\
          snapshots/solved/. With no target (or --all) every open snapshot is\n\
          reviewed in turn; `goldens` opens solved goldens. `--fresh` ignores saved\n\
-         queue position/reviewed state.\n\n",
+         queue position/reviewed state.\n\n\
+         Notation: ^x = Ctrl+x; letter case respects Shift (^X = Ctrl+Shift+x).\n\n",
     );
     for group in GROUPS {
         let hints: Vec<&KeyHint> = KEY_HINTS.iter().filter(|hint| hint.group == *group).collect();
@@ -191,11 +193,11 @@ mod tests {
         let key = |c| InputEvent::Key(Key::Char(c));
         match hint.key {
             "Tab" => vec![(key('\t'), Command::Focus)],
-            "Ctrl+S" => vec![(InputEvent::Key(Key::Ctrl('s')), Command::SaveAndNext)],
-            "Ctrl+N" => vec![(InputEvent::Key(Key::Ctrl('n')), Command::Next)],
-            "Ctrl+P" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
-            "Ctrl+O" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
-            "Ctrl+C" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
+            "^s" => vec![(InputEvent::Key(Key::Ctrl('s')), Command::SaveAndNext)],
+            "^n" => vec![(InputEvent::Key(Key::Ctrl('n')), Command::Next)],
+            "^p" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
+            "^o" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
+            "^c" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
             "F2" => vec![(InputEvent::Key(Key::F(2)), Command::ToggleAnalysis)],
             "x/Delete" => vec![
                 (key('x'), Command::DeleteRegion),
@@ -213,10 +215,10 @@ mod tests {
                 (InputEvent::Key(Key::PageUp), Command::PageUp),
                 (InputEvent::Key(Key::PageDown), Command::PageDown),
             ],
-            "Ctrl+D" => vec![(InputEvent::Key(Key::Ctrl('d')), Command::ClearDraft)],
-            "Ctrl+R" => vec![(InputEvent::Key(Key::Ctrl('r')), Command::ToggleAlternate)],
-            "Ctrl+K" => vec![(InputEvent::Key(Key::Ctrl('k')), Command::NewGame)],
-            "Ctrl+T" => vec![(InputEvent::Key(Key::Ctrl('t')), Command::NewSelf)],
+            "^d" => vec![(InputEvent::Key(Key::Ctrl('d')), Command::ClearDraft)],
+            "^r" => vec![(InputEvent::Key(Key::Ctrl('r')), Command::ToggleAlternate)],
+            "^k" => vec![(InputEvent::Key(Key::Ctrl('k')), Command::NewGame)],
+            "^t" => vec![(InputEvent::Key(Key::Ctrl('t')), Command::NewSelf)],
             "Esc" => vec![(InputEvent::Key(Key::Esc), Command::Quit)],
             _ => Vec::new(),
         }
@@ -280,6 +282,19 @@ mod tests {
         let editor = controls_lines(120, false, false).join("\n");
         assert!(editor.contains("NOTE EDITOR FOCUS"));
         assert!(editor.contains("g:new=bad/good"));
+    }
+
+    #[test]
+    fn controls_use_caret_shorthand_with_case_for_shift() {
+        let image = controls_lines(120, true, false).join("\n");
+        assert!(image.contains("^s:save & next"));
+        assert!(image.contains("^n:next"));
+        assert!(image.contains("^p:prev"));
+        assert!(!image.contains("Ctrl+"));
+        let help = usage_text();
+        assert!(help.contains("Notation: ^x = Ctrl+x; letter case respects Shift (^X = Ctrl+Shift+x)."));
+        assert!(help.contains("  ^s "));
+        assert!(!help.contains("  Ctrl+"));
     }
 
     #[test]

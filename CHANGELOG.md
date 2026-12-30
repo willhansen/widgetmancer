@@ -9,6 +9,16 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Switch snapshot review keybinding display to ^ shorthand
+
+### tooling: switch snapshot review keybinding display to ^ shorthand
+
+- Replaced `Ctrl+<letter>` labels in the snapshot review controls block, `--help`, notifications, editor label, README, and snapshot-review docs with `^<letter>` shorthand: unshifted letters are lowercase (`^s` = Ctrl+s), while case carries Shift (`^S` = Ctrl+Shift+S) as keybinding notation rather than byte-code caret notation.
+- Added a `--help` notation note and a keymap contract test; updated PTY/UI-state assertions and regenerated the 8 named UI state snapshots. At 80 columns the controls block wraps to 5 rows instead of 6, returning one row to the evidence area.
+- Tests: `cargo test --workspace --features game/debug-tools` and `./snapshot-review ui-states verify` pass.
+
+---
+
 ## 2026-12-30 — Model snapshot review UI priorities and hierarchy
 
 ### docs(tooling): model snapshot review UI priorities and hierarchy

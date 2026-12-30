@@ -33,8 +33,8 @@ golden regions, warnings, and `analysis.md` appear in a scrollable column
 
 Editing keys are the standard line-editor keys (characters, `Enter`,
 `Backspace`/`Delete`, arrows, `Home`/`End`), shared with the in-game report
-overlay. `Ctrl+S` appends the snapshot note to `notes.md` and stays on the
-snapshot; an empty note or missing `notes.md` is skipped. `Ctrl+P` cancels.
+overlay. `^s` appends the snapshot note to `notes.md` and stays on the
+snapshot; an empty note or missing `notes.md` is skipped. `^p` cancels.
 
 A saved note is appended as:
 
