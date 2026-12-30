@@ -435,7 +435,8 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   `snapshot_review ui-states verify`; approve reviewed states with
   `snapshot_review ui-states bless <name> --reviewer <name> --note <what>`.
   `snapshot_review ui-states show <name>` renders truecolor for human review
-  (`--plain` for text). Because the controls block appears in every state, a
+  (`--plain` for text); `show --all` (or multiple names) prints states with
+  headers one after another in list order for sequential review. Because the controls block appears in every state, a
   control-copy change touches all fixtures: inspect the per-state diff (or
   bless only affected states) rather than treating `ui-states bless --all` as a
   blind refresh.

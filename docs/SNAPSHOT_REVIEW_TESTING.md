@@ -43,7 +43,8 @@ structural assertions for performance).
    `regions-recreate-two`, `region-delete`, `note-replace-confirm`,
    `note-delete-confirm`, `delete-snapshot-confirm`, `queue-after-delete`,
    `narrow-long-context`. `verify` runs in tests and fails on layout/copy drift;
-   `show <name>` renders truecolor for human inspection; `bless <name>
+   `show <name>` renders truecolor for human inspection (or `show --all` /
+   multiple names to print them sequentially with headers); `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record
    (`approvals.json`), and stale approvals fail verification. Colors/focus
    dimming are additionally pinned by cell-style unit tests.

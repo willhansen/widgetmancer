@@ -9,6 +9,14 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Show snapshot review UI states sequentially
+
+### tooling: show snapshot review UI states sequentially
+
+- Extended `snapshot_review ui-states show` to accept multiple state names or `--all`, printing each state with its description header one after another in list order (`--plain` still available).
+- Updated the CLI parser/usage, integration coverage, and snapshot-review docs; all 17 states now print sequentially with `./snapshot-review ui-states show --all`.
+- Tests: `cargo test --workspace --features game/debug-tools` and `./snapshot-review ui-states verify` pass.
+
 ## 2026-12-30 — Complete snapshot review workflow, cleanup, context, and prominence work
 
 ### tooling: complete snapshot review workflow, cleanup, context, and prominence work

@@ -70,4 +70,17 @@ fn ui_states_list_and_show_work_through_the_cli() {
     assert!(ansi.status.success());
     let ansi_text = String::from_utf8_lossy(&ansi.stdout);
     assert!(ansi_text.contains("\x1b[48;2;"), "show should emit truecolor by default");
+
+    let all = run(&["ui-states", "show", "--all", "--plain"]);
+    assert!(all.status.success());
+    let all_text = String::from_utf8_lossy(&all.stdout);
+    for name in ["image-focus-clean", "narrow-long-context", "delete-snapshot-confirm"] {
+        assert!(
+            all_text.contains(&format!("=== {name} (")),
+            "show --all omitted {name}"
+        );
+    }
+    let first = all_text.find("=== image-focus-clean (");
+    let last = all_text.find("=== narrow-long-context (");
+    assert!(first.is_some() && last.is_some() && first < last, "states should print in list order");
 }

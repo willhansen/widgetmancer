@@ -683,7 +683,7 @@ pub(crate) fn utc_date_from_unix_secs(secs: u64) -> String {
 
 pub(crate) enum UiStatesCli {
     List,
-    Show { name: String, plain: bool },
+    Show { names: Vec<String>, all: bool, plain: bool },
     Verify { dir: PathBuf },
     Bless {
         names: Vec<String>,
@@ -742,14 +742,17 @@ pub(crate) fn parse_cli(args: &[String]) -> Result<UiStatesCli, String> {
     match command {
         "list" => Ok(UiStatesCli::List),
         "show" => {
-            let name = positional
-                .first()
-                .cloned()
-                .ok_or_else(|| "ui-states show requires a state name".to_string())?;
-            if positional.len() > 1 {
-                return Err("ui-states show takes one state name".to_string());
+            if all && !positional.is_empty() {
+                return Err("ui-states show accepts either --all or state names".to_string());
             }
-            Ok(UiStatesCli::Show { name, plain })
+            if !all && positional.is_empty() {
+                return Err("ui-states show requires state names or --all".to_string());
+            }
+            Ok(UiStatesCli::Show {
+                names: positional,
+                all,
+                plain,
+            })
         }
         "verify" => Ok(UiStatesCli::Verify { dir }),
         "bless" => {
@@ -774,7 +777,7 @@ pub(crate) fn parse_cli(args: &[String]) -> Result<UiStatesCli, String> {
 fn ui_states_usage() -> String {
     format!(
         "Usage: snapshot_review ui-states list\n\
-         \x20      snapshot_review ui-states show <name> [--plain]\n\
+         \x20      snapshot_review ui-states show (<name>... | --all) [--plain]\n\
          \x20      snapshot_review ui-states verify [--dir DIR]\n\
          \x20      snapshot_review ui-states bless (<name>... | --all) [--dir DIR] [--reviewer NAME --note TEXT]\n\
          Default DIR: {DEFAULT_DIR}"
@@ -799,15 +802,40 @@ fn execute(cli: UiStatesCli) -> Result<std::process::ExitCode, String> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
-        UiStatesCli::Show { name, plain } => {
-            let text = if plain {
-                render_plain(&name)?
+        UiStatesCli::Show { names, all, plain } => {
+            let selected: Vec<&UiStateDef> = if all {
+                UI_STATES.iter().collect()
             } else {
-                render_ansi(&name)?
+                names
+                    .iter()
+                    .map(|name| {
+                        state_def(name).ok_or_else(|| format!("unknown UI state '{name}'"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
             };
+            let multiple = selected.len() > 1 || all;
             let mut out = std::io::stdout();
-            out.write_all(text.as_bytes())
-                .map_err(|error| format!("could not write stdout: {error}"))?;
+            for (index, def) in selected.iter().enumerate() {
+                if multiple {
+                    if index > 0 {
+                        out.write_all(b"\n")
+                            .map_err(|error| format!("could not write stdout: {error}"))?;
+                    }
+                    writeln!(
+                        out,
+                        "=== {} ({}x{}) {} ===",
+                        def.name, def.width, def.height, def.description
+                    )
+                    .map_err(|error| format!("could not write stdout: {error}"))?;
+                }
+                let text = if plain {
+                    render_plain(def.name)?
+                } else {
+                    render_ansi(def.name)?
+                };
+                out.write_all(text.as_bytes())
+                    .map_err(|error| format!("could not write stdout: {error}"))?;
+            }
             Ok(std::process::ExitCode::SUCCESS)
         }
         UiStatesCli::Verify { dir } => {
@@ -1008,8 +1036,11 @@ mod tests {
         let show = parse_cli(&["show".into(), "queue-modal".into(), "--plain".into()]).unwrap();
         assert!(matches!(
             show,
-            UiStatesCli::Show { ref name, plain: true } if name == "queue-modal"
+            UiStatesCli::Show { ref names, plain: true, all: false } if names == &vec!["queue-modal".to_string()]
         ));
+        let all_show = parse_cli(&["show".into(), "--all".into()]).unwrap();
+        assert!(matches!(all_show, UiStatesCli::Show { all: true, .. }));
+        assert!(parse_cli(&["show".into(), "--all".into(), "queue-modal".into()]).is_err());
         let verify = parse_cli(&["verify".into(), "--dir".into(), "/tmp/x".into()]).unwrap();
         assert!(matches!(verify, UiStatesCli::Verify { dir } if dir == Path::new("/tmp/x")));
         assert!(parse_cli(&[]).is_err());
