@@ -93,35 +93,35 @@ resuming the last position; `--fresh` ignores saved state.
 
 Keys:
 
-- `Ctrl+S` — save the note to `notes.md` under a dated header and stay (empty
-  notes/no `notes.md` write nothing).
-- `Ctrl+N` / `Ctrl+B` — next / previous fixture; unsaved note or region edits
-  prompt before being discarded.
-- `Ctrl+G` — open golden approval confirmation (solved only). It shows the
-  active reference, gated/known-bad/ignored diff breakdown, region counts, and
-  optional approval note. `Ctrl+G` confirms approve & next (staying on the last
-  fixture); `s` approves & stays; `n` edits the approval note; `Esc` cancels.
-  The approval note is preloaded from the latest approval. Approval is transactional
-  (archived copy → approval manifest → `screen.txt`) and refreshes the view.
+- `Ctrl+S` — single save/submit action: writes `snapshot/review.json`, appends
+  a non-empty note to `notes.md`, moves approved snapshots to `snapshots/solved/`
+  and commits archive approval for approved game snapshots.
+- `Ctrl+N` / `Ctrl+B` — next / previous fixture; drafts stay in memory. On the
+  last fixture with dirty drafts it opens the quit prompt instead of exiting.
+- `Ctrl+O` — queue overlay with filters, issue jumps, and resuming position;
+  `--fresh` ignores saved state.
 - `Ctrl+R` — toggle the alternate reference (`candidate`/`last-approved`) when
   it differs.
-- `Tab` / click — switch focus between image/regions and the note editor.
-- Image focus (golden): drag to create a `bad` region; `g`/`b`/`i` mark the
-  selected region good/bad/ignore; `x`/Backspace/Delete or right-click removes;
-  `[`/`]` cycle selection; `e` edits region note/link; `m` toggles committed
-  overlays (live drag previews stay visible).
-- `PageUp`/`PageDown` — scroll the issue document.
-- `Ctrl+P` / `Ctrl+C` / `Esc` — cancel a modal or quit (guarding unsaved edits).
+- `Tab` / click — switch focus between image/regions and the snapshot-note
+  editor; `PageUp`/`PageDown` scroll the context column.
+- Image focus: left-drag empty area creates a numbered `bad` region; drag a
+  selected region interior to move or its border to resize; right-drag creates
+  a `good` overlay mask over bad area; `x`/Backspace/Delete or middle-click
+  removes; `[`/`]` cycles; `e` edits note/link; `u` undoes; `a` toggles the
+  approved flag; `m` toggles overlays.
+- `Ctrl+P` / `Ctrl+C` / `Esc` — quit or cancel a modal; dirty quit prompts
+  offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
+  stay.
+- `Ctrl+D` clears the current draft; `Ctrl+K`/`Ctrl+T` create in-memory game
+  or self snapshots.
 
-Region semantics: `good` regions are affirmative annotations whose diffs still
-fail verification; `bad` regions are known tolerated defects (differences are
-reported as known-bad and do not fail; linked issue optional); `ignore` regions
-exclude differences entirely. Overlaps resolve `ignore` > `bad` > `good`. The
-title shows reference/approval state, diff breakdown, candidate delta, focus,
-region counts, overlay state, and `DIRTY(note/regions)`.
+Region semantics: the default plane is golden/gated. `bad` regions are known
+tolerated defects (differences count as known-bad and do not fail); `good`
+overlay cutouts mask bad area back to golden. Region numbers are stable and
+their history is persisted in `review.json` (`max_region_number`).
 
 See [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md) for the CLI,
-screen anatomy, complete key map, user stories, and sync invariants.
+module layout, screen anatomy, complete key map, and verification.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
 command is `cargo run -p game --features debug-tools --bin snapshot_review --`.

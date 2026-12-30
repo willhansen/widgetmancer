@@ -1,5 +1,5 @@
 //! Shared terminal-UI widgets used by the in-game report overlay (`report.rs`)
-//! and the standalone issue review tool (`bin/snapshot_review.rs`).
+//! and the standalone issue review tool (`bin/snapshot_review/main.rs`).
 //!
 //! These are deliberately free of any `Game`/gameplay coupling so the review
 //! tool can reuse them without pulling in the `report` feature or the game
@@ -299,6 +299,18 @@ fn move_visual_end(buffer: &mut TextBuffer, width: usize) {
         chunk_start + width - 1
     };
     buffer.col = end_col;
+}
+
+/// Soft-wrapped visual rows for a buffer plus the cursor's visual position.
+/// Used by modal text fields so they wrap and show the real cursor instead of
+/// clipping a single logical line.
+pub fn wrapped_text_rows(buffer: &TextBuffer, width: usize) -> (Vec<String>, (usize, usize)) {
+    let (rows, _origins, cursor_row, cursor_col) = wrap_editor_rows(buffer, width);
+    let lines = rows
+        .into_iter()
+        .map(|row| row.into_iter().map(|(character, _)| character).collect())
+        .collect();
+    (lines, (cursor_row, cursor_col))
 }
 
 /// A blank cell for parts of a region a translated frame does not cover.
@@ -654,6 +666,22 @@ mod tests {
         let mut focused: HashMap<(u16, u16), Glyph> = HashMap::new();
         draw_editor_pane_with_focus(&mut focused, rect, &buffer, "edit", colors, true);
         assert_eq!(focused.get(&(1, 1)).unwrap().bg_color, colors.cursor_bg);
+    }
+
+    #[test]
+    fn wrapped_text_rows_wrap_and_report_the_visual_cursor() {
+        let mut buffer = TextBuffer::new();
+        for c in "abcdefghij".chars() {
+            buffer.insert_char(c);
+        }
+        buffer.col = 8;
+        let (rows, cursor) = wrapped_text_rows(&buffer, 6);
+        assert_eq!(rows, vec!["abcdef", "ghij"]);
+        assert_eq!(cursor, (1, 2));
+        buffer.insert_newline();
+        let (rows, cursor) = wrapped_text_rows(&buffer, 6);
+        assert!(rows.iter().any(|row| row.contains('↵')));
+        assert!(cursor.0 < rows.len());
     }
 
     #[test]

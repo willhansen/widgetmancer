@@ -9,6 +9,52 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Split snapshot_review into modules, unify queue/approval, add derived cache
+
+### tooling: split snapshot_review into modules and unify the review model
+
+- Split the 6.9k-line `snapshot_review.rs` binary into `snapshot_review/{main,model,store,render,ui,keymap}.rs`: domain state/document/metrics in `model`, all fixture I/O/archive validation/lock/save transaction in `store`, pure layout/overlay/diff/wrap helpers in `render`, title/queue/modal rendering in `ui`, and a single key-hint table driving both controls and `--help` in `keymap`.
+- Unified open/golden CLI parsing and queue loading into one `run_review` path driven by `CliOptions`/`ReviewMode` and fixture-derived capabilities; duplicate open/solved detection still aborts before loading.
+- Removed the legacy `Ctrl+G` approval modal/note-editing flow. `Ctrl+S` is now the single save/submit action and always commits archive approval for approved game snapshots; legacy manifest notes remain read-compatible.
+- Added `SnapshotMetrics` as the shared derived view (diff breakdown, candidate delta/diff-vs-current, region counts) for title, panes, and queue rows, and moved modal geometry/form rendering to `ui.rs`; controls/help now come from one keymap table.
+- Persisted region-number history as `max_region_number` in `review.json` (written by the reviewer and in-game filing) so deleted numbers stay reserved across reloads.
+- Tightened archive loading to require `approved/screen-<hash>.txt` under the snapshot directory, added parent-directory sync after directory moves, and updated docs/README/AGENTS tests for the single-action workflow.
+
+---
+
+## 2026-12-30 — Harden snapshot review correctness, UI clarity, and performance
+
+### tooling: harden snapshot review correctness, UI clarity, and performance
+
+- Fixed dirty-last `Ctrl+N` data loss by routing it through the quit guard; quit
+  `s` now saves all dirty visible/hidden snapshots and reports every outcome.
+- Made saves transactional: in-memory approved snapshots are approved inside the
+  staged directory before one rename; existing saves preflight destination moves
+  and roll back notes/review/move on approval failure; `Ctrl+G` now takes the
+  save lock and reuses the displayed render instead of re-rendering.
+- Fixed the document status formatting bug so approved flag and archive approval
+  are shown separately, listed good overlay cutouts, and corrected stale labels.
+- Cleared/limited undo stacks properly, stopped selection clicks from creating
+  no-op undo entries, made metadata edits undoable, and allowed single-cell
+  region moves with frame-clamped drags.
+- Enforced duplicate open/solved snapshot ids as hard errors; validated archive
+  content hashes, filenames, and `saved_copy` path containment.
+- Hardened durability: parent-directory fsync after writes/moves, atomic state
+  saves, and PID+process-start lock tokens to reject recycled PIDs.
+- Improved UI clarity: responsive compact title/controls, ellipsized pane labels,
+  persistent warnings/errors, wrapped form-modal fields with real cursors and
+  pinned footer help, correct good-overlay cycle labels, and distinct
+  flag/archive wording.
+- Improved speed: parallel fixture rendering at startup, cached overlay tints,
+  diff classes, document wrapping, warnings, persisted-note state and queue
+  lines, plus row-major coalesced terminal output and SIGWINCH-driven resize
+  handling instead of idle polling.
+- Rewrote `docs/SNAPSHOT_REVIEW.md` for current behavior and added regression
+  tests for guards, rollback, duplicate ids, archive integrity, undo, clamp,
+  notifications, modals, parallel load order, and title/controls fit.
+
+---
+
 ## 2026-12-29 — Make cutouts movable/resizable and recover stale save locks
 
 ### tooling: add cutout move/resize handles and PID-based stale lock recovery

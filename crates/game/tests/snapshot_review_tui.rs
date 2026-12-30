@@ -233,7 +233,7 @@ fn golden_review_typing_and_backspace_edit_the_note() {
 }
 
 /// Golden review region creation through real mouse escape sequences: press,
-/// drag, release creates a numbered region, and Ctrl+G persists it.
+/// drag, release creates a numbered region, and Ctrl+S persists it.
 #[test]
 fn golden_review_mouse_drag_creates_a_persisted_region() {
     let snapshots = fixture("golden_drag", &["solved/0004"]);
@@ -246,9 +246,8 @@ fn golden_review_mouse_drag_creates_a_persisted_region() {
     pty.send(b"\x1b[<0;10;8M").unwrap();
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
-    // Confirm approval twice, then quit (approval clears dirty state).
-    pty.send(b"\x07").unwrap();
-    pty.send(b"\x07").unwrap();
+    // Save/submit commits the solved snapshot's regions and archive approval.
+    pty.send(SAVE).unwrap();
     pty.send(b"\x10").unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
@@ -281,9 +280,8 @@ fn golden_review_region_metadata_and_approve_stay() {
     pty.send(b"visible gap").unwrap();
     pty.send(b"\t").unwrap();
     pty.send(b"0042").unwrap();
-    pty.send(SAVE).unwrap();
-    pty.send(b"\x07").unwrap(); // open approval prompt
-    pty.send(b"s").unwrap(); // approve & stay
+    pty.send(SAVE).unwrap(); // apply metadata to draft
+    pty.send(SAVE).unwrap(); // save/submit snapshot + archive regions
     pty.send(b"\x10").unwrap(); // quit clean
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
@@ -295,12 +293,13 @@ fn golden_review_region_metadata_and_approve_stay() {
     assert!(approval.contains("\"linked_snapshot\": \"0042\""), "link missing:\n{approval}");
 }
 
-/// Approve & next on the last fixture stays put, so an unsaved note is not
-/// discarded before the reviewer has a chance to save it.
+/// Saving the last fixture commits its snapshot note and archive approval
+/// without discarding unsaved note text.
 #[test]
-fn approving_last_golden_keeps_unsaved_note_for_saving() {
+fn saving_last_golden_persists_unsaved_note() {
     let snapshots = fixture("golden_last_note", &["solved/0004"]);
     let note_path = snapshots.join("solved/0004/notes.md");
+    let approval_path = snapshots.join("solved/0004/snapshot/approval.json");
     let before = std::fs::read_to_string(&note_path).unwrap();
     let mut pty = spawn_goldens(&snapshots);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
@@ -308,18 +307,18 @@ fn approving_last_golden_keeps_unsaved_note_for_saving() {
 
     pty.send(b"\t").unwrap(); // focus the note editor
     pty.send(b"keep me").unwrap();
-    pty.send(b"\x07").unwrap(); // open approval prompt
-    pty.send(b"\x07").unwrap(); // approve & next (stays on the last fixture)
     pty.send(SAVE).unwrap();
     pty.send(b"\x10").unwrap(); // quit clean
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let after = std::fs::read_to_string(&note_path).unwrap();
+    let approval = std::fs::read_to_string(&approval_path).unwrap();
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 
     assert!(status.success(), "non-zero exit; output:\n{out}");
-    assert_ne!(before, after, "unsaved note was discarded on the last fixture");
+    assert_ne!(before, after, "note was not saved");
     assert!(after.contains("keep me"), "note missing:\n{after}");
+    assert!(approval.contains("\"regions\""), "approval missing regions:\n{approval}");
 }
 
 /// Ctrl+B returns to the previous fixture in the queue, restoring that
@@ -339,8 +338,7 @@ fn previous_returns_to_the_previous_golden() {
     pty.send(b"\x1b[<0;10;8M").unwrap();
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
-    pty.send(b"\x07").unwrap();
-    pty.send(b"s").unwrap();
+    pty.send(SAVE).unwrap();
     pty.send(b"\x10").unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();

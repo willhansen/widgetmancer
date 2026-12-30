@@ -26,7 +26,7 @@ required-features = ["debug-tools"]
 
 [[bin]]
 name = "snapshot_review"
-path = "src/bin/snapshot_review.rs"
+path = "src/bin/snapshot_review/main.rs"
 required-features = ["debug-tools"]
 
 [[bin]]

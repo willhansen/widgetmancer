@@ -74,10 +74,10 @@ approved/stale fixtures. `./snapshot-review goldens` pages every solved golden
 (numbered and descriptively named), showing its saved `screen.txt` (cropped to
 its visible bounds), whether the current render matches it (and the current
 render when it differs), plus its last human-approved copy when different.
-`./snapshot-review --all`/targets is the interactive front end: Ctrl+G re-blesses
-a solved golden's current render (double-press confirmation), Ctrl+R toggles
-the last-approved reference pane, and the title/document report open/solved
-and approval status. New issue fixtures do not need approval to be blessed;
+`./snapshot-review --all`/targets is the interactive front end: Ctrl+S
+saves/submits a snapshot and re-blesses a solved golden's current render,
+Ctrl+R toggles the alternate reference pane, and the title/document report
+open/solved and approval status. New issue fixtures do not need approval to be blessed;
 approval is occasional review, not a gate on every fix. The gitignored root
 `snapshot/` directory is a local scratch dump, not a golden reference.
 

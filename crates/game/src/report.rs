@@ -920,9 +920,16 @@ pub fn finish_snapshot(
             })
         })
         .collect();
+    let max_region_number = session
+        .regions()
+        .iter()
+        .map(|region| region.number)
+        .max()
+        .unwrap_or(0);
     let review = serde_json::json!({
         "kind": "game",
         "approved": approved,
+        "max_region_number": max_region_number,
         "regions": regions_json,
     });
     std::fs::write(

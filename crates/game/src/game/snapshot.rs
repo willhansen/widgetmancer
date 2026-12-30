@@ -2077,6 +2077,12 @@ pub mod debug {
                 ));
             }
             let [x0, y0, x1, y1] = region.bounds;
+            if x0 < 0 || y0 < 0 {
+                return Err(format!(
+                    "region #{} has negative bounds [{x0}, {y0}, {x1}, {y1}]",
+                    index + 1
+                ));
+            }
             if x0 > x1 || y0 > y1 {
                 return Err(format!(
                     "region #{} has unordered bounds [{x0}, {y0}, {x1}, {y1}]",
@@ -2148,14 +2154,23 @@ pub mod debug {
             .unwrap_or_default()
     }
 
-    /// Highest region number ever recorded in the fixture's approval history,
-    /// so new regions never reuse an old number after deletion.
-    pub fn max_region_number(dir: &Path) -> u32 {
-        approval_entries(dir)
+    /// Latest approval entry and the highest region number ever recorded in
+    /// the fixture's approval history, read from one manifest parse.
+    pub fn approval_history_summary(dir: &Path) -> (Option<serde_json::Value>, u32) {
+        let entries = approval_entries(dir);
+        let latest = entries.last().cloned();
+        let max_number = entries
             .iter()
             .flat_map(|entry| approval_regions(entry).into_iter().map(|r| r.number))
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        (latest, max_number)
+    }
+
+    /// Highest region number ever recorded in the fixture's approval history,
+    /// so new regions never reuse an old number after deletion.
+    pub fn max_region_number(dir: &Path) -> u32 {
+        approval_history_summary(dir).1
     }
 
     /// The two-sided fixture check: for every solved capture with a
@@ -3212,6 +3227,15 @@ pub mod debug {
         Ok(())
     }
 
+    fn sync_dir(path: &Path) -> Result<(), String> {
+        // Renaming a synced file is only durable once its directory entry is
+        // synced too.
+        let dir = std::fs::File::open(path)
+            .map_err(|error| format!("Could not open {} for sync: {error}", path.display()))?;
+        dir.sync_all()
+            .map_err(|error| format!("Could not sync directory {}: {error}", path.display()))
+    }
+
     fn parse_approval_entries_strict(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
         let path = dir.join("approval.json");
         let contents = match std::fs::read_to_string(&path) {
@@ -3270,6 +3294,10 @@ pub mod debug {
                     "Could not commit {}: {error}",
                     copy_path.display()
                 ));
+            }
+            if let Err(error) = sync_dir(&approved_dir) {
+                let _ = std::fs::remove_file(&copy_path);
+                return Err(error);
             }
             created_archive = true;
         }
@@ -3344,17 +3372,25 @@ pub mod debug {
                     approval_path.display()
                 ));
             }
+            if let Err(error) = sync_dir(dir) {
+                if created_archive {
+                    let _ = std::fs::remove_file(&copy_path);
+                }
+                return Err(error);
+            }
             manifest_changed = true;
         }
 
         if update_screen {
             let screen_path = dir.join("screen.txt");
             let screen_temp = temp_path_near(&screen_path);
-            let write_result = write_synced(&screen_temp, rendered).and_then(|_| {
-                std::fs::rename(&screen_temp, &screen_path).map_err(|error| {
-                    format!("Could not commit {}: {error}", screen_path.display())
+            let write_result = write_synced(&screen_temp, rendered)
+                .and_then(|_| {
+                    std::fs::rename(&screen_temp, &screen_path).map_err(|error| {
+                        format!("Could not commit {}: {error}", screen_path.display())
+                    })
                 })
-            });
+                .and_then(|_| sync_dir(dir));
             if let Err(error) = write_result {
                 let _ = std::fs::remove_file(&screen_temp);
                 if created_archive {
@@ -3427,7 +3463,7 @@ pub mod debug {
     }
 
     /// Approve the current headless render, updating `screen.txt` in the same
-    /// transaction. Used by the interactive reviewer's Ctrl+G flow.
+    /// transaction. Used by the interactive reviewer's save/submit flow.
     pub fn approve_current_snapshot_with_regions(
         dir: &Path,
         reviewer: &str,
@@ -3438,6 +3474,20 @@ pub mod debug {
         let rendered = render_snapshot_headless(dir)?;
         let _ = parse_screen_text(&rendered)?;
         commit_approval_transaction(dir, reviewer, note, regions, &rendered, true)
+    }
+
+    /// Approve an already-rendered screen buffer (serialized by the review TUI
+    /// as `screen.txt`), avoiding a second headless render.
+    pub fn approve_current_screen_with_regions(
+        dir: &Path,
+        reviewer: &str,
+        note: &str,
+        regions: &[GoldenRegion],
+        rendered: &str,
+    ) -> Result<String, String> {
+        validate_golden_regions(regions)?;
+        let _ = parse_screen_text(rendered)?;
+        commit_approval_transaction(dir, reviewer, note, regions, rendered, true)
     }
 
     /// One-line approval status for `dir`: `None` if it was never approved.
@@ -4318,6 +4368,16 @@ pub mod debug {
                 reason: None,
             };
             assert!(record_snapshot_approval_with_regions(&dir, "t", "", &[unordered]).is_err());
+            assert!(!dir.join("approval.json").exists());
+            let negative = GoldenRegion {
+                number: 1,
+                bounds: [-1, 0, 1, 1],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            };
+            assert!(record_snapshot_approval_with_regions(&dir, "t", "", &[negative]).is_err());
             assert!(!dir.join("approval.json").exists());
             let _ = std::fs::remove_dir_all(&dir);
         }
