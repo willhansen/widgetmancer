@@ -9,6 +9,17 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Tighten snapshot review UI design doc
+
+### docs(tooling): fix snapshot review UI design doc review findings
+
+- `docs/SNAPSHOT_REVIEW_UI.md`: keep exact layout thresholds/editor formulas out of the design rationale (link `SNAPSHOT_REVIEW.md` §4 instead), document title segment fitting as greedy-if-it-fits rather than trailing-only shedding, and stop claiming all of `I1`/`I2` is always visible on row 0.
+- Clarified command/gesture hint coverage (one visible token per family, alternate aliases may share a token), ambiguous creation-kind wording, `Esc` cancel vs pan-reset behavior, focus terminology, `N:B`/`N:G` labels, and merged-pane wording; trimmed repeated edge-case wording.
+- `docs/SNAPSHOT_REVIEW.md`: aligned `Esc` cancel wording with actual behavior (move/resize restores geometry and removes undo; creation cancels preview; pan gesture or Esc with existing pan resets pan).
+- Docs-only; no code changes.
+
+---
+
 ## 2026-12-30 — Switch snapshot review keybinding display to ^ shorthand
 
 ### tooling: switch snapshot review keybinding display to ^ shorthand

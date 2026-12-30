@@ -15,8 +15,8 @@ Goals:
 - Answer the reviewer's five questions (location, match, context, regions,
   finish) with minimal navigation, in a few seconds per snapshot.
 - Stay legible and complete on an 80-column terminal: keyboard-first input,
-  mouse for geometry, every non-modal control always visible, and wording that
-  reinforces focus, status, and region meaning.
+  mouse for geometry, every non-modal command/gesture family represented by a
+  visible hint, and wording that reinforces focus, status, and region meaning.
 - Make editing safe: one save action, drafts survive navigation, destructive
   quit flows prompt, and focus is unambiguous before an input edits anything.
 - Keep one geometric and visual truth: panes share a crop, overlays/diffs/pointer
@@ -72,7 +72,7 @@ modal.
 | ID | Information | Needed to answer | Frequency | Immediacy / visibility expectation |
 |---|---|---|---|---|
 | I1 | Snapshot identity and queue position (number, pos/total) | Where am I? | Once per snapshot, continuously while navigating | Immediate glance; always visible |
-| I2 | Review state (open/solved, clean/dirty, focus, approved flag, reference, candidate delta, diff counts) | Where am I? Does it match? | Continuously and after every state change | Immediate glance; narrow width sheds trailing title segments first |
+| I2 | Review state (open/solved, clean/dirty, focus, approved flag, reference, candidate delta, diff counts) | Where am I? Does it match? | Continuously and after every state change | Immediate glance; narrow width omits title segments that do not fit |
 | I3 | Visual comparison evidence (reference/current/candidate/diff panes on one shared crop and pan) | Does it match? What is wrong? | Continuously during review | Immediate and dominant; largest flexible area |
 | I4 | Spatial issue detail (bad/good overlays, labels, selection, creation preview, diff classification) | What is wrong? | Per geometry task, often repeated | Immediate in the image; toggleable overlays; wording/labels alongside tint |
 | I5 | Human context (snapshot notes, status/archive-approval details, numbered region list) | What is the context? | Per snapshot when triaging; scroll as needed | Secondary; column only when it fits, otherwise dropped for image space |
@@ -100,7 +100,7 @@ modal.
 | C11 | `^r` toggle alternate reference | Compare alternate render when it differs | Occasional | Global; always listed |
 | C12 | `PgUp`/`PgDn` scroll context; `F2` toggle LLM analysis | Read context and analysis | As needed / occasional | Global; targets context pane |
 | C13 | `^o` queue; then `f`, `/`, `j/k`, `Enter`, `Esc` | Browse, filter, and jump the queue | Between snapshots, occasional | Global; modal with explicit cancel |
-| C14 | `^c`/`Esc` quit; prompt `s`/`d`/`Esc` | Finish or abort safely | Once per session / rare abort | Global; modal only when dirty; `Esc` contextual |
+| C14 | `^c`/`Esc` quit; prompt `s`/`d`/`Esc` or `^c` to stay | Finish or abort safely | Once per session / rare abort | Global; modal only when dirty; `Esc` contextual |
 | C15 | `^d` clear current draft | Reset current in-memory draft | Rare | Global immediate (no prompt) |
 | C16 | `^k` / `^t` create in-memory snapshot | Secondary capture path | Rare | Global; listed under extra/advanced |
 
@@ -155,17 +155,17 @@ fixture persistence or invent geometry.
 
 ## Focus and safety
 
-There are two primary focus targets: **image/regions** and **snapshot-note
-editor**. Focus is reinforced redundantly by the title focus token, the focus
-label at the start of the controls block, the editor border/cursor and
-`[editing]` label, and strong dimming of the inactive panes/editor. No single
-cue is load-bearing.
+There are two primary focus targets: **image focus** (image/regions) and
+**note focus** (the snapshot-note editor). Focus is reinforced redundantly by
+the title focus token, the focus label at the start of the controls block, the
+editor border/cursor and `[editing]` label, and strong dimming of the inactive
+panes/editor. No single cue is load-bearing.
 
-Character hotkeys are scoped to image focus; in note-editor focus, letters
-belong to the text buffer. Clicking the editor or an image pane moves focus
-there before the click acts, so mouse and keyboard focus cannot diverge. Exact
-key behavior lives in [`SNAPSHOT_REVIEW.md` §5.2](SNAPSHOT_REVIEW.md#52-image-focus)
-and [§5.3](SNAPSHOT_REVIEW.md#53-note-editor-focus).
+Character hotkeys are scoped to image focus; in note focus, letters belong to
+the text buffer. Clicking the editor or an image pane moves focus there before
+the click acts, so mouse and keyboard focus cannot diverge. Exact key behavior
+lives in [`SNAPSHOT_REVIEW.md` §5.2](SNAPSHOT_REVIEW.md#52-image-focus) and
+[§5.3](SNAPSHOT_REVIEW.md#53-note-editor-focus).
 
 Modal keys are explicit. Quit flows prompt when there are dirty drafts (save
 all / discard all / stay) instead of silently dropping work; `^d` is a
@@ -179,6 +179,11 @@ conditional visibility. The needs tables, the node tables, and the
 requirements-to-UI traceability check are kept as a pair so a proposed change
 can be checked from either side.
 
+Terminology: *image focus* is the image/region target, *note focus* is the
+snapshot-note editor, and region overlay labels use `N:B` / `N:G` for bad/good
+regions. A merged pane is the collapsed `<ref> = current` pane shown when the
+reference and current render agree.
+
 ### Structural tree
 
 ```text
@@ -187,7 +192,7 @@ U0 Screen (terminal W x H)
 ├─ U2 Evidence region (middle rows above the editor)
 │  ├─ U2.L Left column
 │  │  ├─ U2.1 Pane label strip (1 row)
-│  │  └─ U2.2 Image panes (reference/merged, candidate, current, diff)
+│  │  └─ U2.2 Image panes (reference, candidate, current, diff; collapsed to `<ref> = current` when merged)
 │  └─ U2.3 Context document (right column when it fits)
 ├─ U3 Snapshot-note editor (full width, bounded height)
 ├─ U4 Status/notification row (full width, 1 row)
@@ -213,14 +218,14 @@ U0 Screen (terminal W x H)
 
 | Node | Relative allocation | Emphasis / focus response | Visibility conditions |
 |---|---|---|---|
-| U1 Title bar | Fixed 1 row, full width | Strong header background and high-contrast text; trailing segments shed when narrow | Always; prefix and higher-priority segments stay until width forces truncation |
+| U1 Title bar | Fixed 1 row, full width | Strong header background and high-contrast text; each segment is tried in priority order and included only if it fits | Always; higher-priority segments are tried first, later shorter segments may still fit when a long earlier one is omitted, and the whole title is ellipsized if the prefix alone overflows |
 | U2.L Left column | Remaining evidence height; full width minus context column | Image evidence is the primary surface; inactive image panes dim strongly in note focus | Always |
 | U2.1 Pane label strip | Fixed 1 row above the image panes | Muted border/label styling; ellipsized when narrow | Always; stacks onto separator rows when panes stack |
 | U2.2 Image panes | All remaining U2.L area split among active panes; shared crop | Active panes full brightness; overlays use tint plus labels; selected yellow, creation preview cyan | One `<ref> = current` pane when no diff; reference/current/diff when diff; candidate pane only when solved, approved reference, candidate differs from both, and delta exists |
-| U2.3 Context document | Right column; width `(W/3).clamp(24, 60)` | Secondary dark/muted surface; distinct header, label, bad/good region, and muted analysis styles | Only when document is non-empty, `W >= 80`, column height `>= 3`, and image retains at least 40 columns; otherwise omitted |
-| U3 Note editor | Full width; height `(H/3).clamp(4, 12)` capped to leave status row and controls block | Focus border, cursor, and `[editing]` label when active; dimmed strongly in image focus | Always reserved and bounded; cursor only in note focus |
+| U2.3 Context document | Right column with a bounded width, secondary to the image | Secondary dark/muted surface; distinct header, label, bad/good region, and muted analysis styles | Only when the document is non-empty and the terminal has enough width and height for the column without squeezing the image below its minimum; exact thresholds: [`SNAPSHOT_REVIEW.md` §4](SNAPSHOT_REVIEW.md#4-screen-anatomy) |
+| U3 Note editor | Full width; bounded height, capped to leave the status row and controls block | Focus border, cursor, and `[editing]` label when active; dimmed strongly in image focus | Always reserved and bounded; cursor only in note focus |
 | U4 Status/notification row | Fixed 1 row, full width | Color by info/success/warning/error level; wording carries meaning too | Always; fixed priority: notification, selected-region detail, persistent save result, legend if overlays are on, else blank |
-| U5 Controls block | Full width at bottom; one or more wrapped rows | Low-weight chrome; first row uses focus color and focus/kind wording | Always; every non-modal control token shown, wrapped between tokens, never truncated |
+| U5 Controls block | Full width at bottom; one or more wrapped rows | Low-weight chrome; first row uses focus color and focus/kind wording | Always; every non-modal command/gesture family represented by at least one token, wrapped between tokens and never truncated; alternate aliases may share a token |
 | U6 Modal layer | Centered box width-clamped to terminal; overlays only its box area | Opaque modal box drawn above the working layout; title/border and explicit choices | Queue modal on `^o`; quit prompt only when quitting with dirty sessions; both offer an explicit cancel path and clip within the terminal |
 
 ### Visibility by mode or situation
@@ -228,16 +233,16 @@ U0 Screen (terminal W x H)
 | Situation | Visible / emphasized | Reduced / hidden / conditional |
 |---|---|---|
 | Open snapshot arrival | Unless the first target is solved, U3 starts in note focus with active border/cursor and `NOTE EDITOR FOCUS` | Image panes U2.2 dim until image focus is entered |
-| Golden or solved-target arrival | U2.2 starts in image focus; editor U3 is dimmed; controls show `IMAGE FOCUS` plus `new:bad`/`new:good` | Note editor remains available but inactive |
+| Golden or solved-target arrival | U2.2 starts in image focus; editor U3 is dimmed; controls show `IMAGE FOCUS` and the active creation kind (`new:bad` or `new:good`) | Note editor remains available but inactive |
 | Focus switch (`Tab` or click) | Title focus token, U5 focus line, U3 label/cursor, and inactive-pane dimming update together | Character hotkeys remain image-only; letters edit text only in note focus |
 | No diff vs diff | No diff shows one merged `<ref> = current` pane; diff shows reference, current, and diff panes with count labels in U1 and pane headers | Candidate pane appears only under its solved/approved/differing condition; identical panes stay collapsed |
 | Context column fits vs narrow/short | U2.3 shows STATUS, SNAPSHOT NOTES (`(no notes)` if empty), REGIONS when present, and LLM ANALYSIS when present | Column omitted when thresholds fail; LLM collapsed by default; scroll with `PgUp`/`PgDn`; image takes full width when omitted |
 | Overlays on vs off (`m`) | On: red/green region tints, numbered `N:B`/`N:G` labels, selected outline, legend | Off: region tints/labels/legend hidden; active creation preview and status/editor behavior remain |
-| Active region gesture | Creation: cyan preview with next-number label; move/resize: live committed geometry with selected styling | Pointer capture clamps to nearest in-pane square; crop stays anchored; `Esc` cancels region geometry and resets pan |
+| Active region gesture | Creation: cyan preview with next-number label; move/resize: live committed geometry with selected styling | Pointer capture clamps to nearest in-pane square; crop stays anchored; `Esc` cancels the active gesture (restoring region geometry for move/resize; a pan gesture resets pan) |
 | Alternate reference or expanded LLM | `^r` swaps reference content/label/metrics when alternate differs; `F2` expands muted analysis lines | Layout does not change; LLM collapsed shows only a hidden-line count |
 | Dirty or notification state | Title dirty markers and queue rows update; U4 shows the highest-priority notification or persistent save result | Warnings/errors persist; save confirmation remains as last result; lower status entries wait behind higher priorities |
 | Queue or quit modal | U6.1 queue list/filter/jump or U6.2 dirty-quit choices appear centered above U1-U5 | Underlying working layout stays in place outside the box; explicit cancel returns without mutating drafts |
-| Narrow or short terminal | Panes choose side-by-side or stacked by visible frame area; controls wrap; modals clamp | U2.3 drops first; U1 sheds trailing segments; U3 height caps so U4 and U5 stay visible |
+| Narrow or short terminal | Panes choose side-by-side or stacked by visible frame area; controls wrap; modals clamp | U2.3 drops first; U1 omits segments that do not fit; U3 height caps so U4 and U5 stay visible |
 
 ### Requirements-to-UI traceability check
 
@@ -250,8 +255,8 @@ Information traceability:
 
 | Needs | Home nodes | Check against layout |
 |---|---|---|
-| I1, I2 | U1, U2.3 STATUS | Always visible on row 0; title segment priority keeps status/state before lower segments; STATUS mirrors approval/reference detail when context fits |
-| I3, I4 | U2.2, U2.3 REGIONS, U4, U5 | Image gets the largest flexible area; context drops before the image falls below 40 columns; overlays/labels provide wording alongside tint; selected-region detail has status priority |
+| I1, I2 | U1, U2.2, U2.3 STATUS | Identity, review status, focus, and flag stay on row 0; higher-priority title segments are tried first, while lower-priority metrics (reference detail, candidate delta, diff counts) may be omitted on narrow widths and remain available in panes/context; STATUS mirrors approval/reference detail when context fits |
+| I3, I4 | U2.2, U2.3 REGIONS, U4, U5 | Image gets the largest flexible area; context drops before the image is squeezed below its minimum; overlays/labels provide wording alongside tint; selected-region detail has status priority |
 | I5, I6 | U2.3 | Secondary right column with scroll; dropped on narrow/short terminals before image; LLM is collapsed and marked not human-approved |
 | I7 | U3 | Full-width bounded editor always reserved; focus border/cursor and `[editing]` cue; dimming distinguishes inactive state |
 | I8 | U4, U1 | Fixed status row with priority order; persistent save result; color plus wording; dirty/save state reflected in title |
@@ -271,7 +276,7 @@ Command traceability:
 Design checks for future changes:
 
 - Keep I1-I4 represented on an 80-column terminal without opening a modal; the
-  title may shed lower-priority segments while the evidence panes carry the
+  title may omit segments that do not fit while the evidence panes carry the
   detailed comparison. A new top-tier item must displace a lower-priority
   surface, not silently reduce the image below its minimum.
 - Lower-frequency I5-I6 and I9-I10 may scroll, collapse, drop, or become modal;
@@ -309,25 +314,29 @@ Interaction follows these design rules (exact bindings and hit rules:
 - **Preview equals commit.** Live region geometry matches what release commits;
   creation previews use a distinct cyan tint, while move/resize previews show
   the updated committed region with selected styling. Pointer capture clamps
-  outside-pane motion to the nearest in-pane square, and `Esc` cancels an active
-  gesture instead of quitting: region drags restore original geometry and pan
-  resets.
+  outside-pane motion to the nearest in-pane square. `Esc` cancels an active
+  gesture instead of quitting: region drags restore original geometry and
+  remove their undo entry, while a pan gesture (or `Esc` with an existing pan)
+  resets pan.
 - **Overlap only changes classification.** Good regions may overlap bad regions
   freely; overlap changes diff masking, never numbering or existence.
 
 ## Controls block
 
-There is no hidden help mode. Every non-modal control is shown in a compact
-block at the bottom, wrapped between readable tokens to fit the terminal width.
-Its first line starts with the current focus and, in image focus, the active
-creation kind (`new:bad`/`new:good`), so the same row answers "what can I
-press?" and "where am I typing / what will a drag create?". Key hints use `^`
-as shorthand for Ctrl and letter case respects Shift: `^s` is Ctrl+s and `^S`
-is Ctrl+Shift+S. This is keybinding notation, not byte-code caret notation.
-The block is generated from the single keymap registry shared with keyboard
-dispatch and `--help`; contract tests verify every advertised keyboard key maps
-to its command. Mouse-gesture hints come from the same registry, while their
-dispatch lives in the gesture handler.
+There is no hidden help mode. Every non-modal command/gesture family is
+represented by a visible token in a compact block at the bottom, wrapped
+between readable tokens to fit the terminal width. Alternate key aliases (such
+as `Backspace` alongside `x`/`Delete`) and pointer affordances may share one
+token rather than each getting a separate entry. The first line starts with the
+current focus and, in image focus, the active creation kind (`new:bad` or
+`new:good`), so the same row answers "what can I press?" and "where am I typing
+/ what will a drag create?". Key hints use `^x` as shorthand for Ctrl+x and
+preserve letter case for Shift; [`SNAPSHOT_REVIEW.md` §5.1](SNAPSHOT_REVIEW.md#51-global-keys)
+defines the notation. The block is generated from the single keymap registry
+shared with keyboard dispatch and `--help`; contract tests verify every
+advertised keyboard key maps to its command (not that every binding alias is
+separately advertised). Mouse-gesture hints come from the same registry, while
+their dispatch lives in the gesture handler.
 
 ## Status, errors, and modality
 
@@ -348,8 +357,9 @@ dispatch lives in the gesture handler.
 - Title/header backgrounds: deep indigo title, focus-colored first controls
   line, dark context/editor surfaces, high-contrast text.
 - Region overlays: red tint for bad, green tint for good, cyan for an active
-  creation drag, yellow for selected; labels carry the region number/kind so
-  meaning does not depend on tint alone. The legend states these meanings.
+  creation drag, yellow for selected; labels use `N:B` for bad and `N:G` for
+  good, carrying the region number/kind so meaning does not depend on tint
+  alone. The legend states these meanings.
 - Inactive panes are blended strongly toward the dark surface rather than
   merely losing a border highlight, so focus stays obvious even on limited
   palettes.
@@ -358,9 +368,9 @@ dispatch lives in the gesture handler.
 
 ## Edge Cases and Error Handling
 
-- **Narrow or short terminals.** The context column is omitted when the
-  terminal is too narrow/short or would squeeze the image below its minimum;
-  exact thresholds are in [`SNAPSHOT_REVIEW.md` §4](SNAPSHOT_REVIEW.md#4-screen-anatomy).
+- **Narrow or short terminals.** Visibility follows the hierarchy rules above:
+  secondary chrome drops before image evidence is squeezed below its minimum
+  (exact thresholds: [`SNAPSHOT_REVIEW.md` §4](SNAPSHOT_REVIEW.md#4-screen-anatomy)).
   The editor stays bounded while reserving the status row and controls block,
   controls wrap between tokens without truncation, and modals are centered,
   width-clamped, and clipped within the terminal.
@@ -385,15 +395,15 @@ dispatch lives in the gesture handler.
 - **Gestures and overlapping regions.** Zero-movement clicks and drags do not
   mutate geometry or push undo; middle-click deletion is immediate. Pointer
   capture clamps motion outside the pane. `Esc` cancels an active gesture
-  instead of quitting (restoring region geometry and resetting pan), and
-  cancelling a region drag removes its undo entry. Labels overlapping another
-  region yield to that region's target; good/bad overlap changes only diff
-  classification, never numbering or existence.
+  instead of quitting: region drags restore geometry and remove their undo
+  entry, while pan gestures—or `Esc` with an existing pan—reset pan. Labels
+  overlapping another region yield to that region's target; good/bad overlap
+  changes only diff classification, never numbering or existence.
 - **Focus and modality.** Modal/quit/queue keys take precedence and every modal
-  has a cancel path; clicks on the editor or image move focus there before
-  acting. Missing notes show `(no notes)`, absent LLM analysis is omitted, and
-  collapsed analysis reports its hidden line count; long context documents wrap
-  and scroll within their pane.
+  has a cancel path; clicks move focus before acting. Missing notes show
+  `(no notes)`, absent LLM analysis is omitted, and collapsed analysis reports
+  its hidden line count; long context documents wrap and scroll within their
+  pane.
 
 ## QA artifacts
 
