@@ -6,6 +6,41 @@
       "reviewer": "will",
       "saved_copy": "approved/screen-777ef768c1a2fb7f.txt",
       "screen_hash": "777ef768c1a2fb7f"
+    },
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            33,
+            47,
+            33,
+            48
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 1,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            32,
+            54,
+            34,
+            54
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-777ef768c1a2fb7f.txt",
+      "screen_hash": "777ef768c1a2fb7f"
     }
   ]
 }

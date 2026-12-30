@@ -28,7 +28,7 @@ approved = current                                                              
 |                                                                                                                      |
 +----------------------------------------------------------------------------------------------------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- NOTE EDITOR FOCUS  Tab:focus  Ctrl+S:save & next  Ctrl+N:next  Ctrl+B:prev  Ctrl+O:queue  Ctrl+P:quit
+ NOTE EDITOR FOCUS  Tab:focus  Ctrl+S:save & next  Ctrl+N:next  Ctrl+P:prev  Ctrl+O:queue  Ctrl+C:quit
  Esc:cancel/reset/quit   PgUp/Dn:scroll   Ctrl+D:clear draft   L-drag:bad/move/resize   Shift-drag:good/force-move
  R-drag:pan   M-click:delete   type:note (editor)   x/Delete:delete   u:undo   [/]:select   a:approved flag   m:overlay
  Ctrl+R:alt ref   Ctrl+K:new game   Ctrl+T:self snapshot   F2:analysis

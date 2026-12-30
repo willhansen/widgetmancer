@@ -1,0 +1,78 @@
+{
+  "approvals": [
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            69,
+            37,
+            71,
+            39
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 1,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            79,
+            54,
+            80,
+            57
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 3,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            93,
+            52,
+            97,
+            56
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 4,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            60,
+            10,
+            64,
+            15
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 5,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            55,
+            49,
+            58,
+            53
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 6,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-de3f45a02c68ef33.txt",
+      "screen_hash": "de3f45a02c68ef33"
+    }
+  ]
+}

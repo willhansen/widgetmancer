@@ -688,6 +688,8 @@ mod tests {
             assert_eq!(first, second, "state {} is not deterministic", def.name);
             assert!(first.contains("FOCUS"), "state {} lacks focus heading", def.name);
             assert!(first.contains("Ctrl+S:save & next"), "state {} lacks controls", def.name);
+            assert!(first.contains("Ctrl+P:prev"), "state {} lacks previous control", def.name);
+            assert!(!first.contains("Ctrl+B:"), "state {} still advertises tmux Ctrl-B", def.name);
             assert!(!first.contains("F1:"), "state {} still advertises F1", def.name);
         }
     }

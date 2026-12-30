@@ -4,7 +4,7 @@
 //! saved reference, shows a classified diff, and edits snapshot notes/regions.
 //! `Ctrl+S` is the single save/submit action (approved snapshots move to
 //! `snapshots/solved/` and game snapshots commit archive approval); `Ctrl+N`/
-//! `Ctrl+B` navigate while preserving in-memory drafts. See
+//! `Ctrl+P` navigate while preserving in-memory drafts. See
 //! `docs/SNAPSHOT_REVIEW.md`. (The repo-root `./snapshot-review` wrapper runs
 //! this bin through cargo.)
 
@@ -1516,7 +1516,7 @@ impl ReviewApp {
                     self.queue_overlay = Some(modal);
                     return Action::Redraw;
                 }
-                InputEvent::Key(Key::Ctrl('p')) | InputEvent::Key(Key::Ctrl('c')) => {
+                InputEvent::Key(Key::Ctrl('c')) => {
                     self.queue_overlay = None;
                     return Action::Redraw;
                 }
@@ -1556,7 +1556,7 @@ impl ReviewApp {
             }
         }
         match event {
-            InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('p')) | InputEvent::Key(Key::Ctrl('c')) => {
+            InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
                 self.queue_overlay = None;
                 Action::Redraw
             }
@@ -1735,9 +1735,7 @@ impl ReviewApp {
                     self.quit_prompt = false;
                     return Action::Cancel;
                 }
-                InputEvent::Key(Key::Esc)
-                | InputEvent::Key(Key::Ctrl('p'))
-                | InputEvent::Key(Key::Ctrl('c')) => {
+                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
                     self.quit_prompt = false;
                     self.notify("quit cancelled", MessageLevel::Info);
                 }
@@ -3379,7 +3377,7 @@ mod tests {
         app.advance();
         assert_eq!(app.index, 1);
         assert!(matches!(
-            app.handle_event(Event::Key(Key::Ctrl('b'))),
+            app.handle_event(Event::Key(Key::Ctrl('p'))),
             Action::Previous
         ));
         app.retreat();
@@ -3663,9 +3661,9 @@ mod tests {
                 "R-drag:pan",
                 "Ctrl+S:save & next",
                 "Ctrl+N:next",
-                "Ctrl+B:prev",
+                "Ctrl+P:prev",
                 "Ctrl+O:queue",
-                "Ctrl+P:quit",
+                "Ctrl+C:quit",
                 "F2:analysis",
             ] {
                 assert!(joined.contains(label), "width {width} omitted {label}:\n{joined}");
@@ -4972,7 +4970,7 @@ mod tests {
             Command::Quit => Key::Esc,
             Command::SaveAndNext => Key::Ctrl('s'),
             Command::Next => Key::Ctrl('n'),
-            Command::Previous => Key::Ctrl('b'),
+            Command::Previous => Key::Ctrl('p'),
             Command::ToggleAlternate => Key::Ctrl('r'),
             Command::Queue => Key::Ctrl('o'),
             Command::NewGame => Key::Ctrl('k'),

@@ -36,6 +36,54 @@
       "reviewer": "will",
       "saved_copy": "approved/screen-952f4bf474ed9626.txt",
       "screen_hash": "952f4bf474ed9626"
+    },
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            72,
+            20,
+            74,
+            24
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 1,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            72,
+            40,
+            72,
+            40
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            69,
+            32,
+            74,
+            32
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 3,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-952f4bf474ed9626.txt",
+      "screen_hash": "952f4bf474ed9626"
     }
   ]
 }

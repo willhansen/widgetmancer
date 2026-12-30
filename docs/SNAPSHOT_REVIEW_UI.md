@@ -60,7 +60,7 @@ Letter hotkeys are scoped to image focus only. In note-editor focus, letters
 always go to the text buffer; `a`, `m`, `x`, `u`, `[` and `]` are never
 silently interpreted as region commands. Clicking a pane moves focus there
 before the click acts, so mouse and keyboard focus cannot diverge. Modal keys
-(`Esc`, `Ctrl+P`) are explicit and never destructive without a prompt.
+(`Esc`, `Ctrl+C`) are explicit and never destructive without a prompt.
 
 ## Layout
 

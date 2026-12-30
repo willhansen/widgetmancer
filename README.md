@@ -99,7 +99,7 @@ Keys and gestures:
   `snapshot/review.json`, appends a non-empty note to `notes.md`, moves approved
   snapshots to `snapshots/solved/`, commits archive approval for approved game
   snapshots, and shows a persistent result confirmation.
-- `Ctrl+N` / `Ctrl+B` — next / previous fixture; drafts stay in memory. On the
+- `Ctrl+N` / `Ctrl+P` — next / previous fixture; drafts stay in memory. On the
   last fixture with dirty drafts it opens the quit prompt instead of exiting.
 - `Ctrl+O` — queue overlay with filters, issue jumps, and resuming position;
   `--fresh` ignores saved state.
@@ -117,7 +117,8 @@ Keys and gestures:
   flag; `m` toggles overlays. Right-drag pans the shared crop (`Esc` resets);
   `Esc` cancels an active drag and restores its geometry; pointer capture clamps
   outside-pane drags and release commits the clamped rectangle.
-- `Ctrl+P` / `Ctrl+C` / `Esc` — quit or cancel a modal; dirty quit prompts
+- `Ctrl+C` / `Esc` — quit or cancel a modal (no extra quit binding; `Ctrl-P` is
+  previous, and `Ctrl-B` is deliberately unbound for tmux); dirty quit prompts
   offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
   stay.
 - `Ctrl+D` clears the current draft; `Ctrl+K`/`Ctrl+T` create in-memory game

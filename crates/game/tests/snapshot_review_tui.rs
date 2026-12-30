@@ -14,10 +14,11 @@ use support::pty::Pty;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ALT_SCREEN_ON: &[u8] = b"\x1b[?1049h";
 const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
-/// Ctrl+S: save the note and stay; Ctrl+N: next; Ctrl+B: previous.
+/// Ctrl+S: save the note and stay; Ctrl+N: next; Ctrl+P: previous; Ctrl+C: quit.
 const SAVE: &[u8] = b"\x13";
 const NEXT: &[u8] = b"\x0e";
-const PREVIOUS: &[u8] = b"\x02";
+const PREVIOUS: &[u8] = b"\x10";
+const QUIT: &[u8] = b"\x03";
 
 fn repo_snapshots() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../snapshots")
@@ -152,12 +153,12 @@ fn default_sweep_appends_a_note_to_one_issue_and_skips_the_empty_other() {
     );
     // 0022 is first: finish the note and Ctrl+S saves/submits and advances.
     // 0027 is next: Ctrl+S saves the empty note and stays on the last fixture;
-    // Ctrl+P exits with the collected summary.
+    // Ctrl+C exits with the collected summary.
     pty.send(b" note").unwrap();
     pty.send(SAVE).unwrap();
     assert!(pty.wait_for_screen("Snapshot 0027", TIMEOUT), "save did not advance to 0027");
     pty.send(SAVE).unwrap();
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited");
     let out = pty.output_lossy();
 
@@ -190,7 +191,7 @@ fn a_single_target_reviews_just_that_issue() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
     pty.send(b"looks good").unwrap();
     pty.send(SAVE).unwrap();
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited");
     let out = pty.output_lossy();
 
@@ -222,7 +223,7 @@ fn golden_review_typing_and_backspace_edit_the_note() {
     pty.send(b"\x7f").unwrap();
     pty.send(b"z").unwrap();
     pty.send(SAVE).unwrap();
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let noted = std::fs::read_to_string(&note_path).unwrap();
@@ -249,7 +250,7 @@ fn golden_review_mouse_drag_creates_a_persisted_region() {
     pty.send(b"\x1b[<0;20;12m").unwrap();
     // Save/submit commits the solved snapshot's regions and archive approval.
     pty.send(SAVE).unwrap();
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let approval = std::fs::read_to_string(&approval_path).unwrap();
@@ -301,7 +302,7 @@ fn golden_review_shared_region_numbers_and_approve_stay() {
     assert!(pty.wait_for_screen("IMAGE FOCUS", TIMEOUT));
     pty.send(SAVE).unwrap();
     assert!(pty.wait_for_screen("saved #0004", TIMEOUT), "save did not confirm:\n{}", pty.screen_text());
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let approval = std::fs::read_to_string(&approval_path).unwrap();
@@ -330,7 +331,7 @@ fn saving_last_golden_persists_unsaved_note() {
     pty.send(b"\t").unwrap(); // focus the note editor
     pty.send(b"keep me").unwrap();
     pty.send(SAVE).unwrap();
-    pty.send(b"\x10").unwrap(); // quit clean
+    pty.send(QUIT).unwrap(); // quit clean
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let after = std::fs::read_to_string(&note_path).unwrap();
@@ -343,8 +344,9 @@ fn saving_last_golden_persists_unsaved_note() {
     assert!(approval.contains("\"regions\""), "approval missing regions:\n{approval}");
 }
 
-/// Ctrl+B returns to the previous fixture in the queue, restoring that
-/// fixture so subsequent region/approval work targets it.
+/// Ctrl+P returns to the previous fixture in the queue, restoring that
+/// fixture so subsequent region/approval work targets it. Ctrl-B is unbound
+/// so tmux's default prefix does not collide with review navigation.
 #[test]
 fn previous_returns_to_the_previous_golden() {
     let snapshots = fixture("golden_previous", &["solved/0004", "solved/0005"]);
@@ -355,13 +357,27 @@ fn previous_returns_to_the_previous_golden() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
+    let before_ctrl_b = pty.output().len();
+    pty.send(b"\x02").unwrap();
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
+    assert_eq!(
+        pty.output().len(),
+        before_ctrl_b,
+        "Ctrl-B must be unbound for tmux compatibility"
+    );
+    pty.send(PREVIOUS).unwrap();
+    assert!(
+        pty.wait_for_screen("already at first snapshot", TIMEOUT),
+        "Ctrl-P should mean previous, not quit:\n{}",
+        pty.screen_text()
+    );
     pty.send(NEXT).unwrap();
     pty.send(PREVIOUS).unwrap();
     pty.send(b"\x1b[<0;10;8M").unwrap();
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
     pty.send(SAVE).unwrap();
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let after_4 = std::fs::read_to_string(&approval_4).unwrap();
@@ -394,7 +410,7 @@ fn ctrl_s_redraws_immediately_with_visible_confirmation() {
     );
     let screen = pty.screen_text();
     assert!(screen.contains("clean"), "saved snapshot title should be clean:\n{screen}");
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }
@@ -426,7 +442,7 @@ fn focus_determines_whether_a_is_a_hotkey_or_text() {
         "editor-focus 'a' toggled the flag instead of typing:\n{}",
         pty.screen_text()
     );
-    pty.send(b"\x10").unwrap(); // quit prompt (dirty)
+    pty.send(QUIT).unwrap(); // quit prompt (dirty)
     pty.send(b"d").unwrap(); // discard & quit
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
@@ -449,7 +465,7 @@ fn resize_redraws_and_keeps_the_session_usable() {
         pty.screen_text().lines().next().unwrap_or("").chars().count() <= 80,
         "title exceeded resized width"
     );
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited after resize");
     assert!(status.success());
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
@@ -468,7 +484,8 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
         "Tab:focus",
         "Ctrl+S:save & next",
         "Ctrl+N:next",
-        "Ctrl+B:prev",
+        "Ctrl+P:prev",
+        "Ctrl+C:quit",
         "L-drag:bad/move/resize",
         "Shift-drag:good/force-move",
         "R-drag:pan",
@@ -519,7 +536,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
             pty.screen_text()
         );
     }
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }
@@ -552,7 +569,7 @@ fn queue_overlay_keys_filter_search_and_close_through_pty() {
         "queue numeric jump did not open 0005:\n{}",
         pty.screen_text()
     );
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }
@@ -594,7 +611,7 @@ fn shift_drag_good_region_and_right_drag_pan_via_sgr_pty() {
 
     pty.send(SAVE).unwrap();
     assert!(pty.wait_for_screen("saved #0004", TIMEOUT), "{}", pty.screen_text());
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     let approval = std::fs::read_to_string(&approval_path).unwrap();
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
@@ -614,7 +631,7 @@ fn quit_prompt_escape_stays_and_d_discards() {
     assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
 
     pty.send(b"unsaved").unwrap();
-    pty.send(b"\x10").unwrap(); // quit -> prompt
+    pty.send(QUIT).unwrap(); // quit -> prompt
     assert!(
         pty.wait_for_screen("Quit with unsaved edits", TIMEOUT),
         "dirty quit prompt missing:\n{}",
@@ -626,7 +643,7 @@ fn quit_prompt_escape_stays_and_d_discards() {
         "Esc did not stay/cancel quit:\n{}",
         pty.screen_text()
     );
-    pty.send(b"\x10").unwrap();
+    pty.send(QUIT).unwrap();
     assert!(pty.wait_for_screen("Quit with unsaved edits", TIMEOUT));
     pty.send(b"d").unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited");

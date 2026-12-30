@@ -1,6 +1,7 @@
 {
   "approved": true,
   "kind": "game",
+  "max_region_number": 2,
   "regions": [
     {
       "bounds": [

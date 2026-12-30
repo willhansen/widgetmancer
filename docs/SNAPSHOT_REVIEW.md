@@ -149,7 +149,7 @@ last). `Ctrl+G` is not used.
 
 ## 3. Navigation, drafts, undo, and quitting
 
-- Queue order and drafts are in memory. `Ctrl+N`/`Ctrl+B` preserve each
+- Queue order and drafts are in memory. `Ctrl+N`/`Ctrl+P` preserve each
   snapshot's note draft, selected region, document scroll, overlay state,
   alternate-reference state, and view pan; navigating to a different snapshot
   starts from its own session state (default unpanned), and approval resets the
@@ -163,7 +163,7 @@ last). `Ctrl+G` is not used.
   stacks clear on save, approval, and discard; they are capped at 32 entries.
 - `Ctrl+N` on the last fixture exits when clean. If there are dirty visible or
   hidden sessions, it opens the quit prompt instead of exiting.
-- Quit (`Ctrl+P`, `Ctrl+C`, `Esc`) with any dirty session opens a prompt:
+- Quit (`Ctrl+C`, `Esc`) with any dirty session opens a prompt:
   - `s`: save **all** dirty snapshots, then quit (outcomes appear in the exit
     summary)
   - `d`: discard all drafts and quit
@@ -220,15 +220,19 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 | Key | Action |
 |---|---|
 | `Ctrl+S` | save/submit and advance (`review.json`, note, move, archive approval; stays on last) |
-| `Ctrl+N` / `Ctrl+B` | next / previous snapshot (last dirty prompts) |
+| `Ctrl+N` / `Ctrl+P` | next / previous snapshot (last dirty prompts) |
 | `Ctrl+O` | queue overlay (filter, jump) |
-| `Ctrl+P` / `Ctrl+C` / `Esc` | quit (dirty prompt) |
+| `Ctrl+C` / `Esc` | quit (dirty prompt) |
 | `Ctrl+D` | clear current draft |
 | `Tab` | toggle image / note-editor focus |
 | `F2` | expand / collapse LLM analysis |
 | `PgUp` / `PgDn` | scroll context pane |
 | `Ctrl+K` / `Ctrl+T` | create in-memory game snapshot / self-snapshot (secondary) |
 | `Ctrl+R` | toggle alternate reference when available (secondary) |
+
+`Ctrl-P` is previous (readline-style) and `Ctrl-B` is intentionally unbound so
+tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
+`Esc` (no redundant quit chord).
 
 ### 5.2 Image focus
 

@@ -1,0 +1,39 @@
+{
+  "approvals": [
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            24,
+            24,
+            24,
+            33
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            37,
+            24,
+            49,
+            27
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 3,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-2be1d76fc6b58348.txt",
+      "screen_hash": "2be1d76fc6b58348"
+    }
+  ]
+}

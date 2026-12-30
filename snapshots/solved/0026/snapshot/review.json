@@ -1,0 +1,137 @@
+{
+  "approved": true,
+  "kind": "game",
+  "max_region_number": 13,
+  "regions": [
+    {
+      "bounds": [
+        44,
+        21,
+        44,
+        21
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 1,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        25,
+        33,
+        26,
+        33
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 5,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        28,
+        46,
+        28,
+        47
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 6,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        40,
+        8,
+        40,
+        9
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 7,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        52,
+        14,
+        52,
+        15
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 8,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        53,
+        10,
+        53,
+        12
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 9,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        54,
+        5,
+        55,
+        8
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 10,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        48,
+        24,
+        49,
+        25
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 11,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        62,
+        13,
+        71,
+        19
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 12,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        41,
+        10,
+        41,
+        12
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 13,
+      "reason": null,
+      "status": "bad"
+    }
+  ]
+}

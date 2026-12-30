@@ -1,0 +1,33 @@
+{
+  "approved": false,
+  "kind": "game",
+  "max_region_number": 3,
+  "regions": [
+    {
+      "bounds": [
+        24,
+        34,
+        24,
+        38
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 2,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        24,
+        25,
+        24,
+        32
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 3,
+      "reason": null,
+      "status": "bad"
+    }
+  ]
+}

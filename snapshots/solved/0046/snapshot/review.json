@@ -1,0 +1,20 @@
+{
+  "approved": true,
+  "kind": "game",
+  "max_region_number": 2,
+  "regions": [
+    {
+      "bounds": [
+        1,
+        30,
+        20,
+        37
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 2,
+      "reason": null,
+      "status": "bad"
+    }
+  ]
+}

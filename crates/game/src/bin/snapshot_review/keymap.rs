@@ -71,9 +71,9 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "Tab", action: "toggle image / snapshot-note focus", label: "Tab:focus", commands: &[Command::Focus], group: "Navigate & save" },
     KeyHint { key: "Ctrl+S", action: "save/submit snapshot and advance (stays on last)", label: "Ctrl+S:save & next", commands: &[Command::SaveAndNext], group: "Navigate & save" },
     KeyHint { key: "Ctrl+N", action: "next snapshot (drafts stay in memory)", label: "Ctrl+N:next", commands: &[Command::Next], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+B", action: "previous snapshot", label: "Ctrl+B:prev", commands: &[Command::Previous], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+P", action: "previous snapshot", label: "Ctrl+P:prev", commands: &[Command::Previous], group: "Navigate & save" },
     KeyHint { key: "Ctrl+O", action: "queue list / filters / jump", label: "Ctrl+O:queue", commands: &[Command::Queue], group: "Navigate & save" },
-    KeyHint { key: "Ctrl+P", action: "quit (dirty snapshots prompt save-all / discard-all)", label: "Ctrl+P:quit", commands: &[Command::Quit], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+C", action: "quit (dirty snapshots prompt save-all / discard-all)", label: "Ctrl+C:quit", commands: &[Command::Quit], group: "Navigate & save" },
     KeyHint { key: "Esc", action: "cancel drag/modal/search, reset pan, or quit", label: "Esc:cancel/reset/quit", commands: &[Command::Quit], group: "Navigate & save" },
     KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
     KeyHint { key: "Ctrl+D", action: "clear current in-memory draft", label: "Ctrl+D:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
@@ -98,10 +98,10 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
         return None;
     };
     match key {
-        Key::Ctrl('p') | Key::Ctrl('c') | Key::Esc => Some(Command::Quit),
+        Key::Ctrl('c') | Key::Esc => Some(Command::Quit),
         Key::Ctrl('s') => Some(Command::SaveAndNext),
         Key::Ctrl('n') => Some(Command::Next),
-        Key::Ctrl('b') => Some(Command::Previous),
+        Key::Ctrl('p') => Some(Command::Previous),
         Key::Ctrl('r') => Some(Command::ToggleAlternate),
         Key::Ctrl('o') => Some(Command::Queue),
         Key::Ctrl('k') => Some(Command::NewGame),
@@ -184,9 +184,9 @@ mod tests {
             "Tab" => vec![(key('\t'), Command::Focus)],
             "Ctrl+S" => vec![(InputEvent::Key(Key::Ctrl('s')), Command::SaveAndNext)],
             "Ctrl+N" => vec![(InputEvent::Key(Key::Ctrl('n')), Command::Next)],
-            "Ctrl+B" => vec![(InputEvent::Key(Key::Ctrl('b')), Command::Previous)],
+            "Ctrl+P" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
             "Ctrl+O" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
-            "Ctrl+P" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Quit)],
+            "Ctrl+C" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
             "F2" => vec![(InputEvent::Key(Key::F(2)), Command::ToggleAnalysis)],
             "x/Delete" => vec![
                 (key('x'), Command::DeleteRegion),
@@ -237,6 +237,16 @@ mod tests {
             assert!(command_for_event(&event, false).is_none());
             assert!(command_for_event(&event, true).is_some());
         }
+    }
+
+    #[test]
+    fn previous_is_ctrl_p_and_ctrl_b_is_unbound_for_tmux() {
+        let ctrl_p = InputEvent::Key(Key::Ctrl('p'));
+        let ctrl_b = InputEvent::Key(Key::Ctrl('b'));
+        let ctrl_c = InputEvent::Key(Key::Ctrl('c'));
+        assert_eq!(command_for_event(&ctrl_p, true), Some(Command::Previous));
+        assert_eq!(command_for_event(&ctrl_b, true), None);
+        assert_eq!(command_for_event(&ctrl_c, true), Some(Command::Quit));
     }
 
     #[test]

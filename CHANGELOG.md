@@ -11,6 +11,17 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Remove redundant quit chord and resolve tmux key conflict
+
+### tooling: remove redundant quit chord and resolve tmux key conflict
+
+- Removed `Ctrl-P` as a quit/cancel chord: quit uses only `Ctrl-C` and contextual `Esc` (modals and the dirty quit prompt accept `Esc`/`Ctrl-C`), eliminating the redundant binding.
+- Reassigned previous-snapshot from `Ctrl-B` to `Ctrl-P` (readline-style pairing with `Ctrl-N`), leaving `Ctrl-B` intentionally unbound so tmux's default prefix does not collide with review navigation.
+- Updated the keymap registry, controls block, `--help`, README/docs, and regenerated the named UI state snapshots for the new controls labels.
+- Tests: added keymap contract coverage that `Ctrl-P` maps to Previous and `Ctrl-B` is unbound; PTY tests now quit with raw `Ctrl-C`, assert raw `Ctrl-B` produces no redraw, and confirm `Ctrl-P` at the first fixture reports "already at first snapshot" instead of quitting. Workspace tests pass and `ui-states verify` passes.
+
+---
+
 ## 2026-12-30 — Streamline snapshot review interactions and add UI state QA
 
 ### tooling: streamline snapshot review interactions and add named UI state QA

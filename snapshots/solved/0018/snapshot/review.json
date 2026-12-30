@@ -1,0 +1,72 @@
+{
+  "approved": true,
+  "kind": "game",
+  "max_region_number": 5,
+  "regions": [
+    {
+      "bounds": [
+        46,
+        22,
+        48,
+        24
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 1,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        63,
+        21,
+        65,
+        23
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 2,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        59,
+        26,
+        60,
+        27
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 3,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        74,
+        7,
+        79,
+        12
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 4,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        75,
+        30,
+        79,
+        30
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 5,
+      "reason": null,
+      "status": "bad"
+    }
+  ]
+}

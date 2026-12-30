@@ -1,0 +1,104 @@
+{
+  "approvals": [
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            73,
+            38,
+            80,
+            42
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 3,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            68,
+            51,
+            75,
+            56
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 4,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            45,
+            50,
+            51,
+            56
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 5,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            77,
+            52,
+            81,
+            56
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 6,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            62,
+            26,
+            63,
+            27
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 7,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            62,
+            38,
+            64,
+            39
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 8,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            74,
+            50,
+            76,
+            56
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 9,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-6e890e161ed3df0e.txt",
+      "screen_hash": "6e890e161ed3df0e"
+    }
+  ]
+}

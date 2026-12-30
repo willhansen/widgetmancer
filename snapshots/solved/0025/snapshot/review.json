@@ -1,0 +1,137 @@
+{
+  "approved": true,
+  "kind": "game",
+  "max_region_number": 10,
+  "regions": [
+    {
+      "bounds": [
+        44,
+        39,
+        44,
+        39
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 1,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        43,
+        40,
+        43,
+        40
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 2,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        42,
+        41,
+        42,
+        41
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 3,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        41,
+        42,
+        41,
+        42
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 4,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        40,
+        43,
+        40,
+        43
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 5,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        45,
+        37,
+        46,
+        38
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 6,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        37,
+        44,
+        39,
+        46
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 7,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        33,
+        49,
+        34,
+        50
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 8,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        31,
+        51,
+        32,
+        52
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 9,
+      "reason": null,
+      "status": "bad"
+    },
+    {
+      "bounds": [
+        28,
+        53,
+        30,
+        55
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 10,
+      "reason": null,
+      "status": "bad"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "approvals": [
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            1,
+            30,
+            19,
+            37
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-e72fab3bced0a412.txt",
+      "screen_hash": "e72fab3bced0a412"
+    },
+    {
+      "approved_at": "2026-12-30",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            1,
+            30,
+            20,
+            37
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-e72fab3bced0a412.txt",
+      "screen_hash": "e72fab3bced0a412"
+    }
+  ]
+}
