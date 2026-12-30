@@ -1,0 +1,34 @@
+Snapshot 9001 [OPEN | clean | focus:image | flag:true | ref=capture | Δ- | diff g0 k0]
+capture = current                                                               + snapshot context --------------------+
+# *        . *  +       *        + * .        *   +      * #                    |=== STATUS ===                        |
+#   *    .     +      .   *     +  . *          *+         #                    |Status: OPEN; current render matches  |
+#     *.      +  *  .       *  + .     *      . + *        #                    |capture                               |
+#    .  *    +    .*          +.         *  .  +    *    . #                    |Approved flag: false                  |
+#  .      * +   .    *       +  *         .*  +       *.   #                    |Archive approval: unapproved (not yet |
+#*         +* .        *   .+     *     .    +       .  *  #                    |human-approved)                       |
+#  *      + . *          * +        * .     +  *   .      *#                    |Reference: capture                    |
+#    *   +.     *      .  +*        . *    +     *         #                    |                                      |
+#      *+         *  .   +   *    .     * +    .   *       #                    |=== SNAPSHOT NOTES (notes.md) ===     |
+#     .+ *         .*   +      *.        +*  .       *    +#                    |(no notes)                            |
+#   . +    *     .    *+      .  *      +  .*          *.+ #                    |                                      |
+# *  +       * .      + *   .      *   + .    *       . +* #                    |                                      |
+#   +        . *     +    *          *+.        *   .  +   #                    |                                      |
+#  +  *    .     *  +   .   *        + *          *   +    #                    |                                      |
+# +     *.         +  .       *    .+    *      .   *+     #                    |                                      |
+#+     .  *       + .*          *. +       *  .     + *    #                    +--------------------------------------+
++ snapshot note (Tab to edit) -----------------------------------------------------------------------------------------+
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
++----------------------------------------------------------------------------------------------------------------------+
+ no visual difference — ^v context, Tab add note, ^s save, ^x delete
+ IMAGE FOCUS  new:bad  Tab/click:focus   ^s:save & next   ^n:next   ^p:prev   ^o:queue   ^c:quit   Esc:cancel/reset/quit
+ PgUp/Dn:scroll   ^d:clear draft   ^v:context   ^x:delete snapshot   L-drag:new/move/resize   R-drag:pan
+ M-click:delete   type:note (editor)   ^e:replace/delete note   x/Delete:delete   u:undo   [/]:select   a:approved flag
+ m:overlay   g:new=bad/good   ^r:alt ref   ^k:new game   ^t:self snapshot   ^a:analysis

@@ -28,7 +28,7 @@ approved                   current                    diff g12 k48              
 |                                                                                                                      |
 +----------------------------------------------------------------------------------------------------------------------+
  selected #1 bad [8,3,15,8]
- IMAGE FOCUS  new:bad  Tab:focus   ^s:save & next   ^n:next   ^p:prev   ^o:queue   ^c:quit   Esc:cancel/reset/quit
- PgUp/Dn:scroll   ^d:clear draft   L-drag:new/move/resize   R-drag:pan   M-click:delete   type:note (editor)
- x/Delete:delete   u:undo   [/]:select   a:approved flag   m:overlay   g:new=bad/good   ^r:alt ref   ^k:new game
- ^t:self snapshot   F2:analysis
+ IMAGE FOCUS  new:bad  Tab/click:focus   ^s:save & next   ^n:next   ^p:prev   ^o:queue   ^c:quit   Esc:cancel/reset/quit
+ PgUp/Dn:scroll   ^d:clear draft   ^v:context   ^x:delete snapshot   L-drag:new/move/resize   R-drag:pan
+ M-click:delete   type:note (editor)   ^e:replace/delete note   x/Delete:delete   u:undo   [/]:select   a:approved flag
+ m:overlay   g:new=bad/good   ^r:alt ref   ^k:new game   ^t:self snapshot   ^a:analysis

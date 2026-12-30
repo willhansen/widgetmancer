@@ -9,6 +9,46 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Complete snapshot review workflow, cleanup, context, and prominence work
+
+### tooling: complete snapshot review workflow, cleanup, context, and prominence work
+
+- T1 workflow/state audit: added object × action and state matrices, dead-end audit, lifecycle and action-safety classification to `docs/SNAPSHOT_REVIEW_UI.md`; removed the completed temporary `docs/ui-design-todo.md`.
+- T3 prominence/salience: added explicit visual prominence rules per U1-U6, discoverability/action-salience guidance, and the T4 change checklist with bidirectional traceability and periodic audit requirements.
+- T2 functionality: added confirmed `^x` snapshot deletion (store lock, base-boundary guard, staging/rollback, queue advance/exit), confirmed `^e` persisted-note replace/delete distinct from `^d` draft clearing, no-diff/no-rationale next-step guidance in U4, and `^v` scrollable context overlay for narrow/short terminals.
+- Added nine named UI states (no-diff confusion, long notes/no regions, region delete/recreate, note replace/delete prompts, delete snapshot prompt, queue after delete, narrow long context), updated docs/README/testing plans, and added store, in-process workflow, cell-style prominence, keymap, and PTY coverage.
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+## 2026-12-30 — Document testability and process details in UI design TODO
+
+### docs(tooling): document testability and process details in UI design TODO
+
+- Updated `docs/ui-design-todo.md` with the proposed topic order, testability as a design constraint, verification-evidence columns for workflow/state matrices, observable-state and screen/style contracts, structural-vs-human-judgment testing, missing-coverage signals, and the itemized T4 change checklist with verification paths.
+- Docs-only; no code changes.
+
+---
+
+## 2026-12-30 — Add temporary UI design improvement TODO
+
+### docs(tooling): add temporary UI design improvement TODO
+
+- Added `docs/ui-design-todo.md` documenting the review findings, top-level topics, decisions to settle, implementation/QA plan, and definition of done for improving the snapshot review UI design model.
+- Marked the document as temporary and expected to be deleted once all items are complete and conclusions are folded into permanent docs.
+- Docs-only; no code changes.
+
+---
+
+## 2026-12-30 — Replace F2 analysis toggle and tighten UI design doc
+
+### tooling: replace F2 analysis toggle with ^a and tighten snapshot review UI doc
+
+- Replaced the `F2` LLM-analysis toggle with `^a` in the snapshot review keymap, dispatch, collapsed-analysis prompt, `--help`, controls, README, docs, tests, and named UI states. No snapshot review command uses a function key now.
+- Renamed the focus hint to `Tab/click:focus` so the click-to-focus gesture is advertised alongside `Tab`; regenerated the two UI states whose controls block rewrapped (`good-drag-preview`, `narrow-80-controls`).
+- Tightened `docs/SNAPSHOT_REVIEW_UI.md`: corrected `^r` alternate-reference layout claims, title-fit visibility claims, controls-hint coverage, candidate-pane and creation-kind wording, terminology (`Spatial region detail`, `1×1`), and consolidated duplicated visibility/error-case rules.
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+---
+
 ## 2026-12-30 — Tighten snapshot review UI design doc
 
 ### docs(tooling): fix snapshot review UI design doc review findings

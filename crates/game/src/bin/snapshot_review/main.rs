@@ -39,6 +39,11 @@ use game::game::snapshot::{self, debug};
 use game::review_ui::{self, blank_glyph, EditorColors, Rect, TextBuffer};
 use terminal_rendering::glyph::Glyph;
 
+// Visual prominence tiers (see docs/SNAPSHOT_REVIEW_UI.md "Visual prominence"):
+// U1 title uses TITLE_BG/TITLE_FG; U2 evidence is full-brightness content with
+// dimming on inactivity; U3 editor is dark/bordered and dimmed when inactive;
+// U4 status is a one-row level-colored surface; U5 controls use HELP_BG with
+// a focus-colored first line; U6 modals use opaque box colors in ui.rs.
 const TITLE_BG: RGB8 = RGB8::new(20, 20, 40);
 const TITLE_FG: RGB8 = RGB8::new(220, 220, 235);
 const HELP_BG: RGB8 = RGB8::new(40, 20, 20);
@@ -242,6 +247,12 @@ enum Gesture {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfirmPrompt {
+    DeleteSnapshot,
+    ReplaceSavedNote { delete: bool },
+}
+
 #[derive(Clone)]
 struct QueueModal {
     filter: QueueFilter,
@@ -286,6 +297,8 @@ struct ReviewApp {
     create_good: bool,
     pan: (i32, i32),
     quit_prompt: bool,
+    confirm_prompt: Option<ConfirmPrompt>,
+    context_overlay: bool,
     queue_overlay: Option<QueueModal>,
     reviewed: Vec<bool>,
     state_path: Option<PathBuf>,
@@ -354,6 +367,8 @@ impl ReviewApp {
             create_good: false,
             pan: (0, 0),
             quit_prompt: false,
+            confirm_prompt: None,
+            context_overlay: false,
             queue_overlay: None,
             reviewed: vec![false; session_count],
             state_path,
@@ -604,6 +619,9 @@ impl ReviewApp {
     }
 
     fn sync_auto_approved(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
         let approved = self.current_approved();
         if self.current().approved_auto {
             self.current_mut().approved = approved;
@@ -838,12 +856,90 @@ impl ReviewApp {
         }
     }
 
+    fn apply_saved_note(&mut self, delete: bool) -> Action {
+        let base = self.snapshot_base_dir();
+        let root = self.current().snapshot_root.clone();
+        let draft = if delete {
+            String::new()
+        } else {
+            self.editor.text()
+        };
+        let result = replace_or_delete_saved_note(&base, &root, &draft);
+        match result {
+            Ok(outcome) => {
+                let replaced = matches!(outcome, SavedNoteOutcome::Replaced { .. });
+                {
+                    let view = self.current_mut();
+                    view.has_persisted_note = replaced;
+                }
+                if replaced {
+                    self.editor = TextBuffer::new();
+                    self.note_baseline.clear();
+                    if let Some(session) = self.sessions.get_mut(self.index) {
+                        session.note = TextBuffer::new();
+                        session.note_baseline.clear();
+                    }
+                }
+                self.refresh_current_document();
+                self.notify(
+                    format!("{} for #{}", outcome, self.current().number),
+                    MessageLevel::Success,
+                );
+                Action::Redraw
+            }
+            Err(error) => {
+                self.notify(format!("note update failed: {error}"), MessageLevel::Error);
+                Action::Redraw
+            }
+        }
+    }
+
+    fn delete_current_snapshot_confirmed(&mut self) -> Action {
+        let number = self.current().number.clone();
+        let in_memory = self.current().in_memory;
+        if !in_memory {
+            let base = self.snapshot_base_dir();
+            let root = self.current().snapshot_root.clone();
+            if let Err(error) = delete_snapshot(&base, &root) {
+                self.notify(format!("delete failed: {error}"), MessageLevel::Error);
+                return Action::Redraw;
+            }
+        }
+        self.views.remove(self.index);
+        self.sessions.remove(self.index);
+        self.reviewed.remove(self.index);
+        if self.views.is_empty() {
+            self.last_result = None;
+            return Action::Cancel;
+        }
+        if self.index >= self.views.len() {
+            self.index = self.views.len() - 1;
+        }
+        self.load_session();
+        self.reset_transient_state();
+        self.last_result = None;
+        if let Err(error) = self.save_state() {
+            self.notify(
+                format!("deleted #{number}; could not save queue state: {error}"),
+                MessageLevel::Warning,
+            );
+        } else {
+            self.notify(
+                format!("deleted snapshot #{number}; {} remaining", self.views.len()),
+                MessageLevel::Info,
+            );
+        }
+        Action::Redraw
+    }
+
     fn reset_transient_state(&mut self) {
         self.message = None;
         self.message_level = MessageLevel::Info;
         self.gesture = None;
         self.after_pane = None;
         self.quit_prompt = false;
+        self.confirm_prompt = None;
+        self.context_overlay = false;
         self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
@@ -1516,6 +1612,8 @@ impl ReviewApp {
         self.message = None;
         self.message_level = MessageLevel::Info;
         self.quit_prompt = false;
+        self.confirm_prompt = None;
+        self.context_overlay = false;
         self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
@@ -1662,6 +1760,26 @@ impl ReviewApp {
         })
     }
 
+    fn context_overlay_rect(&self) -> Rect {
+        let controls_height = self.controls_lines().len() as u16;
+        let bottom = self
+            .term_height
+            .saturating_sub(controls_height.saturating_add(2));
+        let width = self
+            .term_width
+            .saturating_sub(4)
+            .clamp(24, 100)
+            .min(self.term_width.saturating_sub(2))
+            .max(1);
+        let height = bottom.saturating_sub(1).clamp(6, 40).max(1);
+        Rect {
+            x: self.term_width.saturating_sub(width) / 2,
+            y: 1,
+            width,
+            height,
+        }
+    }
+
     fn resize(&mut self, term_width: u16, term_height: u16) {
         self.term_width = term_width;
         self.term_height = term_height;
@@ -1697,8 +1815,13 @@ impl ReviewApp {
     }
 
     fn document_max_scroll(&mut self) -> usize {
-        let editor_rect = self.editor_rect();
-        let Some(rect) = self.document_rect(editor_rect.y) else {
+        let rect = if self.context_overlay {
+            Some(self.context_overlay_rect())
+        } else {
+            let editor_rect = self.editor_rect();
+            self.document_rect(editor_rect.y)
+        };
+        let Some(rect) = rect else {
             return 0;
         };
         let inner = rect.inner();
@@ -1766,6 +1889,43 @@ impl ReviewApp {
                 _ => {}
             }
             return Action::Redraw;
+        }
+        if let Some(prompt) = self.confirm_prompt {
+            match event {
+                InputEvent::Key(Key::Char('y')) => {
+                    self.confirm_prompt = None;
+                    return match prompt {
+                        ConfirmPrompt::DeleteSnapshot => self.delete_current_snapshot_confirmed(),
+                        ConfirmPrompt::ReplaceSavedNote { delete } => self.apply_saved_note(delete),
+                    };
+                }
+                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
+                    self.confirm_prompt = None;
+                    self.notify("cancelled", MessageLevel::Info);
+                    return Action::Redraw;
+                }
+                _ => {}
+            }
+            return Action::Redraw;
+        }
+        if self.context_overlay {
+            match event {
+                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c'))
+                | InputEvent::Key(Key::Ctrl('v')) => {
+                    self.context_overlay = false;
+                    self.notify("context closed", MessageLevel::Info);
+                    return Action::Redraw;
+                }
+                InputEvent::Key(Key::PageUp) => {
+                    self.scroll_document(-1);
+                    return Action::Redraw;
+                }
+                InputEvent::Key(Key::PageDown) => {
+                    self.scroll_document(1);
+                    return Action::Redraw;
+                }
+                _ => return Action::None,
+            }
         }
         if self.queue_overlay.is_none() {
             let is_hold = matches!(
@@ -1886,6 +2046,33 @@ impl ReviewApp {
     fn dispatch_command(&mut self, command: keymap::Command) -> Action {
         use keymap::Command;
         match command {
+            Command::DeleteSnapshot => {
+                self.confirm_prompt = Some(ConfirmPrompt::DeleteSnapshot);
+                Action::Redraw
+            }
+            Command::ReplaceSavedNote => {
+                if !self.current().has_persisted_note {
+                    self.notify(
+                        "no saved note to replace/delete; ^s saves this draft as an appended note",
+                        MessageLevel::Warning,
+                    );
+                    return Action::Redraw;
+                }
+                let delete = self.editor.text().trim().is_empty();
+                self.confirm_prompt = Some(ConfirmPrompt::ReplaceSavedNote { delete });
+                Action::Redraw
+            }
+            Command::ToggleContext => {
+                self.context_overlay = !self.context_overlay;
+                self.notify(
+                    format!(
+                        "context overlay {}",
+                        if self.context_overlay { "on" } else { "off" }
+                    ),
+                    MessageLevel::Info,
+                );
+                Action::Redraw
+            }
             Command::Quit => {
                 if self.has_unsaved_edits() || self.has_hidden_unsaved_edits() {
                     self.quit_prompt = true;
@@ -2140,7 +2327,7 @@ impl ReviewApp {
             return Ok(());
         }
         self.dirty = false;
-        if self.term_width == 0 || self.term_height == 0 {
+        if self.views.is_empty() || self.term_width == 0 || self.term_height == 0 {
             return Ok(());
         }
 
@@ -2415,6 +2602,13 @@ impl ReviewApp {
         });
         let default_line = if let Some(result) = &self.last_result {
             format!("last: {result}")
+        } else if metrics.breakdown.total() == 0
+            && self.current().golden_regions.is_empty()
+            && !self.current().has_persisted_note
+            && !self.current().document.contains("=== LLM ANALYSIS")
+            && !self.note_dirty()
+        {
+            "no visual difference — ^v context, Tab add note, ^s save, ^x delete".to_string()
         } else if self.overlay_on {
             "legend: red bad region  green good region  cyan drag  yellow selected"
                 .to_string()
@@ -2459,7 +2653,55 @@ impl ReviewApp {
             );
         }
 
-        if self.quit_prompt {
+        if self.context_overlay {
+            let rect = self.context_overlay_rect();
+            if rect.width >= 4 && rect.height >= 3 {
+                let lines = self.wrapped_document_lines(rect.inner().width as usize);
+                self.draw_document(&mut cells, rect, &lines);
+            }
+        }
+
+        if let Some(prompt) = self.confirm_prompt {
+            let view = self.current();
+            let (title, lines) = match prompt {
+                ConfirmPrompt::DeleteSnapshot => {
+                    let dirty = self.has_unsaved_edits() || self.has_hidden_unsaved_edits();
+                    let action = if view.in_memory {
+                        format!("Remove unsaved in-memory snapshot #{}?", view.number)
+                    } else {
+                        format!("Delete snapshot #{} from disk?", view.number)
+                    };
+                    let mut lines = vec![action];
+                    if dirty {
+                        lines.push("Unsaved draft edits will be discarded.".to_string());
+                    }
+                    lines.push("y: delete snapshot   Esc: stay".to_string());
+                    ("Delete snapshot", lines)
+                }
+                ConfirmPrompt::ReplaceSavedNote { delete } => {
+                    if delete {
+                        (
+                            "Delete saved note",
+                            vec![
+                                format!("Delete the saved note for snapshot #{}?", view.number),
+                                "Current draft is empty; ^d clears only the draft.".to_string(),
+                                "y: delete saved note   Esc: stay".to_string(),
+                            ],
+                        )
+                    } else {
+                        (
+                            "Replace saved note",
+                            vec![
+                                format!("Replace the saved note for snapshot #{} with the current draft?", view.number),
+                                "The original note will be overwritten.".to_string(),
+                                "y: replace saved note   Esc: stay".to_string(),
+                            ],
+                        )
+                    }
+                }
+            };
+            ui::draw_modal_box(&mut cells, self.term_width, self.term_height, title, &lines, 82);
+        } else if self.quit_prompt {
             let lines = vec![
                 "Unsubmitted in-memory edits will be lost if discarded.".to_string(),
                 "s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay".to_string(),
@@ -3720,7 +3962,7 @@ mod tests {
                 "^p:prev",
                 "^o:queue",
                 "^c:quit",
-                "F2:analysis",
+                "^a:analysis",
             ] {
                 assert!(joined.contains(label), "width {width} omitted {label}:\n{joined}");
             }
@@ -4846,7 +5088,7 @@ mod tests {
         assert!(screen.contains("SNAPSHOT NOTES"), "{screen}");
         assert!(screen.contains("LLM ANALYSIS"), "{screen}");
         assert!(!screen.contains("LLM BODY"), "{screen}");
-        session.key(Key::F(2));
+        session.key(Key::Ctrl('a'));
         assert!(session.screen_contains("LLM BODY"), "{}", session.screen_text());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -5104,7 +5346,10 @@ mod tests {
             Command::Undo => Key::Char('u'),
             Command::PageUp => Key::PageUp,
             Command::PageDown => Key::PageDown,
-            Command::ToggleAnalysis => Key::F(2),
+            Command::ToggleAnalysis => Key::Ctrl('a'),
+            Command::DeleteSnapshot => Key::Ctrl('x'),
+            Command::ReplaceSavedNote => Key::Ctrl('e'),
+            Command::ToggleContext => Key::Ctrl('v'),
         }
     }
 
@@ -5308,6 +5553,36 @@ mod tests {
                 assert!(session.app.current().analysis_expanded);
                 assert!(session.screen_contains("LLM BODY"));
             }
+            Command::DeleteSnapshot => {
+                let mut view = dummy_view(&dir, true);
+                view.in_memory = true;
+                let app = ReviewApp::new_golden(vec![view]);
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert_eq!(session.app.confirm_prompt, Some(ConfirmPrompt::DeleteSnapshot));
+                assert!(session.screen_contains("Delete snapshot"));
+            }
+            Command::ReplaceSavedNote => {
+                let mut view = dummy_view(&dir, true);
+                view.has_persisted_note = true;
+                let app = ReviewApp::new_golden(vec![view]);
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert_eq!(
+                    session.app.confirm_prompt,
+                    Some(ConfirmPrompt::ReplaceSavedNote { delete: true })
+                );
+                assert!(session.screen_contains("Delete saved note"));
+            }
+            Command::ToggleContext => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 80, 24);
+                session.key(key);
+                assert!(session.app.context_overlay);
+                assert!(session.screen_contains("snapshot context"));
+                session.key(key);
+                assert!(!session.app.context_overlay);
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5340,6 +5615,205 @@ mod tests {
         session.mouse(MouseEvent::Hold(moved.0, moved.1));
         assert_eq!(session.frames, frames + 1, "preview move did not redraw");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_snapshot_confirmation_cancel_then_delete_advances_queue() {
+        let base = temp_dir("delete_snapshot");
+        let first = make_note_fixture(&base, "0001", false);
+        let second = make_note_fixture(&base, "0002", false);
+        let mut app = ReviewApp::new(vec![first, second]);
+        app.base_dir = Some(base.clone());
+        let mut session = TestSession::new(app, 100, 30);
+        session.key(Key::Ctrl('x'));
+        assert!(session.screen_contains("Delete snapshot"), "{}", session.screen_text());
+        assert!(session.screen_contains("Delete snapshot #0001"), "{}", session.screen_text());
+        assert!(base.join("0001").exists(), "prompt must not delete before confirmation");
+        session.key(Key::Esc);
+        assert!(session.app.confirm_prompt.is_none());
+        assert!(base.join("0001").exists(), "cancel must keep the fixture");
+        assert!(session.screen_contains("cancelled"), "{}", session.screen_text());
+
+        session.key(Key::Ctrl('x'));
+        let (_, exit) = session.key_char('y');
+        assert!(!exit, "deleting one of two snapshots must keep the session open");
+        assert!(!base.join("0001").exists(), "confirmed delete must remove the fixture");
+        assert!(base.join("0002").exists(), "next fixture must remain");
+        assert_eq!(session.app.views.len(), 1);
+        assert_eq!(session.app.current().number, "0002");
+        assert!(session.screen_contains("deleted snapshot #0001"), "{}", session.screen_text());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deleting_last_snapshot_exits_after_confirmation() {
+        let base = temp_dir("delete_last");
+        let mut first = make_note_fixture(&base, "0001", false);
+        first.in_memory = true;
+        let mut app = ReviewApp::new(vec![first]);
+        app.base_dir = Some(base.clone());
+        let mut session = TestSession::new(app, 100, 30);
+        session.key(Key::Ctrl('x'));
+        let (_, exit) = session.key_char('y');
+        assert!(exit, "deleting the only snapshot should exit the review loop");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn replace_and_delete_saved_note_are_explicit_confirmed_actions() {
+        let base = temp_dir("note_confirm");
+        let mut view = make_note_fixture(&base, "0001", false);
+        view.snapshot_root = base.join("0001");
+        view.has_persisted_note = true;
+        refresh_view_document(&mut view);
+        let mut app = ReviewApp::new_golden(vec![view]);
+        app.base_dir = Some(base.clone());
+        app.term_width = 100;
+        app.term_height = 30;
+        app.editor = TextBuffer::from_text("replacement note");
+        app.note_baseline.clear();
+        let mut session = TestSession::new(app, 100, 30);
+        session.key(Key::Ctrl('e'));
+        assert!(session.screen_contains("Replace saved note"), "{}", session.screen_text());
+        assert!(session.screen_contains("original note will be overwritten"), "{}", session.screen_text());
+        session.key(Key::Esc);
+        assert_eq!(
+            std::fs::read_to_string(base.join("0001/notes.md")).unwrap(),
+            "# old\n",
+            "cancel must preserve saved note"
+        );
+        assert_eq!(session.app.editor.text(), "replacement note");
+
+        session.key(Key::Ctrl('e'));
+        session.key_char('y');
+        assert_eq!(
+            std::fs::read_to_string(base.join("0001/notes.md")).unwrap(),
+            "replacement note\n"
+        );
+        assert!(session.app.current().has_persisted_note);
+        assert_eq!(session.app.editor.text(), "");
+        assert!(session.screen_contains("replaced saved note"), "{}", session.screen_text());
+
+        session.key(Key::Ctrl('e'));
+        assert!(session.screen_contains("Delete saved note"), "{}", session.screen_text());
+        session.key_char('y');
+        assert!(!base.join("0001/notes.md").exists());
+        assert!(!session.app.current().has_persisted_note);
+        assert!(session.app.current().document.contains("(no notes)"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn narrow_context_overlay_shows_and_scrolls_long_saved_notes() {
+        let base = temp_dir("narrow_context");
+        let root = base.join("0001");
+        std::fs::create_dir_all(root.join("snapshot")).unwrap();
+        std::fs::write(
+            root.join("snapshot/screen.txt"),
+            cell_text('A'),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("snapshot/review.json"),
+            r#"{"kind":"self_snapshot","approved":false,"regions":[]}"#,
+        )
+        .unwrap();
+        let long_note = (0..80)
+            .map(|i| format!("long description line {i}: why this capture exists"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.join("notes.md"), long_note).unwrap();
+        let mut view = load_view(&root).unwrap();
+        refresh_view_document(&mut view);
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 70, 24);
+        assert!(session.app.document_rect(session.app.editor_rect().y).is_none());
+        session.key(Key::Ctrl('v'));
+        assert!(session.app.context_overlay);
+        assert!(session.screen_contains("snapshot context"), "{}", session.screen_text());
+        let before = session.app.document_scroll;
+        session.key(Key::PageDown);
+        assert!(session.app.document_scroll > before, "overlay must scroll");
+        let (_, exit) = session.key(Key::Esc);
+        assert!(!session.app.context_overlay);
+        assert!(!exit, "Esc closing overlay must not quit");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn no_diff_guidance_appears_only_without_rationale_or_edits() {
+        let base = temp_dir("no_diff_guidance");
+        let mut view = make_note_fixture(&base, "0001", false);
+        view.solved = false;
+        view.candidate = vec![vec![blank_glyph(); 2]; 2];
+        view.after = view.candidate.clone();
+        refresh_view_document(&mut view);
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+        assert!(session.screen_contains("no visual difference"), "{}", session.screen_text());
+        session.app.current_mut().has_persisted_note = true;
+        session.app.dirty = true;
+        let mut out = Vec::new();
+        session.app.draw(&mut out).unwrap();
+        assert!(!session.screen_contains("no visual difference"), "{}", session.screen_text());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tier_prominence_uses_distinct_backgrounds_and_focus_surfaces() {
+        let dir = temp_dir("tier_prominence");
+        let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        let mut session = TestSession::new(app, 120, 30);
+        let title_bg = session.cells().get(&(0, 0)).unwrap().bg_color;
+        assert_eq!(title_bg, TITLE_BG);
+        let controls_height = session.app.controls_lines().len() as u16;
+        let controls_start = session.height - controls_height;
+        let status_row = controls_start - 1;
+        let first_controls_bg = session.cells().get(&(0, controls_start)).unwrap().bg_color;
+        assert_eq!(first_controls_bg, RGB8::new(20, 46, 70));
+        let second_controls_bg = session.cells().get(&(0, controls_start + 1)).unwrap().bg_color;
+        assert_eq!(second_controls_bg, HELP_BG);
+        assert_ne!(first_controls_bg, second_controls_bg);
+        let status_bg = session.cells().get(&(0, status_row)).unwrap().bg_color;
+        assert_eq!(status_bg, DOC_BG);
+        assert_ne!(title_bg, status_bg);
+
+        session.key(Key::Char('\t'));
+        let note_focus_bg = session.cells().get(&(0, controls_start)).unwrap().bg_color;
+        assert_eq!(note_focus_bg, RGB8::new(70, 44, 16));
+        assert_ne!(note_focus_bg, first_controls_bg);
+
+        session.key(Key::Ctrl('x'));
+        let modal_bg = session
+            .cells()
+            .get(&(session.width / 2, session.height / 2))
+            .unwrap()
+            .bg_color;
+        assert_eq!(modal_bg, RGB8::new(24, 26, 40));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_delete_and_note_updates_respect_lock_and_base_boundary() {
+        let base = temp_dir("store_delete_lock");
+        let _view = make_note_fixture(&base, "0001", false);
+        let root = base.join("0001");
+        let held = SnapshotLock::acquire(&base).unwrap();
+        assert!(delete_snapshot(&base, &root).is_err(), "live lock must block deletion");
+        assert!(
+            replace_or_delete_saved_note(&base, &root, "new note").is_err(),
+            "live lock must block note replacement"
+        );
+        drop(held);
+        assert!(root.exists());
+        let outside = temp_dir("store_delete_outside");
+        let outside_root = make_note_fixture(&outside, "0002", false).snapshot_root;
+        assert!(delete_snapshot(&base, &outside_root).is_err());
+        assert!(outside_root.exists(), "outside fixture must not be deleted");
+        assert!(delete_snapshot(&base, &root).is_ok());
+        assert!(!root.exists());
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
 }

@@ -1018,3 +1018,105 @@ pub(crate) fn save_note(snapshot_root: &Path, number: &str, text: &str) -> Resul
         chars: trimmed.chars().count(),
     })
 }
+
+#[derive(Clone, Debug)]
+pub(crate) enum SavedNoteOutcome {
+    Replaced { chars: usize },
+    Deleted,
+}
+
+impl std::fmt::Display for SavedNoteOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SavedNoteOutcome::Replaced { chars } => {
+                write!(f, "replaced saved note ({chars} chars)")
+            }
+            SavedNoteOutcome::Deleted => write!(f, "deleted saved note"),
+        }
+    }
+}
+
+/// Replace or delete the persisted snapshot note using the same lock/atomic
+/// write rules as save/approval. An empty draft deletes the saved note.
+pub(crate) fn replace_or_delete_saved_note(
+    base: &Path,
+    snapshot_root: &Path,
+    draft: &str,
+) -> Result<SavedNoteOutcome, String> {
+    let _lock = SnapshotLock::acquire(base)?;
+    let trimmed = draft.trim_end();
+    let path = snapshot_note_path(snapshot_root).unwrap_or_else(|| snapshot_root.join("notes.md"));
+    if trimmed.trim().is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                if let Some(parent) = path.parent() {
+                    sync_dir(parent)?;
+                }
+                Ok(SavedNoteOutcome::Deleted)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(SavedNoteOutcome::Deleted)
+            }
+            Err(error) => Err(format!("could not delete {}: {error}", path.display())),
+        }
+    } else {
+        atomic_write(&path, &(trimmed.to_string() + "\n"))?;
+        Ok(SavedNoteOutcome::Replaced {
+            chars: trimmed.chars().count(),
+        })
+    }
+}
+
+/// Delete a snapshot directory through the same lock as save/approval. The
+/// fixture is first renamed to a staging path in its parent so a failed
+/// recursive delete can be rolled back without leaving a half-removed fixture.
+pub(crate) fn delete_snapshot(base: &Path, snapshot_root: &Path) -> Result<(), String> {
+    let _lock = SnapshotLock::acquire(base)?;
+    let canonical_base = base
+        .canonicalize()
+        .map_err(|error| format!("could not locate {}: {error}", base.display()))?;
+    let canonical_root = snapshot_root
+        .canonicalize()
+        .map_err(|error| format!("could not locate {}: {error}", snapshot_root.display()))?;
+    let allowed_open = canonical_root.parent() == Some(canonical_base.as_path());
+    let allowed_solved =
+        canonical_root.parent().and_then(Path::parent) == Some(canonical_base.as_path());
+    if !allowed_open && !allowed_solved {
+        return Err(format!(
+            "refusing to delete snapshot outside {}: {}",
+            canonical_base.display(),
+            snapshot_root.display()
+        ));
+    }
+    let parent = canonical_root
+        .parent()
+        .ok_or_else(|| "snapshot directory has no parent".to_string())?;
+    let name = canonical_root
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("snapshot");
+    let staging = parent.join(format!(
+        ".deleting-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::rename(&canonical_root, &staging)
+        .map_err(|error| format!("could not remove snapshot {}: {error}", snapshot_root.display()))?;
+    let _ = sync_dir(parent);
+    if let Err(error) = std::fs::remove_dir_all(&staging) {
+        let restore = std::fs::rename(&staging, &canonical_root);
+        let _ = sync_dir(parent);
+        return Err(match restore {
+            Ok(()) => format!("could not delete snapshot {}: {error}", snapshot_root.display()),
+            Err(rollback) => format!(
+                "could not delete snapshot {}: {error}; could not restore fixture: {rollback}",
+                snapshot_root.display()
+            ),
+        });
+    }
+    let _ = sync_dir(parent);
+    Ok(())
+}

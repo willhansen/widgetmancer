@@ -93,7 +93,7 @@ reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
 solved goldens. The queue overlay (`^o`) supports filters, issue jumps, and
 resuming the last position; `--fresh` ignores saved state.
 
-Keys and gestures (notation: `^x` = Ctrl+x; case respects Shift, so `^X` = Ctrl+Shift+x):
+Keys and gestures (notation: leading `^` = Ctrl, so `^s` = Ctrl+s; case respects Shift, so `^S` = Ctrl+Shift+s):
 
 - `^s` — save/submit and advance (stays on the last fixture): writes
   `snapshot/review.json`, appends a non-empty note to `notes.md`, moves approved
@@ -106,8 +106,9 @@ Keys and gestures (notation: `^x` = Ctrl+x; case respects Shift, so `^X` = Ctrl+
 - `^r` — toggle the alternate reference (`candidate`/`last-approved`) when
   it differs.
 - `Tab` / click — switch focus between image/regions and the snapshot-note
-  editor; `PageUp`/`PageDown` scroll the context column; `F2` expands/collapses
-  the structured context pane's LLM analysis.
+  editor; `PageUp`/`PageDown` scroll the context column or overlay; `^a`
+  expands/collapses the structured context pane's LLM analysis; `^v` opens a
+  scrollable context overlay when the context column is dropped.
 - Image focus: left-drag empty area creates a numbered region of the currently
   selected kind (`bad` by default; `g` toggles `bad`/`good`, shown as
   `new:bad`/`new:good` in the controls block). Drag a region interior or its
@@ -124,8 +125,10 @@ Keys and gestures (notation: `^x` = Ctrl+x; case respects Shift, so `^X` = Ctrl+
   previous, and `^b` is deliberately unbound for tmux); dirty quit prompts
   offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
   stay.
-- `^d` clears the current draft; `^k`/`^t` create in-memory game
-  or self snapshots.
+- `^d` clears the current draft (not the persisted note); `^e` replaces the
+  persisted note with the current draft or deletes it when the draft is empty
+  (confirmation prompt); `^x` deletes the current snapshot after confirmation.
+  `^k`/`^t` create in-memory game or self snapshots.
 - `snapshot_review ui-states list|show|verify|bless` manages the named,
   human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.
 

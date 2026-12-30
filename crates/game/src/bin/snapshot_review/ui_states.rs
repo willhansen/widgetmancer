@@ -77,6 +77,60 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         height: 24,
         description: "80-column layout with wrapped always-visible controls block",
     },
+    UiStateDef {
+        name: "no-diff-confused",
+        width: 120,
+        height: 34,
+        description: "open snapshot with no visual difference, no notes/analysis, and next-step guidance",
+    },
+    UiStateDef {
+        name: "long-notes-no-regions",
+        width: 120,
+        height: 34,
+        description: "long persisted snapshot description in the secondary context column, no regions",
+    },
+    UiStateDef {
+        name: "regions-recreate-two",
+        width: 120,
+        height: 34,
+        description: "two newly recreated bad/good regions with dirty state",
+    },
+    UiStateDef {
+        name: "region-delete",
+        width: 120,
+        height: 34,
+        description: "bad region removed with undoable dirty state and feedback",
+    },
+    UiStateDef {
+        name: "note-replace-confirm",
+        width: 120,
+        height: 34,
+        description: "confirmation prompt to replace a persisted note with the draft",
+    },
+    UiStateDef {
+        name: "note-delete-confirm",
+        width: 120,
+        height: 34,
+        description: "confirmation prompt to delete the persisted note with an empty draft",
+    },
+    UiStateDef {
+        name: "delete-snapshot-confirm",
+        width: 120,
+        height: 34,
+        description: "destructive confirmation prompt for deleting a dirty snapshot",
+    },
+    UiStateDef {
+        name: "queue-after-delete",
+        width: 120,
+        height: 34,
+        description: "queue overlay after deleting the current snapshot",
+    },
+    UiStateDef {
+        name: "narrow-long-context",
+        width: 80,
+        height: 24,
+        description: "narrow terminal showing long context in the scrollable overlay",
+    },
 ];
 
 fn state_def(name: &str) -> Option<&'static UiStateDef> {
@@ -179,6 +233,36 @@ fn base_app(width: u16, height: u16, two_views: bool) -> ReviewApp {
     app
 }
 
+fn set_long_document(view: &mut SnapshotView, lines: usize) {
+    view.has_persisted_note = true;
+    if let Some(index) = view
+        .document_lines
+        .iter()
+        .position(|line| line.text == "(no notes)")
+    {
+        let replacements = (0..lines)
+            .map(|line| DocumentLine {
+                text: format!(
+                    "Placeholder capture rationale line {}: the image looks fine, but this explains why it was saved.",
+                    line + 1
+                ),
+                style: if line == 0 {
+                    DocStyle::NoteHeading
+                } else {
+                    DocStyle::Normal
+                },
+            })
+            .collect::<Vec<_>>();
+        view.document_lines.splice(index..=index, replacements);
+        view.document = view
+            .document_lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+}
+
 fn build_app(name: &str) -> Result<ReviewApp, String> {
     let def = state_def(name).ok_or_else(|| {
         format!(
@@ -261,6 +345,101 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app
         }
         "narrow-80-controls" => base_app(def.width, def.height, false),
+        "no-diff-confused" => {
+            let mut app = base_app(def.width, def.height, false);
+            let view = app.current_mut();
+            view.solved = false;
+            view.approved = false;
+            view.approved_auto = true;
+            view.approval = ApprovalInfo::default();
+            refresh_view_document(view);
+            app
+        }
+        "long-notes-no-regions" => {
+            let mut app = base_app(def.width, def.height, false);
+            set_long_document(app.current_mut(), 80);
+            app
+        }
+        "regions-recreate-two" => {
+            let mut app = base_app(def.width, def.height, false);
+            let view = app.current_mut();
+            view.golden_regions = vec![
+                debug::GoldenRegion {
+                    number: 1,
+                    bounds: [6, 3, 12, 7],
+                    status: "bad".to_string(),
+                    note: None,
+                    linked_snapshot: None,
+                    reason: None,
+                },
+                debug::GoldenRegion {
+                    number: 2,
+                    bounds: [9, 4, 11, 6],
+                    status: "good".to_string(),
+                    note: None,
+                    linked_snapshot: None,
+                    reason: None,
+                },
+            ];
+            view.golden_regions_baseline = Vec::new();
+            view.next_golden_region_number = 3;
+            refresh_view_document(view);
+            app
+        }
+        "region-delete" => {
+            let mut app = base_app(def.width, def.height, false);
+            let view = app.current_mut();
+            view.golden_regions_baseline = vec![debug::GoldenRegion {
+                number: 1,
+                bounds: [8, 3, 15, 8],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            }];
+            view.golden_regions = Vec::new();
+            view.next_golden_region_number = 2;
+            refresh_view_document(view);
+            app.notify("removed region #1 (bad)", MessageLevel::Info);
+            app
+        }
+        "note-replace-confirm" => {
+            let mut app = base_app(def.width, def.height, false);
+            app.current_mut().has_persisted_note = true;
+            app.editor = TextBuffer::from_text("replacement snapshot note");
+            app.note_baseline.clear();
+            app.dispatch_command(keymap::Command::ReplaceSavedNote);
+            app
+        }
+        "note-delete-confirm" => {
+            let mut app = base_app(def.width, def.height, false);
+            app.current_mut().has_persisted_note = true;
+            app.dispatch_command(keymap::Command::ReplaceSavedNote);
+            app
+        }
+        "delete-snapshot-confirm" => {
+            let mut app = base_app(def.width, def.height, false);
+            app.editor = TextBuffer::from_text("unsaved draft");
+            app.note_baseline.clear();
+            app.dispatch_command(keymap::Command::DeleteSnapshot);
+            app
+        }
+        "queue-after-delete" => {
+            let mut app = base_app(def.width, def.height, true);
+            for view in &mut app.views {
+                view.in_memory = true;
+            }
+            app.delete_current_snapshot_confirmed();
+            app.dispatch_command(keymap::Command::Queue);
+            app
+        }
+        "narrow-long-context" => {
+            let mut app = base_app(def.width, def.height, false);
+            set_long_document(app.current_mut(), 80);
+            app.context_overlay = true;
+            app.document_scroll = 3;
+            app
+        }
         _ => unreachable!("all UI_STATES names are matched above"),
     };
     app.dirty = true;
@@ -735,6 +914,34 @@ mod tests {
         assert!(narrow.contains("IMAGE FOCUS  new:bad"));
         assert!(narrow.contains("g:new=bad/good"));
         assert!(narrow.contains("R-drag:pan"));
+
+        let confused = render_plain("no-diff-confused").unwrap();
+        assert!(confused.contains("no visual difference"), "{confused}");
+        assert!(confused.contains("OPEN"), "{confused}");
+
+        let long = render_plain("long-notes-no-regions").unwrap();
+        assert!(long.contains("SNAPSHOT NOTES"), "{long}");
+        assert!(long.contains("Placeholder capture rationale"), "{long}");
+
+        let replace = render_plain("note-replace-confirm").unwrap();
+        assert!(replace.contains("Replace saved note"), "{replace}");
+        assert!(replace.contains("y: replace saved note"), "{replace}");
+
+        let delete_note = render_plain("note-delete-confirm").unwrap();
+        assert!(delete_note.contains("Delete saved note"), "{delete_note}");
+        assert!(delete_note.contains("y: delete saved note"), "{delete_note}");
+
+        let delete_snapshot = render_plain("delete-snapshot-confirm").unwrap();
+        assert!(delete_snapshot.contains("Delete snapshot"), "{delete_snapshot}");
+        assert!(delete_snapshot.contains("Unsaved draft edits"), "{delete_snapshot}");
+
+        let narrow_context = render_plain("narrow-long-context").unwrap();
+        assert!(narrow_context.contains("snapshot context"), "{narrow_context}");
+        assert!(narrow_context.contains("Placeholder capture rationale"), "{narrow_context}");
+
+        let after_delete = render_plain("queue-after-delete").unwrap();
+        assert!(after_delete.contains("Review queue"), "{after_delete}");
+        assert!(after_delete.contains("deleted snapshot #9001"), "{after_delete}");
     }
 
     #[test]

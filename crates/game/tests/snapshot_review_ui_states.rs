@@ -37,6 +37,15 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
         "queue-modal",
         "quit-prompt",
         "narrow-80-controls",
+        "no-diff-confused",
+        "long-notes-no-regions",
+        "regions-recreate-two",
+        "region-delete",
+        "note-replace-confirm",
+        "note-delete-confirm",
+        "delete-snapshot-confirm",
+        "queue-after-delete",
+        "narrow-long-context",
     ] {
         assert!(stdout.contains(&format!("ok {name}")), "verify omitted {name}:\n{stdout}");
     }

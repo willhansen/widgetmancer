@@ -474,7 +474,70 @@ fn resize_redraws_and_keeps_the_session_usable() {
 
 
 #[test]
-fn controls_block_is_always_visible_and_f2_toggles_analysis() {
+fn pty_note_delete_and_snapshot_delete_require_confirmation() {
+    let snapshots = fixture("pty_delete_note", &["0022", "0027"]);
+    let mut pty = spawn_review(&snapshots, None);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    let notes = snapshots.join("0022/notes.md");
+    assert!(notes.exists());
+    pty.send(b"\x05").unwrap(); // Ctrl+e
+    assert!(pty.wait_for_screen("Delete saved note", TIMEOUT));
+    pty.send(b"\x1b").unwrap(); // Esc cancel
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
+    assert!(notes.exists(), "cancel must keep saved note");
+    pty.send(b"\x05").unwrap();
+    assert!(pty.wait_for_screen("Delete saved note", TIMEOUT));
+    pty.send(b"y").unwrap();
+    assert!(pty.wait_for_screen("deleted saved note", TIMEOUT), "{}", pty.screen_text());
+    assert!(!notes.exists());
+
+    let first = snapshots.join("0022");
+    pty.send(b"\x18").unwrap(); // Ctrl+x
+    assert!(pty.wait_for_screen("Delete snapshot", TIMEOUT));
+    pty.send(b"\x1b").unwrap();
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
+    assert!(first.exists(), "cancel must keep snapshot");
+    pty.send(b"\x18").unwrap();
+    assert!(pty.wait_for_screen("Delete snapshot", TIMEOUT));
+    pty.send(b"y").unwrap();
+    assert!(
+        pty.wait_for_screen("deleted snapshot #0022", TIMEOUT),
+        "{}",
+        pty.screen_text()
+    );
+    assert!(!first.exists());
+    assert!(snapshots.join("0027").exists());
+    pty.send(QUIT).unwrap();
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+#[test]
+fn pty_context_overlay_scrolls_long_context_on_narrow_terminal() {
+    let snapshots = fixture("pty_context_overlay", &["0022"]);
+    let mut pty = spawn_review(&snapshots, None);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+    pty.resize(60, 20).unwrap();
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), TIMEOUT));
+    pty.send(b"\x16").unwrap(); // Ctrl+v
+    assert!(pty.wait_for_screen("snapshot context", TIMEOUT), "{}", pty.screen_text());
+    let before = pty.output().len();
+    pty.send(b"\x1b[6~").unwrap(); // PageDown
+    assert!(wait_until_quiet(&pty, Duration::from_millis(100), TIMEOUT));
+    assert!(pty.output().len() > before, "PageDown did not redraw the context overlay");
+    pty.send(b"\x1b").unwrap(); // Esc closes overlay without quitting
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
+    assert!(pty.screen_text().contains("^v:context"), "{}", pty.screen_text());
+    pty.send(QUIT).unwrap();
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+#[test]
+fn controls_block_is_always_visible_and_ctrl_a_toggles_analysis() {
     let snapshots = fixture("pty_controls_analysis", &["solved/0004"]);
     let mut pty = spawn_goldens(&snapshots);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
@@ -482,7 +545,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
 
     for label in [
         "IMAGE FOCUS",
-        "Tab:focus",
+        "Tab/click:focus",
         "^s:save & next",
         "^n:next",
         "^p:prev",
@@ -490,7 +553,10 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
         "L-drag:new/move/resize",
         "g:new=bad/good",
         "R-drag:pan",
-        "F2:analysis",
+        "^a:analysis",
+        "^v:context",
+        "^x:delete snapshot",
+        "^e:replace/delete note",
     ] {
         assert!(pty.screen_text().contains(label), "missing control {label}:\n{}", pty.screen_text());
     }
@@ -507,10 +573,10 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
     assert_eq!(pty.output().len(), before, "F1 should be ignored");
     assert!(!pty.screen_text().contains("Keyboard & mouse help"));
 
-    pty.send(b"\x1bOQ").unwrap(); // F2
+    pty.send(b"\x01").unwrap(); // Ctrl+a
     assert!(
         pty.wait_for_screen("LLM analysis expanded", TIMEOUT),
-        "F2 did not expand analysis:\n{}",
+        "^a did not expand analysis:\n{}",
         pty.screen_text()
     );
     pty.send(b"\x1b[6~").unwrap(); // PageDown into the expanded analysis
@@ -529,7 +595,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
         "^s:save & next",
         "g:new=bad/good",
         "R-drag:pan",
-        "F2:analysis",
+        "^a:analysis",
     ] {
         assert!(
             pty.screen_text().contains(label),

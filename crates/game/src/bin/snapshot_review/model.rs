@@ -327,7 +327,6 @@ pub(crate) fn build_document_lines(view: &SnapshotView) -> Vec<DocumentLine> {
         format!("Reference: {}", primary.label()),
         DocStyle::Label,
     );
-
     push(String::new(), DocStyle::Normal);
     push("=== SNAPSHOT NOTES (notes.md) ===".to_string(), DocStyle::Header);
     let mut wrote_note = false;
@@ -381,7 +380,7 @@ pub(crate) fn build_document_lines(view: &SnapshotView) -> Vec<DocumentLine> {
         } else {
             push(
                 format!(
-                    "({} lines hidden — press F2 to show)",
+                    "({} lines hidden — press ^a to show)",
                     raw_analysis.lines().count()
                 ),
                 DocStyle::Muted,

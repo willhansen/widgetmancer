@@ -26,6 +26,9 @@ pub(crate) enum Command {
     PageUp,
     PageDown,
     ToggleAnalysis,
+    DeleteSnapshot,
+    ReplaceSavedNote,
+    ToggleContext,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -50,6 +53,9 @@ pub(crate) const ALL_COMMANDS: &[Command] = &[
     Command::PageUp,
     Command::PageDown,
     Command::ToggleAnalysis,
+    Command::DeleteSnapshot,
+    Command::ReplaceSavedNote,
+    Command::ToggleContext,
 ];
 
 pub(crate) struct KeyHint {
@@ -70,8 +76,8 @@ const GROUPS: &[&str] = &[
 ];
 
 pub(crate) const KEY_HINTS: &[KeyHint] = &[
-    KeyHint { key: "Tab", action: "toggle image / snapshot-note focus", label: "Tab:focus", commands: &[Command::Focus], group: "Navigate & save" },
-    // `^x` is shorthand for Ctrl+x; case respects Shift (`^X` = Ctrl+Shift+x).
+    KeyHint { key: "Tab", action: "toggle image / snapshot-note focus (or click either pane)", label: "Tab/click:focus", commands: &[Command::Focus], group: "Navigate & save" },
+    // Leading `^` means Ctrl (`^s` = Ctrl+s); case respects Shift (`^S` = Ctrl+Shift+s).
     KeyHint { key: "^s", action: "save/submit snapshot and advance (stays on last)", label: "^s:save & next", commands: &[Command::SaveAndNext], group: "Navigate & save" },
     KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", label: "^n:next", commands: &[Command::Next], group: "Navigate & save" },
     KeyHint { key: "^p", action: "previous snapshot", label: "^p:prev", commands: &[Command::Previous], group: "Navigate & save" },
@@ -80,10 +86,13 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "Esc", action: "cancel drag/modal/search, reset pan, or quit", label: "Esc:cancel/reset/quit", commands: &[Command::Quit], group: "Navigate & save" },
     KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
     KeyHint { key: "^d", action: "clear current in-memory draft", label: "^d:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
+    KeyHint { key: "^v", action: "open the scrollable snapshot context overlay", label: "^v:context", commands: &[Command::ToggleContext], group: "Navigate & save" },
+    KeyHint { key: "^x", action: "delete the current snapshot after confirmation", label: "^x:delete snapshot", commands: &[Command::DeleteSnapshot], group: "Navigate & save" },
     KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", label: "L-drag:new/move/resize", commands: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", label: "R-drag:pan", commands: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", label: "M-click:delete", commands: &[], group: "Mouse" },
     KeyHint { key: "type", action: "edit the snapshot note (note-editor focus only)", label: "type:note (editor)", commands: &[], group: "Note editor" },
+    KeyHint { key: "^e", action: "replace or delete the saved note from the current draft (confirmation prompt)", label: "^e:replace/delete note", commands: &[Command::ReplaceSavedNote], group: "Note editor" },
     KeyHint { key: "x/Delete", action: "remove selected region", label: "x/Delete:delete", commands: &[Command::DeleteRegion], group: "Image & regions" },
     KeyHint { key: "u", action: "undo region geometry edit", label: "u:undo", commands: &[Command::Undo], group: "Image & regions" },
     KeyHint { key: "[/]", action: "cycle regions (bad and good)", label: "[/]:select", commands: &[Command::CyclePrev, Command::CycleNext], group: "Image & regions" },
@@ -93,7 +102,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "^r", action: "toggle alternate reference when it differs", label: "^r:alt ref", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
     KeyHint { key: "^k", action: "create in-memory game snapshot from current render", label: "^k:new game", commands: &[Command::NewGame], group: "Extra / advanced" },
     KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", label: "^t:self snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
-    KeyHint { key: "F2", action: "expand / collapse LLM analysis in the context pane", label: "F2:analysis", commands: &[Command::ToggleAnalysis], group: "Extra / advanced" },
+    KeyHint { key: "^a", action: "expand / collapse LLM analysis in the context pane", label: "^a:analysis", commands: &[Command::ToggleAnalysis], group: "Extra / advanced" },
 ];
 
 pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option<Command> {
@@ -110,7 +119,10 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
         Key::Ctrl('k') => Some(Command::NewGame),
         Key::Ctrl('t') => Some(Command::NewSelf),
         Key::Ctrl('d') => Some(Command::ClearDraft),
-        Key::F(2) => Some(Command::ToggleAnalysis),
+        Key::Ctrl('x') => Some(Command::DeleteSnapshot),
+        Key::Ctrl('e') => Some(Command::ReplaceSavedNote),
+        Key::Ctrl('v') => Some(Command::ToggleContext),
+        Key::Ctrl('a') => Some(Command::ToggleAnalysis),
         Key::Char('\t') => Some(Command::Focus),
         Key::PageUp => Some(Command::PageUp),
         Key::PageDown => Some(Command::PageDown),
@@ -198,7 +210,7 @@ mod tests {
             "^p" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
             "^o" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
             "^c" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
-            "F2" => vec![(InputEvent::Key(Key::F(2)), Command::ToggleAnalysis)],
+            "^a" => vec![(InputEvent::Key(Key::Ctrl('a')), Command::ToggleAnalysis)],
             "x/Delete" => vec![
                 (key('x'), Command::DeleteRegion),
                 (InputEvent::Key(Key::Delete), Command::DeleteRegion),
@@ -216,6 +228,9 @@ mod tests {
                 (InputEvent::Key(Key::PageDown), Command::PageDown),
             ],
             "^d" => vec![(InputEvent::Key(Key::Ctrl('d')), Command::ClearDraft)],
+            "^x" => vec![(InputEvent::Key(Key::Ctrl('x')), Command::DeleteSnapshot)],
+            "^e" => vec![(InputEvent::Key(Key::Ctrl('e')), Command::ReplaceSavedNote)],
+            "^v" => vec![(InputEvent::Key(Key::Ctrl('v')), Command::ToggleContext)],
             "^r" => vec![(InputEvent::Key(Key::Ctrl('r')), Command::ToggleAlternate)],
             "^k" => vec![(InputEvent::Key(Key::Ctrl('k')), Command::NewGame)],
             "^t" => vec![(InputEvent::Key(Key::Ctrl('t')), Command::NewSelf)],

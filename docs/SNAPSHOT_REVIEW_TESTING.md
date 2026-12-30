@@ -39,7 +39,10 @@ structural assertions for performance).
    checked-in plain-text screens (`crates/game/tests/ui_states/`):
    `image-focus-clean`, `note-editor-dirty`, `regions-bad-good-selected`,
    `good-drag-preview`, `save-confirmation`, `queue-modal`, `quit-prompt`,
-   `narrow-80-controls`. `verify` runs in tests and fails on layout/copy drift;
+   `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
+   `regions-recreate-two`, `region-delete`, `note-replace-confirm`,
+   `note-delete-confirm`, `delete-snapshot-confirm`, `queue-after-delete`,
+   `narrow-long-context`. `verify` runs in tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection; `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record
    (`approvals.json`), and stale approvals fail verification. Colors/focus
@@ -70,7 +73,9 @@ structural assertions for performance).
 
 - `snapshot_review/main.rs` unit tests: domain/store/modal/gesture invariants
   plus in-process harness tests for loop/redraw/save/hotkey/focus/dimming/pan/
-  pointer capture/shared-region-numbering/controls.
+  pointer capture/shared-region-numbering/controls, confirmed note/snapshot
+  deletion, no-diff guidance, context-overlay scrolling, and tier prominence
+  cell styles.
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,
   semantic screen text/cell assertions, persistent result/message inspection.
@@ -85,8 +90,9 @@ structural assertions for performance).
   modifier parsing, key sequences, escape flushing.
 - `crates/game/tests/snapshot_review_tui.rs`: focused PTY smoke tests with
   semantic screen assertions (save redraw/message, hotkeys, focus behavior,
-  g-toggle/right SGR gestures, pan reset, controls block/F2, resize, clean exit)
-  and existing persistence/note tests.
+  g-toggle/right SGR gestures, pan reset, controls block and ^a, confirmed
+  note/snapshot deletion, resize, clean exit) and existing persistence/note
+  tests.
 - `crates/game/tests/support/pty.rs`: self-tested harness with virtual screen
   parsing and wait-for-settled helpers.
 

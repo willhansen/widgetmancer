@@ -141,7 +141,16 @@ last). `^g` is not used.
 - Existing-snapshot saves preflight move destinations and roll back note,
   `review.json`, and directory move if approval fails.
 - Notes append under `## Appended note (YYYY-MM-DD)`; empty/missing notes are
-  skipped without clearing the editor.
+  skipped without clearing the editor. `^e` replaces the persisted note with a
+  non-empty draft or deletes it when the draft is empty, after a confirmation
+  prompt. Replacement/deletion uses the same lock and atomic-write rules; `^d`
+  still clears only the in-memory draft.
+- `^x` deletes the current snapshot only after a `y` confirmation (dirty drafts
+  are called out and discarded). In-memory snapshots are removed from the queue
+  without disk access; on-disk fixtures are renamed to a staging path and
+  recursively removed under the save lock, with rollback to the original path
+  if removal fails. Paths outside the configured snapshot root are refused.
+  Removing the last snapshot exits the review loop.
 - Queue position/reviewed marks live under `$XDG_STATE_HOME` (or
   `~/.local/state`) at `snapshot_review/<hash>.json`, written atomically.
   Save-state failures are reported as warnings during navigation; the final
@@ -168,7 +177,10 @@ last). `^g` is not used.
     summary)
   - `d`: discard all drafts and quit
   - `Esc` / quit keys: stay
-- `^d` clears only the current snapshot's in-memory draft.
+- `^d` clears only the current snapshot's in-memory draft. `^e` acts on the
+  persisted `notes.md`/`issue.md` (replace with the current draft or delete it
+  when the draft is empty) and always confirms first. `^x` deletes the current
+  snapshot after confirmation; deleting the last fixture exits.
 
 ## 4. Screen anatomy
 
@@ -203,13 +215,20 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 - The right-hand context pane is titled `snapshot context` and renders a
   structured, styled document: STATUS / SNAPSHOT NOTES / REGIONS / LLM ANALYSIS
   sections, highlighted markdown headings, preserved leading indentation,
-  coloured bad/good region lines, and LLM analysis collapsed by default (`F2`
+  coloured bad/good region lines, and LLM analysis collapsed by default (`^a`
   expands/collapses it). It wraps and scrolls with `PgUp`/`PgDn`. The context
   column appears when the terminal is at least 80 columns wide, the context
   rectangle has at least 3 rows, and the image keeps at least 40 columns;
-  otherwise it is omitted so the image keeps usable space.
+  otherwise it is omitted so the image keeps usable space. `^v` toggles a
+  scrollable context overlay that keeps the title, status row, and controls
+  visible while showing the full context pane above them; `PgUp`/`PgDn` scroll
+  it and `Esc`/`^c`/`^v` close it without quitting.
 - The editor height is bounded to `4..12` rows and reserves the always-visible
   status row and controls block, so chrome never covers editable content.
+- When there is no visual difference, no regions, no persisted note or LLM
+  analysis, and no unsaved note draft, the status row shows next-step guidance
+  (`^v context`, `Tab add note`, `^s save`, `^x delete`) in place of the
+  region legend.
 - Focus is shown in the title (`focus:image`/`focus:note`), the first
   controls line (`IMAGE FOCUS`/`NOTE EDITOR FOCUS`), the editor label/cursor,
   and strong dimming of the inactive pane (image panes dim in note editor
@@ -233,10 +252,13 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 | `^n` / `^p` | next / previous snapshot (last dirty prompts) |
 | `^o` | queue overlay (filter, jump) |
 | `^c` / `Esc` | quit (dirty prompt) |
-| `^d` | clear current draft |
+| `^d` | clear current draft (not the persisted note) |
+| `^e` | replace or delete the persisted note (confirmation prompt) |
+| `^v` | toggle the scrollable context overlay |
+| `^x` | delete the current snapshot (confirmation prompt) |
 | `Tab` | toggle image / note-editor focus |
-| `F2` | expand / collapse LLM analysis |
-| `PgUp` / `PgDn` | scroll context pane |
+| `^a` | expand / collapse LLM analysis |
+| `PgUp` / `PgDn` | scroll context pane or overlay |
 | `^k` / `^t` | create in-memory game snapshot / self-snapshot (secondary) |
 | `^r` | toggle alternate reference when available (secondary) |
 
@@ -244,8 +266,8 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 tmux's default prefix does not collide; quit uses only `^c` and contextual
 `Esc` (no redundant quit chord).
 
-Key notation: `^x` is shorthand for Ctrl+x and letter case respects Shift
-(`^X` is Ctrl+Shift+x). This is keybinding notation, not standard caret
+Key notation: a leading `^` means Ctrl (`^s` is Ctrl+s) and letter case
+respects Shift (`^S` is Ctrl+Shift+s). This is keybinding notation, not standard caret
 notation for ASCII control bytes.
 
 ### 5.2 Image focus
@@ -289,6 +311,12 @@ not the approved flag.
 
 ### 5.4 Modals
 
+- Confirmation prompts: `^x` opens a delete-snapshot prompt (dirty warning when
+  needed; `y` confirms, `Esc`/`^c` stay); `^e` opens a replace-saved-note prompt
+  when the draft is non-empty or delete-saved-note when empty. They ignore other
+  keys until confirmed or cancelled.
+- Context overlay (`^v`): full context pane in a centered box between the title
+  and status/controls rows; `PgUp`/`PgDn` scroll; `Esc`/`^c`/`^v` close.
 - Queue overlay (`^o`): cached entry lines; `f` cycles
   `all → review-needed → dirty → approved`; `/` enters numeric jump search
   (`Enter` jumps, `Esc` exits search and keeps the overlay); `j/k` or arrows
@@ -307,8 +335,8 @@ not the approved flag.
 - Warnings/errors persist across ordinary keys and mouse holds until replaced,
   navigation, or another notification; drag feedback is not cleared by `Hold`.
 - The notification row shows the current message, else the selected-region
-  detail, else the persistent last save result, else the legend (when overlays
-  are on).
+  detail, else the persistent last save result, else no-diff/no-rationale
+  next-step guidance, else the legend (when overlays are on).
 
 ## 6. Performance model
 
@@ -344,6 +372,9 @@ not the approved flag.
 - No open snapshots / no solved goldens: error exit.
 - Save/approval failures keep drafts/editor intact and show an error
   notification; existing-snapshot saves roll back partial writes/moves.
+  Note replace/delete and snapshot deletion failures also leave the fixture and
+  editor intact, report an error, and are refused while another save lock is
+  live; deletion of paths outside the snapshot root is refused.
 - Existing snapshots: empty note / missing note file skips note and leaves
   typed text untouched (unless quitting with save-all, which clears whitespace
   drafts after saving). In-memory snapshots write `notes.md` (possibly empty)
@@ -389,14 +420,16 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   restoring geometry/pan, focus dimming, metrics-cache reuse, mouse coalescing,
   raw SGR decoding (right-button motion, modifiers, keys), dirty guards,
   save-all quit, rollback, duplicate detection, lock stale/recycled handling,
-  modal wrapping, parallel load ordering, persisted region-number history, and
-  UI state snapshot rendering/verify/approval flow.
+  modal wrapping, parallel load ordering, persisted region-number history,
+  delete/note-replace transactions and lock/path guards, no-diff guidance,
+  context-overlay scrolling, tier prominence cell styles, and UI state
+  snapshot rendering/verify/approval flow.
 - PTY tests (`crates/game/tests/snapshot_review_tui.rs`): note typing/save,
   immediate ^s redraw/confirmation, focus-dependent hotkeys, raw SGR
   left/right-button mouse gestures and `g`-toggle good creation (region persistence and pan reset),
-  compact always-visible controls block/F2 analysis, last-golden save, previous
-  navigation, queue overlay, clean resize/exit; the shared PTY harness parses
-  output into a semantic screen grid.
+  compact always-visible controls block and ^a analysis, last-golden save, previous
+  navigation, queue overlay, confirmed note/snapshot deletion, clean
+  resize/exit; the shared PTY harness parses output into a semantic screen grid.
 - Named UI state snapshots (`crates/game/tests/snapshot_review_ui_states.rs`
   and `crates/game/tests/ui_states/`): verify checked-in screens via
   `snapshot_review ui-states verify`; approve reviewed states with
