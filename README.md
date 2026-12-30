@@ -82,20 +82,23 @@ Shows the saved capture or approved golden reference beside a fresh render of
 the current working tree (one shared crop), with a classified diff pane when
 they visibly differ. Identical current/reference views collapse into one pane;
 a committed candidate `screen.txt` pane appears only when it differs from both.
-On a wide terminal the split human notes (`notes.md`), draft golden-region
-annotations (status, bounds, note, link), and LLM analysis (`analysis.md`) are
-shown in a scrollable column.
+On a wide terminal the split snapshot notes (`notes.md`), numbered regions, and
+LLM analysis (`analysis.md`) are shown in a scrollable column. The note editor
+and image/region view are separated by strong focus dimming and explicit focus
+labels; every control is always shown in a compact wrapped block at the bottom
+(no `F1` help mode).
 
 With no target (or `--all`) it sweeps every open issue; numeric/path targets are
 reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
 solved goldens. The queue overlay (`Ctrl+O`) supports filters, issue jumps, and
 resuming the last position; `--fresh` ignores saved state.
 
-Keys:
+Keys and gestures:
 
-- `Ctrl+S` — single save/submit action: writes `snapshot/review.json`, appends
-  a non-empty note to `notes.md`, moves approved snapshots to `snapshots/solved/`
-  and commits archive approval for approved game snapshots.
+- `Ctrl+S` — save/submit and advance (stays on the last fixture): writes
+  `snapshot/review.json`, appends a non-empty note to `notes.md`, moves approved
+  snapshots to `snapshots/solved/`, commits archive approval for approved game
+  snapshots, and shows a persistent result confirmation.
 - `Ctrl+N` / `Ctrl+B` — next / previous fixture; drafts stay in memory. On the
   last fixture with dirty drafts it opens the quit prompt instead of exiting.
 - `Ctrl+O` — queue overlay with filters, issue jumps, and resuming position;
@@ -103,25 +106,40 @@ Keys:
 - `Ctrl+R` — toggle the alternate reference (`candidate`/`last-approved`) when
   it differs.
 - `Tab` / click — switch focus between image/regions and the snapshot-note
-  editor; `PageUp`/`PageDown` scroll the context column.
+  editor; `PageUp`/`PageDown` scroll the context column; `F2` expands/collapses
+  the structured context pane's LLM analysis.
 - Image focus: left-drag empty area creates a numbered `bad` region; drag a
-  selected region interior to move or its border to resize; right-drag creates
-  a `good` overlay mask over bad area; `x`/Backspace/Delete or middle-click
-  removes; `[`/`]` cycles; `e` edits note/link; `u` undoes; `a` toggles the
-  approved flag; `m` toggles overlays.
+  region interior to move, a corner to resize, or an edge to resize when that
+  dimension has interior room (otherwise it drags); 1x1 regions move by default;
+  `Shift`-drag on an existing region force-moves it; `Shift`-drag on empty area
+  creates a numbered `good` region anywhere. `x`/Backspace/Delete or
+  middle-click removes; `[`/`]` cycles; `u` undoes; `a` toggles the approved
+  flag; `m` toggles overlays. Right-drag pans the shared crop (`Esc` resets);
+  `Esc` cancels an active drag and restores its geometry; pointer capture clamps
+  outside-pane drags and release commits the clamped rectangle.
 - `Ctrl+P` / `Ctrl+C` / `Esc` — quit or cancel a modal; dirty quit prompts
   offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
   stay.
 - `Ctrl+D` clears the current draft; `Ctrl+K`/`Ctrl+T` create in-memory game
   or self snapshots.
+- `snapshot_review ui-states list|show|verify|bless` manages the named,
+  human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.
 
-Region semantics: the default plane is golden/gated. `bad` regions are known
-tolerated defects (differences count as known-bad and do not fail); `good`
-overlay cutouts mask bad area back to golden. Region numbers are stable and
-their history is persisted in `review.json` (`max_region_number`).
+Region semantics: the default plane is golden/gated. `bad` and `good` regions
+share one stable number sequence (persisted in `review.json`
+`max_region_number`); bad regions are known tolerated defects (differences count
+as known-bad), while good regions mark acceptable areas and mask overlapping bad
+area back to gated. Neither kind is auto-deleted or renumbered. Region
+text notes/links from older metadata are ignored in the UI (read-compatible).
+The context pane renders structured STATUS / SNAPSHOT NOTES / REGIONS / ANALYSIS
+sections with styled lines and collapsed analysis, and mouse drag motion is
+coalesced. Input uses a custom SGR decoder so right-drag motion and Shift
+modifiers work (Termion 2 drops those events).
 
 See [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md) for the CLI,
-module layout, screen anatomy, complete key map, and verification.
+module layout, screen anatomy, complete key map, and verification, and
+[`docs/SNAPSHOT_REVIEW_UI.md`](docs/SNAPSHOT_REVIEW_UI.md) for the UI design
+rationale.
 
 The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
 command is `cargo run -p game --features debug-tools --bin snapshot_review --`.

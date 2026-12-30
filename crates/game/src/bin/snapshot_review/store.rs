@@ -491,7 +491,7 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         unified_flags
     };
     normalize_regions(&mut golden_regions);
-    let golden_regions_baseline = golden_regions.clone();
+    // (baseline is captured after legacy region numbers are assigned below)
     let note_empty = snapshot_note_path(snapshot_root)
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|text| text.trim().is_empty())
@@ -512,18 +512,19 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         .and_then(|value| value.get("max_region_number"))
         .and_then(|value| value.as_u64())
         .unwrap_or(0) as u32;
-    let next_golden_region_number = approval
+    let mut next_golden_region_number = approval
         .max_region_number
         .max(review_max_region_number)
         .max(
             golden_regions
                 .iter()
-                .filter(|region| region.status == "bad")
                 .map(|region| region.number)
                 .max()
                 .unwrap_or(0),
         )
         .saturating_add(1);
+    assign_missing_region_numbers(&mut golden_regions, &mut next_golden_region_number);
+    let golden_regions_baseline = golden_regions.clone();
     let mut view = SnapshotView {
         number,
         snapshot_root: snapshot_root.to_path_buf(),
@@ -537,13 +538,15 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         candidate,
         after,
         has_persisted_note,
-        warnings: Vec::new(),
         golden_regions,
         golden_regions_baseline,
         next_golden_region_number,
         undo_stack: Vec::new(),
         approval,
         document: String::new(),
+        document_lines: Vec::new(),
+        analysis_expanded: false,
+        state_revision: 0,
     };
     refresh_view_document(&mut view);
     Ok(view)

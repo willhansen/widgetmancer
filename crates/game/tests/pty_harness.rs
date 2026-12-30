@@ -89,3 +89,14 @@ fn wait_for_reports_a_marker_and_times_out_without_one() {
         "absent marker must time out"
     );
 }
+
+
+#[test]
+fn parses_cursor_positioned_output_into_a_screen() {
+    let mut pty = spawn("printf '\\033[1;1HA\\033[2;3HB'; sleep 5");
+    assert!(pty.wait_for(b"B", TIMEOUT));
+    let screen = pty.screen_text();
+    let rows: Vec<&str> = screen.lines().collect();
+    assert_eq!(rows[0].chars().next(), Some('A'));
+    assert_eq!(rows[1].chars().nth(2), Some('B'));
+}

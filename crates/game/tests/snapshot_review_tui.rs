@@ -150,13 +150,14 @@ fn default_sweep_appends_a_note_to_one_issue_and_skips_the_empty_other() {
         wait_for_growth(&pty, before, TIMEOUT),
         "typing produced no redraw"
     );
-    // 0022 is first: finish the note, save, and advance. 0027 is next:
-    // save an empty note and advance past the end.
+    // 0022 is first: finish the note and Ctrl+S saves/submits and advances.
+    // 0027 is next: Ctrl+S saves the empty note and stays on the last fixture;
+    // Ctrl+P exits with the collected summary.
     pty.send(b" note").unwrap();
     pty.send(SAVE).unwrap();
-    pty.send(NEXT).unwrap();
+    assert!(pty.wait_for_screen("Snapshot 0027", TIMEOUT), "save did not advance to 0027");
     pty.send(SAVE).unwrap();
-    pty.send(NEXT).unwrap();
+    pty.send(b"\x10").unwrap();
     let status = pty.wait(TIMEOUT).unwrap().expect("child exited");
     let out = pty.output_lossy();
 
@@ -263,34 +264,55 @@ fn golden_review_mouse_drag_creates_a_persisted_region() {
     );
 }
 
-/// Region metadata (note + optional link) is editable in the TUI, and the
-/// approval prompt's `s` path approves and stays instead of advancing.
+/// Bad and good regions share one stable numbering sequence; both persist in
+/// archive approval. Legacy region metadata editing (`e`) is gone.
 #[test]
-fn golden_review_region_metadata_and_approve_stay() {
-    let snapshots = fixture("golden_metadata", &["solved/0004"]);
+fn golden_review_shared_region_numbers_and_approve_stay() {
+    let snapshots = fixture("golden_regions", &["solved/0004"]);
     let approval_path = snapshots.join("solved/0004/snapshot/approval.json");
     let mut pty = spawn_goldens(&snapshots);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
+    // Left-drag on empty space creates bad region #1.
     pty.send(b"\x1b[<0;10;8M").unwrap();
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
+    assert!(pty.wait_for_screen("1:B", TIMEOUT), "bad region label missing:\n{}", pty.screen_text());
+    // Shift-drag on empty space creates good region #2 in the same counter.
+    pty.send(b"\x1b[<4;55;18M").unwrap();
+    pty.send(b"\x1b[<36;70;22M").unwrap();
+    pty.send(b"\x1b[<4;70;22m").unwrap();
+    assert!(
+        pty.wait_for_screen("2:G", TIMEOUT),
+        "good region label missing:\n{}",
+        pty.screen_text()
+    );
+    // `e` no longer opens a region editor; image-focus typing is ignored.
     pty.send(b"e").unwrap();
-    pty.send(b"visible gap").unwrap();
+    pty.send(b"ignored").unwrap();
     pty.send(b"\t").unwrap();
-    pty.send(b"0042").unwrap();
-    pty.send(SAVE).unwrap(); // apply metadata to draft
-    pty.send(SAVE).unwrap(); // save/submit snapshot + archive regions
-    pty.send(b"\x10").unwrap(); // quit clean
+    assert!(
+        pty.wait_for_screen("NOTE EDITOR FOCUS", TIMEOUT),
+        "Tab did not switch focus:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\t").unwrap();
+    assert!(pty.wait_for_screen("IMAGE FOCUS", TIMEOUT));
+    pty.send(SAVE).unwrap();
+    assert!(pty.wait_for_screen("saved #0004", TIMEOUT), "save did not confirm:\n{}", pty.screen_text());
+    pty.send(b"\x10").unwrap();
     let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
     let out = pty.output_lossy();
     let approval = std::fs::read_to_string(&approval_path).unwrap();
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 
     assert!(status.success(), "non-zero exit; output:\n{out}");
-    assert!(approval.contains("visible gap"), "note missing:\n{approval}");
-    assert!(approval.contains("\"linked_snapshot\": \"0042\""), "link missing:\n{approval}");
+    assert!(approval.contains("\"number\": 1"), "bad number missing:\n{approval}");
+    assert!(approval.contains("\"number\": 2"), "good number missing:\n{approval}");
+    assert!(approval.contains("\"status\": \"bad\""), "bad status missing:\n{approval}");
+    assert!(approval.contains("\"status\": \"good\""), "good status missing:\n{approval}");
+    assert!(!approval.contains("ignored"), "image-focus typing leaked into metadata:\n{approval}");
 }
 
 /// Saving the last fixture commits its snapshot note and archive approval
@@ -349,4 +371,266 @@ fn previous_returns_to_the_previous_golden() {
     assert!(status.success(), "non-zero exit; output:\n{out}");
     assert!(after_4.contains("\"bounds\""), "0004 not approved:\n{after_4}");
     assert_eq!(before_5, after_5, "0005 must be untouched after returning to 0004");
+}
+
+
+/// Ctrl+S must redraw immediately and show a persistent save confirmation (the
+/// old loop left the screen stale until the next input and cleared the message).
+#[test]
+fn ctrl_s_redraws_immediately_with_visible_confirmation() {
+    let snapshots = fixture("save_redraw", &["solved/0004"]);
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"\t").unwrap(); // editor focus
+    pty.send(b"hello").unwrap();
+    assert!(pty.wait_for_screen("DIRTY(note)", TIMEOUT), "note dirty state not shown");
+    pty.send(SAVE).unwrap();
+    assert!(
+        pty.wait_for_screen("saved #0004: 5-char note", TIMEOUT),
+        "Ctrl+S did not immediately render its confirmation:\n{}",
+        pty.screen_text()
+    );
+    let screen = pty.screen_text();
+    assert!(screen.contains("clean"), "saved snapshot title should be clean:\n{screen}");
+    pty.send(b"\x10").unwrap();
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+/// Real terminal bytes: image-focus `a` toggles the flag, while editor-focus
+/// `a` types into the note and must not toggle the flag.
+#[test]
+fn focus_determines_whether_a_is_a_hotkey_or_text() {
+    let snapshots = fixture("focus_a", &["solved/0004"]);
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"a").unwrap();
+    assert!(
+        pty.wait_for_screen("flag:false", TIMEOUT),
+        "image-focus 'a' did not toggle approved flag:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\t").unwrap(); // focus note editor
+    pty.send(b"a").unwrap();
+    assert!(
+        pty.wait_for_screen("DIRTY(note)", TIMEOUT),
+        "editor-focus 'a' did not type into note:\n{}",
+        pty.screen_text()
+    );
+    assert!(
+        pty.screen_text().contains("flag:false"),
+        "editor-focus 'a' toggled the flag instead of typing:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x10").unwrap(); // quit prompt (dirty)
+    pty.send(b"d").unwrap(); // discard & quit
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+
+#[test]
+fn resize_redraws_and_keeps_the_session_usable() {
+    let snapshots = fixture("resize", &["solved/0004"]);
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
+    pty.resize(80, 24).unwrap();
+    assert!(
+        pty.wait_for_screen("Snapshot 0004", TIMEOUT),
+        "resized layout did not redraw:\n{}",
+        pty.screen_text()
+    );
+    assert!(
+        pty.screen_text().lines().next().unwrap_or("").chars().count() <= 80,
+        "title exceeded resized width"
+    );
+    pty.send(b"\x10").unwrap();
+    let status = pty.wait(TIMEOUT).unwrap().expect("child exited after resize");
+    assert!(status.success());
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+
+#[test]
+fn controls_block_is_always_visible_and_f2_toggles_analysis() {
+    let snapshots = fixture("pty_controls_analysis", &["solved/0004"]);
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    for label in [
+        "IMAGE FOCUS",
+        "Tab:focus",
+        "Ctrl+S:save & next",
+        "Ctrl+N:next",
+        "Ctrl+B:prev",
+        "L-drag:bad/move/resize",
+        "Shift-drag:good/force-move",
+        "R-drag:pan",
+        "F2:analysis",
+    ] {
+        assert!(pty.screen_text().contains(label), "missing control {label}:\n{}", pty.screen_text());
+    }
+    assert!(
+        !pty.screen_text().contains("F1"),
+        "F1 help hint should be gone:\n{}",
+        pty.screen_text()
+    );
+
+    // F1 no longer opens a help overlay or redraws.
+    let before = pty.output().len();
+    pty.send(b"\x1bOP").unwrap();
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
+    assert_eq!(pty.output().len(), before, "F1 should be ignored");
+    assert!(!pty.screen_text().contains("Keyboard & mouse help"));
+
+    pty.send(b"\x1bOQ").unwrap(); // F2
+    assert!(
+        pty.wait_for_screen("LLM analysis expanded", TIMEOUT),
+        "F2 did not expand analysis:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x1b[6~").unwrap(); // PageDown into the expanded analysis
+    assert!(
+        pty.wait_for_screen("LLM-generated analysis", TIMEOUT),
+        "expanded analysis body was not scrollable:\n{}",
+        pty.screen_text()
+    );
+
+    // Narrower terminal keeps every control visible by wrapping the block.
+    pty.resize(80, 24).unwrap();
+    assert!(pty.wait_for_screen("Snapshot 0004", TIMEOUT));
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), TIMEOUT));
+    for label in [
+        "IMAGE FOCUS",
+        "Ctrl+S:save & next",
+        "Shift-drag:good/force-move",
+        "R-drag:pan",
+        "F2:analysis",
+    ] {
+        assert!(
+            pty.screen_text().contains(label),
+            "80-col layout dropped control {label}:\n{}",
+            pty.screen_text()
+        );
+    }
+    pty.send(b"\x10").unwrap();
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+#[test]
+fn queue_overlay_keys_filter_search_and_close_through_pty() {
+    let snapshots = fixture("pty_queue_keys", &["solved/0004", "solved/0005"]);
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"\x0f").unwrap(); // Ctrl+O
+    assert!(pty.wait_for_screen("Review queue", TIMEOUT));
+    pty.send(b"f").unwrap();
+    assert!(
+        pty.wait_for_screen("Filter: review-needed", TIMEOUT),
+        "f did not cycle filter:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x1b").unwrap();
+    assert!(pty.wait_for_screen("Snapshot 0004", TIMEOUT));
+
+    pty.send(b"\x0f").unwrap(); // reopen, jump by number
+    assert!(pty.wait_for_screen("Review queue", TIMEOUT));
+    pty.send(b"/").unwrap();
+    pty.send(b"5").unwrap();
+    pty.send(b"\r").unwrap();
+    assert!(
+        pty.wait_for_screen("Snapshot 0005", TIMEOUT),
+        "queue numeric jump did not open 0005:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x10").unwrap();
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+}
+
+#[test]
+fn shift_drag_good_region_and_right_drag_pan_via_sgr_pty() {
+    let snapshots = fixture("pty_regions_pan", &["solved/0004"]);
+    let approval_path = snapshots.join("solved/0004/snapshot/approval.json");
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"\x1b[<0;10;8M").unwrap();
+    pty.send(b"\x1b[<32;20;12M").unwrap();
+    pty.send(b"\x1b[<0;20;12m").unwrap();
+    assert!(pty.wait_for_screen("1:B", TIMEOUT));
+
+    // Shift-drag on empty area: cb=4 press, cb=36 (shift+motion) hold.
+    pty.send(b"\x1b[<4;55;18M").unwrap();
+    pty.send(b"\x1b[<36;70;22M").unwrap();
+    pty.send(b"\x1b[<4;70;22m").unwrap();
+    assert!(pty.wait_for_screen("2:G", TIMEOUT), "{}", pty.screen_text());
+
+    // Right-drag motion (cb=34) pans the shared crop; Esc resets the pan.
+    let before_pan = pty.output().len();
+    pty.send(b"\x1b[<2;62;16M").unwrap();
+    pty.send(b"\x1b[<34;54;10M").unwrap();
+    pty.send(b"\x1b[<2;54;10m").unwrap();
+    assert!(
+        wait_for_growth(&pty, before_pan, TIMEOUT),
+        "right-drag motion produced no redraw"
+    );
+    pty.send(b"\x1b").unwrap();
+    assert!(
+        pty.wait_for_screen("view pan reset", TIMEOUT),
+        "Esc did not reset the pan:\n{}",
+        pty.screen_text()
+    );
+
+    pty.send(SAVE).unwrap();
+    assert!(pty.wait_for_screen("saved #0004", TIMEOUT), "{}", pty.screen_text());
+    pty.send(b"\x10").unwrap();
+    let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    let approval = std::fs::read_to_string(&approval_path).unwrap();
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+    assert!(approval.contains("\"status\": \"bad\""), "{approval}");
+    assert!(approval.contains("\"status\": \"good\""), "{approval}");
+    assert!(approval.contains("\"number\": 1"), "{approval}");
+    assert!(approval.contains("\"number\": 2"), "{approval}");
+}
+
+#[test]
+fn quit_prompt_escape_stays_and_d_discards() {
+    let snapshots = fixture("pty_quit_prompt", &["0022"]);
+    let note_path = snapshots.join("0022/notes.md");
+    let before = std::fs::read_to_string(&note_path).unwrap();
+    let mut pty = spawn_review(&snapshots, Some("0022"));
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
+    assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
+
+    pty.send(b"unsaved").unwrap();
+    pty.send(b"\x10").unwrap(); // quit -> prompt
+    assert!(
+        pty.wait_for_screen("Quit with unsaved edits", TIMEOUT),
+        "dirty quit prompt missing:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x1b").unwrap(); // stay
+    assert!(
+        pty.wait_for_screen("quit cancelled", TIMEOUT),
+        "Esc did not stay/cancel quit:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x10").unwrap();
+    assert!(pty.wait_for_screen("Quit with unsaved edits", TIMEOUT));
+    pty.send(b"d").unwrap();
+    let status = pty.wait(TIMEOUT).unwrap().expect("child exited");
+    assert!(status.success());
+    assert_eq!(std::fs::read_to_string(&note_path).unwrap(), before);
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }

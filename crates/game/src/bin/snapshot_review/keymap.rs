@@ -1,89 +1,269 @@
-//! Single source of truth for reviewer key hints. Both the contextual controls
-//! row and `--help` usage text are derived from this table.
+//! Single source of truth for reviewer commands, key hints, controls block,
+//! and `--help`. The controls block is always visible and lists every command.
 
-pub struct KeyHint {
-    pub key: &'static str,
-    pub action: &'static str,
-    pub short_image: Option<&'static str>,
-    pub short_editor: Option<&'static str>,
-    pub image: bool,
-    pub editor: bool,
-    pub solved_only: bool,
-    pub controls: bool,
+use game::input_decode::InputEvent;
+use termion::event::Key;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Quit,
+    SaveAndNext,
+    Next,
+    Previous,
+    ToggleAlternate,
+    Queue,
+    NewGame,
+    NewSelf,
+    ClearDraft,
+    Focus,
+    ToggleApproved,
+    ToggleOverlay,
+    DeleteRegion,
+    CyclePrev,
+    CycleNext,
+    Undo,
+    PageUp,
+    PageDown,
+    ToggleAnalysis,
 }
 
-pub const KEY_HINTS: &[KeyHint] = &[
-    KeyHint { key: "Tab", action: "toggle image / snapshot-note focus", short_image: Some("note"), short_editor: Some("image"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "drag", action: "mark a bad region (drag region to move/resize)", short_image: Some("bad"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "type", action: "edit the snapshot note", short_image: None, short_editor: Some("note"), image: false, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+S", action: "save/submit snapshot (approved moves to solved/)", short_image: Some("save"), short_editor: Some("save"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+N/B", action: "next / previous snapshot (dirty last prompts)", short_image: Some("next/prev"), short_editor: Some("next/prev"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+O", action: "queue list / filters / jump", short_image: Some("queue"), short_editor: Some("queue"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+P", action: "quit (dirty snapshots prompt save/discard)", short_image: Some("quit"), short_editor: Some("quit"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", short_image: Some("doc"), short_editor: Some("doc"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+D", action: "clear current in-memory draft", short_image: Some("clear draft"), short_editor: Some("clear draft"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "R-drag", action: "create a good overlay mask over bad area", short_image: Some("good mask"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "x/Delete", action: "remove selected region/cutout", short_image: Some("delete"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "u", action: "undo region geometry/metadata edit", short_image: Some("undo"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "e", action: "edit bad-region note/linked snapshot", short_image: Some("edit"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "[/]", action: "cycle regions (including good overlays)", short_image: Some("select"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "a", action: "toggle approved lifecycle flag", short_image: Some("approved flag"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "m", action: "toggle region overlays", short_image: Some("overlay"), short_editor: None, image: true, editor: false, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+R", action: "toggle alternate reference when it differs", short_image: Some("alt ref"), short_editor: Some("alt ref"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+K", action: "create in-memory game snapshot from current render", short_image: Some("new game"), short_editor: Some("new game"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Ctrl+T", action: "create reviewer terminal self-snapshot", short_image: Some("self"), short_editor: Some("self"), image: true, editor: true, solved_only: false, controls: true },
-    KeyHint { key: "Esc", action: "quit, cancel a modal/search, or stay at quit prompt", short_image: None, short_editor: None, image: false, editor: false, solved_only: false, controls: false },
-    KeyHint { key: "middle-click", action: "remove region/cutout under pointer", short_image: None, short_editor: None, image: false, editor: false, solved_only: false, controls: false },
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const ALL_COMMANDS: &[Command] = &[
+    Command::Quit,
+    Command::SaveAndNext,
+    Command::Next,
+    Command::Previous,
+    Command::ToggleAlternate,
+    Command::Queue,
+    Command::NewGame,
+    Command::NewSelf,
+    Command::ClearDraft,
+    Command::Focus,
+    Command::ToggleApproved,
+    Command::ToggleOverlay,
+    Command::DeleteRegion,
+    Command::CyclePrev,
+    Command::CycleNext,
+    Command::Undo,
+    Command::PageUp,
+    Command::PageDown,
+    Command::ToggleAnalysis,
 ];
 
-pub fn controls_text(term_width: u16, image: bool, solved: bool) -> String {
-    let available = term_width.saturating_sub(1) as usize;
-    let mut rendered: Vec<String> = Vec::new();
-    for hint in KEY_HINTS {
-        if !hint.controls || hint.solved_only && !solved || (image && !hint.image) || (!image && !hint.editor) {
-            continue;
-        }
-        let short = if image {
-            hint.short_image.unwrap_or(hint.action)
-        } else {
-            hint.short_editor.unwrap_or(hint.action)
-        };
-        rendered.push(format!("{}:{}", hint.key, short));
-    }
-    let mut out = String::new();
-    for segment in &rendered {
-        let needed = segment.chars().count() + usize::from(!out.is_empty()) * 2;
-        if out.chars().count() + needed > available {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push_str("  ");
-        }
-        out.push_str(segment);
-    }
-    if out.is_empty() {
-        if let Some(first) = rendered.first() {
-            out = first.chars().take(available).collect();
-        }
-    }
-    out
+pub(crate) struct KeyHint {
+    pub key: &'static str,
+    pub action: &'static str,
+    pub label: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub commands: &'static [Command],
+    pub group: &'static str,
 }
 
-pub fn usage_text() -> String {
+const GROUPS: &[&str] = &[
+    "Navigate & save",
+    "Image & regions",
+    "Note editor",
+    "Mouse",
+    "Extra / advanced",
+];
+
+pub(crate) const KEY_HINTS: &[KeyHint] = &[
+    KeyHint { key: "Tab", action: "toggle image / snapshot-note focus", label: "Tab:focus", commands: &[Command::Focus], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+S", action: "save/submit snapshot and advance (stays on last)", label: "Ctrl+S:save & next", commands: &[Command::SaveAndNext], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+N", action: "next snapshot (drafts stay in memory)", label: "Ctrl+N:next", commands: &[Command::Next], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+B", action: "previous snapshot", label: "Ctrl+B:prev", commands: &[Command::Previous], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+O", action: "queue list / filters / jump", label: "Ctrl+O:queue", commands: &[Command::Queue], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+P", action: "quit (dirty snapshots prompt save-all / discard-all)", label: "Ctrl+P:quit", commands: &[Command::Quit], group: "Navigate & save" },
+    KeyHint { key: "Esc", action: "cancel drag/modal/search, reset pan, or quit", label: "Esc:cancel/reset/quit", commands: &[Command::Quit], group: "Navigate & save" },
+    KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
+    KeyHint { key: "Ctrl+D", action: "clear current in-memory draft", label: "Ctrl+D:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
+    KeyHint { key: "drag", action: "drag empty area to create a bad region; interior moves; corners/edges resize", label: "L-drag:bad/move/resize", commands: &[], group: "Mouse" },
+    KeyHint { key: "Shift-drag", action: "empty area: create good region; on region: force move", label: "Shift-drag:good/force-move", commands: &[], group: "Mouse" },
+    KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", label: "R-drag:pan", commands: &[], group: "Mouse" },
+    KeyHint { key: "middle-click", action: "remove region under pointer", label: "M-click:delete", commands: &[], group: "Mouse" },
+    KeyHint { key: "type", action: "edit the snapshot note (note-editor focus only)", label: "type:note (editor)", commands: &[], group: "Note editor" },
+    KeyHint { key: "x/Delete", action: "remove selected region", label: "x/Delete:delete", commands: &[Command::DeleteRegion], group: "Image & regions" },
+    KeyHint { key: "u", action: "undo region geometry edit", label: "u:undo", commands: &[Command::Undo], group: "Image & regions" },
+    KeyHint { key: "[/]", action: "cycle regions (bad and good)", label: "[/]:select", commands: &[Command::CyclePrev, Command::CycleNext], group: "Image & regions" },
+    KeyHint { key: "a", action: "toggle approved lifecycle flag", label: "a:approved flag", commands: &[Command::ToggleApproved], group: "Image & regions" },
+    KeyHint { key: "m", action: "toggle region overlays", label: "m:overlay", commands: &[Command::ToggleOverlay], group: "Image & regions" },
+    KeyHint { key: "Ctrl+R", action: "toggle alternate reference when it differs", label: "Ctrl+R:alt ref", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
+    KeyHint { key: "Ctrl+K", action: "create in-memory game snapshot from current render", label: "Ctrl+K:new game", commands: &[Command::NewGame], group: "Extra / advanced" },
+    KeyHint { key: "Ctrl+T", action: "create reviewer terminal self-snapshot", label: "Ctrl+T:self snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
+    KeyHint { key: "F2", action: "expand / collapse LLM analysis in the context pane", label: "F2:analysis", commands: &[Command::ToggleAnalysis], group: "Extra / advanced" },
+];
+
+pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option<Command> {
+    let InputEvent::Key(key) = event else {
+        return None;
+    };
+    match key {
+        Key::Ctrl('p') | Key::Ctrl('c') | Key::Esc => Some(Command::Quit),
+        Key::Ctrl('s') => Some(Command::SaveAndNext),
+        Key::Ctrl('n') => Some(Command::Next),
+        Key::Ctrl('b') => Some(Command::Previous),
+        Key::Ctrl('r') => Some(Command::ToggleAlternate),
+        Key::Ctrl('o') => Some(Command::Queue),
+        Key::Ctrl('k') => Some(Command::NewGame),
+        Key::Ctrl('t') => Some(Command::NewSelf),
+        Key::Ctrl('d') => Some(Command::ClearDraft),
+        Key::F(2) => Some(Command::ToggleAnalysis),
+        Key::Char('\t') => Some(Command::Focus),
+        Key::PageUp => Some(Command::PageUp),
+        Key::PageDown => Some(Command::PageDown),
+        Key::Char('a') if image_focus => Some(Command::ToggleApproved),
+        Key::Char('m') if image_focus => Some(Command::ToggleOverlay),
+        Key::Char('x') | Key::Delete | Key::Backspace if image_focus => Some(Command::DeleteRegion),
+        Key::Char('[') if image_focus => Some(Command::CyclePrev),
+        Key::Char(']') if image_focus => Some(Command::CycleNext),
+        Key::Char('u') if image_focus => Some(Command::Undo),
+        _ => None,
+    }
+}
+
+/// Always-visible compact control block: every non-modal control, wrapped to
+/// the terminal width. Nothing is hidden behind a help overlay or silently
+/// truncated with "more" counters.
+pub(crate) fn controls_lines(term_width: u16, image: bool) -> Vec<String> {
+    let available = term_width.saturating_sub(1).max(10) as usize;
+    let mut lines = Vec::new();
+    let mut line = if image { "IMAGE FOCUS".to_string() } else { "NOTE EDITOR FOCUS".to_string() };
+    for hint in KEY_HINTS {
+        let token = hint.label;
+        let sep = if line.contains("FOCUS") { "  " } else { "   " };
+        if line.chars().count() + sep.chars().count() + token.chars().count() > available
+            && !line.ends_with("FOCUS")
+        {
+            lines.push(line);
+            line = token.to_string();
+        } else {
+            line.push_str(sep);
+            line.push_str(token);
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+pub(crate) fn usage_text() -> String {
     let mut out = String::from(
         "Usage: snapshot_review [<NNNN|path>...] [--all] [--fresh] [--snapshots-dir DIR]\n\
          \x20     snapshot_review goldens [--fresh] [--snapshots-dir DIR]\n\
+         \x20     snapshot_review ui-states list|show|verify|bless ...\n\
          \x20     snapshot_review --help\n\n\
          Shows the saved capture/approved reference beside the current render\n\
          (cropped to show as much as the window allows), a classified diff when\n\
-         needed, and a note editor. Numeric targets may omit leading zeros and\n\
-         resolve to open snapshots first, then snapshots/solved/. With no target (or\n\
-         --all) every open snapshot is reviewed in turn; `goldens` opens solved\n\
-         goldens. `--fresh` ignores saved queue position/reviewed state.\n",
+         needed, a numbered region overlay, and a note editor. Numeric targets may\n\
+         omit leading zeros and resolve to open snapshots first, then\n\
+         snapshots/solved/. With no target (or --all) every open snapshot is\n\
+         reviewed in turn; `goldens` opens solved goldens. `--fresh` ignores saved\n\
+         queue position/reviewed state.\n\n",
     );
-    for hint in KEY_HINTS {
-        out.push_str(&format!("  {:<14} {}\n", hint.key, hint.action));
+    for group in GROUPS {
+        let hints: Vec<&KeyHint> = KEY_HINTS.iter().filter(|hint| hint.group == *group).collect();
+        if hints.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("== {group} ==\n"));
+        for hint in hints {
+            out.push_str(&format!("  {:<14} {}\n", hint.key, hint.action));
+        }
+        out.push('\n');
     }
-    out.push_str("\nRun via: cargo run -p game --features debug-tools --bin snapshot_review -- <args>");
+    out.push_str("Run via: cargo run -p game --features debug-tools --bin snapshot_review -- <args>");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn events_for_hint(hint: &KeyHint) -> Vec<(InputEvent, Command)> {
+        let key = |c| InputEvent::Key(Key::Char(c));
+        match hint.key {
+            "Tab" => vec![(key('\t'), Command::Focus)],
+            "Ctrl+S" => vec![(InputEvent::Key(Key::Ctrl('s')), Command::SaveAndNext)],
+            "Ctrl+N" => vec![(InputEvent::Key(Key::Ctrl('n')), Command::Next)],
+            "Ctrl+B" => vec![(InputEvent::Key(Key::Ctrl('b')), Command::Previous)],
+            "Ctrl+O" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
+            "Ctrl+P" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Quit)],
+            "F2" => vec![(InputEvent::Key(Key::F(2)), Command::ToggleAnalysis)],
+            "x/Delete" => vec![
+                (key('x'), Command::DeleteRegion),
+                (InputEvent::Key(Key::Delete), Command::DeleteRegion),
+            ],
+            "u" => vec![(key('u'), Command::Undo)],
+            "[/]" => vec![
+                (key('['), Command::CyclePrev),
+                (key(']'), Command::CycleNext),
+            ],
+            "a" => vec![(key('a'), Command::ToggleApproved)],
+            "m" => vec![(key('m'), Command::ToggleOverlay)],
+            "PgUp/Dn" => vec![
+                (InputEvent::Key(Key::PageUp), Command::PageUp),
+                (InputEvent::Key(Key::PageDown), Command::PageDown),
+            ],
+            "Ctrl+D" => vec![(InputEvent::Key(Key::Ctrl('d')), Command::ClearDraft)],
+            "Ctrl+R" => vec![(InputEvent::Key(Key::Ctrl('r')), Command::ToggleAlternate)],
+            "Ctrl+K" => vec![(InputEvent::Key(Key::Ctrl('k')), Command::NewGame)],
+            "Ctrl+T" => vec![(InputEvent::Key(Key::Ctrl('t')), Command::NewSelf)],
+            "Esc" => vec![(InputEvent::Key(Key::Esc), Command::Quit)],
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_advertised_keyboard_command_dispatches_to_its_declared_command() {
+        for hint in KEY_HINTS {
+            if hint.commands.is_empty() {
+                continue;
+            }
+            let events = events_for_hint(hint);
+            assert!(!events.is_empty(), "hint {:?} has no event samples", hint.key);
+            for (event, expected) in &events {
+                assert!(hint.commands.contains(expected));
+                assert_eq!(command_for_event(event, true), Some(*expected));
+            }
+            for command in hint.commands {
+                assert!(events.iter().any(|(_, expected)| expected == command));
+            }
+        }
+    }
+
+    #[test]
+    fn image_only_letter_commands_do_not_fire_in_editor_focus() {
+        for ch in ['a', 'm', 'x', 'u', '[', ']'] {
+            let event = InputEvent::Key(Key::Char(ch));
+            assert!(command_for_event(&event, false).is_none());
+            assert!(command_for_event(&event, true).is_some());
+        }
+    }
+
+    #[test]
+    fn controls_block_lists_every_control_without_hiding_behind_help() {
+        for width in [80u16, 120, 200] {
+            let lines = controls_lines(width, true);
+            let joined = lines.join("\n");
+            for hint in KEY_HINTS {
+                assert!(
+                    joined.contains(hint.label),
+                    "controls at width {width} omitted {}:\n{joined}",
+                    hint.label
+                );
+            }
+            assert!(joined.contains("IMAGE FOCUS"));
+            assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
+            assert!(!joined.contains("F1"));
+        }
+        let editor = controls_lines(120, false).join("\n");
+        assert!(editor.contains("NOTE EDITOR FOCUS"));
+        assert!(editor.contains("Shift-drag:good/force-move"));
+    }
+
+    #[test]
+    fn every_command_is_advertised_in_the_keymap_table() {
+        for command in ALL_COMMANDS {
+            assert!(KEY_HINTS.iter().any(|hint| hint.commands.contains(command)));
+        }
+    }
 }

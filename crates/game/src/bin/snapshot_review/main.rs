@@ -13,6 +13,9 @@ mod model;
 mod render;
 mod store;
 mod ui;
+mod ui_states;
+#[cfg(test)]
+mod harness;
 pub(crate) use model::*;
 pub(crate) use render::*;
 pub(crate) use store::*;
@@ -25,8 +28,9 @@ use std::sync::mpsc;
 
 use rgb::RGB8;
 use termion::cursor::Goto;
-use termion::event::{Event, Key};
-use termion::input::{MouseTerminal, TermRead};
+use termion::event::{Key, MouseButton};
+use game::input_decode::{self, InputEvent, MouseInput, MouseKind};
+use termion::input::MouseTerminal;
 use termion::raw::IntoRawMode;
 use termion::screen::{ToAlternateScreen, ToMainScreen};
 use termion::{cursor, terminal_size};
@@ -106,6 +110,15 @@ fn parse_args(args: &[String]) -> Result<ParsedCli, ()> {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "ui-states") {
+        return match ui_states::parse_cli(&args[1..]) {
+            Ok(cli) => ui_states::run(cli),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     let options = match parse_args(&args) {
         Ok(ParsedCli::Help) => {
             println!("{}", keymap::usage_text());
@@ -180,7 +193,7 @@ fn run_review(options: CliOptions) -> Result<Vec<NoteOutcome>, String> {
 enum Action {
     None,
     Redraw,
-    SaveNote,
+    SaveAndNext,
     Next,
     Previous,
     Cancel,
@@ -199,11 +212,13 @@ enum RegionDrag {
     Move {
         index: usize,
         grab: (i32, i32),
+        start_square: (i32, i32),
         original: [i32; 4],
         pushed: bool,
     },
     Resize {
         index: usize,
+        start_square: (i32, i32),
         min_x: bool,
         max_x: bool,
         min_y: bool,
@@ -213,12 +228,18 @@ enum RegionDrag {
     },
 }
 
-#[derive(Clone)]
-struct RegionEditModal {
-    index: usize,
-    note: TextBuffer,
-    link: TextBuffer,
-    editing_link: bool,
+#[derive(Clone, Copy, Debug)]
+enum Gesture {
+    Create {
+        anchor: (i32, i32),
+        current: (i32, i32),
+        good: bool,
+    },
+    Region(RegionDrag),
+    Pan {
+        start_term: (i32, i32),
+        start_pan: (i32, i32),
+    },
 }
 
 #[derive(Clone)]
@@ -257,16 +278,12 @@ struct ReviewApp {
     dirty: bool,
     focus: Focus,
     selected_golden_region: Option<usize>,
-    drag_anchor: Option<(i32, i32)>,
-    drag_current: Option<(i32, i32)>,
-    /// True while dragging a good overlay cutout (right mouse button).
-    drag_good: bool,
-    /// Active move/resize drag of an existing region/cutout.
-    region_drag: Option<RegionDrag>,
+    /// Active mouse gesture (creation drag or move/resize of a region).
+    gesture: Option<Gesture>,
     after_pane: Option<PaneGeometry>,
     overlay_on: bool,
+    pan: (i32, i32),
     quit_prompt: bool,
-    region_edit: Option<RegionEditModal>,
     queue_overlay: Option<QueueModal>,
     reviewed: Vec<bool>,
     state_path: Option<PathBuf>,
@@ -275,7 +292,13 @@ struct ReviewApp {
     /// the exit summary by the TUI loop.
     pending_outcomes: Vec<NoteOutcome>,
     /// Cached wrapped document pane lines: (view index, width, document, lines).
-    document_cache: Option<(usize, usize, String, Vec<String>)>,
+    document_cache: Option<(usize, usize, String, Vec<DocumentLine>)>,
+    /// Cached derived metrics: (view index, alternate, state revision, metrics).
+    metrics_cache: Option<(usize, bool, u64, SnapshotMetrics)>,
+    /// Number of full metric derivations (deterministic cache test hook).
+    metrics_computations: u64,
+    /// Persistent latest save/submit result shown in the status row.
+    last_result: Option<String>,
 }
 
 fn review_state_path(base: &Path, mode: ReviewMode) -> Option<PathBuf> {
@@ -323,20 +346,20 @@ impl ReviewApp {
                 Focus::Editor
             },
             selected_golden_region: None,
-            drag_anchor: None,
-            drag_current: None,
-            drag_good: false,
-            region_drag: None,
+            gesture: None,
             after_pane: None,
             overlay_on: true,
+            pan: (0, 0),
             quit_prompt: false,
-            region_edit: None,
             queue_overlay: None,
             reviewed: vec![false; session_count],
             state_path,
             base_dir: base,
             pending_outcomes: Vec::new(),
             document_cache: None,
+            metrics_cache: None,
+            metrics_computations: 0,
+            last_result: None,
         };
         if !fresh {
             app.load_state();
@@ -468,6 +491,7 @@ impl ReviewApp {
             selected_region: self.selected_golden_region,
             overlay_on: self.overlay_on,
             alternate_reference: self.alternate_reference,
+            pan: self.pan,
         };
     }
 
@@ -483,6 +507,7 @@ impl ReviewApp {
         self.selected_golden_region = session.selected_region;
         self.overlay_on = session.overlay_on;
         self.alternate_reference = session.alternate_reference;
+        self.pan = session.pan;
     }
 
     fn discard_current_edits(&mut self) {
@@ -627,13 +652,15 @@ impl ReviewApp {
             candidate: after.clone(),
             after,
             has_persisted_note: false,
-            warnings: Vec::new(),
             golden_regions: Vec::new(),
             golden_regions_baseline: Vec::new(),
             next_golden_region_number: 1,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             document: String::new(),
+            document_lines: Vec::new(),
+            analysis_expanded: false,
+            state_revision: 0,
         };
         refresh_view_document(&mut view);
         let id = view.number.clone();
@@ -670,13 +697,15 @@ impl ReviewApp {
             candidate: buffer.clone(),
             after: buffer,
             has_persisted_note: false,
-            warnings: Vec::new(),
             golden_regions: Vec::new(),
             golden_regions_baseline: Vec::new(),
             next_golden_region_number: 1,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             document: String::new(),
+            document_lines: Vec::new(),
+            analysis_expanded: false,
+            state_revision: 0,
         };
         refresh_view_document(&mut view);
         let id = view.number.clone();
@@ -809,13 +838,9 @@ impl ReviewApp {
     fn reset_transient_state(&mut self) {
         self.message = None;
         self.message_level = MessageLevel::Info;
-        self.drag_anchor = None;
-        self.drag_current = None;
-        self.drag_good = false;
-        self.region_drag = None;
+        self.gesture = None;
         self.after_pane = None;
         self.quit_prompt = false;
-        self.region_edit = None;
         self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
@@ -887,10 +912,12 @@ impl ReviewApp {
         self.document_scroll = self.document_scroll.min(max_scroll);
         self.alternate_reference = false;
         self.selected_golden_region = None;
+        self.pan = (0, 0);
         if let Some(session) = self.sessions.get_mut(self.index) {
             session.alternate_reference = false;
             session.selected_region = None;
             session.document_scroll = self.document_scroll;
+            session.pan = (0, 0);
         }
         Ok(())
     }
@@ -902,6 +929,34 @@ impl ReviewApp {
         if local_x >= pane.width || local_y >= pane.height {
             return None;
         }
+        let char_x = pane.crop.x0 + local_x;
+        let row = pane.crop.y0 + local_y;
+        Some(((char_x / 2) as i32, row as i32))
+    }
+
+    fn pane_pointer(&self, term_x: u16, term_y: u16) -> Option<(i32, i32, bool)> {
+        let pane = self.after_pane.as_ref()?;
+        let local_x = (term_x.saturating_sub(1)).checked_sub(pane.origin.0)? as usize;
+        let local_y = (term_y.saturating_sub(1)).checked_sub(pane.origin.1)? as usize;
+        if local_x >= pane.width || local_y >= pane.height {
+            return None;
+        }
+        let char_x = pane.crop.x0 + local_x;
+        let row = pane.crop.y0 + local_y;
+        Some(((char_x / 2) as i32, row as i32, char_x % 2 == 1))
+    }
+
+    /// Map any terminal coordinate (including outside the pane) to the nearest
+    /// in-pane screen square; used for pointer-captured drags.
+    fn pane_screen_square_clamped(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
+        let pane = self.after_pane.as_ref()?;
+        if pane.width == 0 || pane.height == 0 {
+            return None;
+        }
+        let raw_x = term_x as i32 - 1 - pane.origin.0 as i32;
+        let raw_y = term_y as i32 - 1 - pane.origin.1 as i32;
+        let local_x = raw_x.clamp(0, pane.width.saturating_sub(1) as i32) as usize;
+        let local_y = raw_y.clamp(0, pane.height.saturating_sub(1) as i32) as usize;
         let char_x = pane.crop.x0 + local_x;
         let row = pane.crop.y0 + local_y;
         Some(((char_x / 2) as i32, row as i32))
@@ -940,9 +995,9 @@ impl ReviewApp {
         )
     }
 
-    fn update_region_drag(&mut self, sx: i32, sy: i32) {
-        let Some(drag) = self.region_drag else {
-            return;
+    fn update_region_drag(&mut self, sx: i32, sy: i32) -> bool {
+        let Some(Gesture::Region(mut drag)) = self.gesture else {
+            return false;
         };
         let (frame_max_x, frame_max_y) = self.frame_square_bounds();
         // Tests may install a pane geometry larger than their tiny dummy
@@ -963,6 +1018,14 @@ impl ReviewApp {
         let pushed = match drag {
             RegionDrag::Move { pushed, .. } | RegionDrag::Resize { pushed, .. } => pushed,
         };
+        let start_square = match drag {
+            RegionDrag::Move { start_square, .. } | RegionDrag::Resize { start_square, .. } => {
+                start_square
+            }
+        };
+        if !pushed && (sx, sy) == start_square {
+            return false;
+        }
         let index = match drag {
             RegionDrag::Move { index, .. } | RegionDrag::Resize { index, .. } => index,
         };
@@ -1015,7 +1078,7 @@ impl ReviewApp {
             .get(index)
             .is_none_or(|region| region.bounds == new_bounds)
         {
-            return;
+            return false;
         }
         if !pushed {
             self.push_region_undo();
@@ -1023,14 +1086,15 @@ impl ReviewApp {
         if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
             region.bounds = new_bounds;
         }
-        if let Some(active) = &mut self.region_drag {
-            match active {
-                RegionDrag::Move { pushed, .. } | RegionDrag::Resize { pushed, .. } => {
-                    *pushed = true
-                }
+        match &mut drag {
+            RegionDrag::Move { pushed, .. } | RegionDrag::Resize { pushed, .. } => {
+                *pushed = true
             }
         }
+        self.gesture = Some(Gesture::Region(drag));
+        self.current_mut().state_revision = self.current().state_revision.wrapping_add(1);
         self.dirty = true;
+        true
     }
 
     fn push_region_undo(&mut self) {
@@ -1054,130 +1118,228 @@ impl ReviewApp {
         Action::Redraw
     }
 
-    fn handle_golden_mouse(&mut self, me: termion::event::MouseEvent) -> Action {
-        use termion::event::{MouseButton, MouseEvent};
-        match me {
-            MouseEvent::Press(MouseButton::Left, x, y) => {
-                let Some((sx, sy)) = self.pane_screen_square(x, y) else {
-                    return Action::None;
-                };
-                if let Some(index) = self.region_at_click(sx, sy) {
-                    self.selected_golden_region = Some(index);
-                    self.drag_anchor = None;
-                    self.drag_good = false;
-                    self.region_drag = None;
-                    let region = &self.current().golden_regions[index];
-                    let bounds = region.bounds;
-                    let is_good = region.status == "good";
-                    let width = bounds[2] - bounds[0] + 1;
-                    let height = bounds[3] - bounds[1] + 1;
-                    let (min_x, max_x, min_y, max_y) = if width == 1 && height == 1 {
-                        (false, false, false, false)
-                    } else {
-                        (
-                            sx == bounds[0] && width >= 2,
-                            sx == bounds[2] && width >= 2,
-                            sy == bounds[1] && height >= 2,
-                            sy == bounds[3] && height >= 2,
-                        )
+    fn classify_region_drag(
+        &self,
+        index: usize,
+        sx: i32,
+        sy: i32,
+        right_half: bool,
+        shift: bool,
+    ) -> RegionDrag {
+        let bounds = self.current().golden_regions[index].bounds;
+        let width = bounds[2] - bounds[0] + 1;
+        let height = bounds[3] - bounds[1] + 1;
+        let make_move = || RegionDrag::Move {
+            index,
+            grab: (sx, sy),
+            start_square: (sx, sy),
+            original: bounds,
+            pushed: false,
+        };
+        if shift || (width == 1 && height == 1) {
+            return make_move();
+        }
+        let on_left = sx == bounds[0];
+        let on_right = sx == bounds[2];
+        let on_top = sy == bounds[1];
+        let on_bottom = sy == bounds[3];
+        let corner = (on_left || on_right) && (on_top || on_bottom);
+        let edge_x = (on_left || on_right) && !(on_top || on_bottom);
+        let edge_y = (on_top || on_bottom) && !(on_left || on_right);
+        let interior = !on_left && !on_right && !on_top && !on_bottom;
+        if interior {
+            return make_move();
+        }
+        let mut min_x = on_left;
+        let mut max_x = on_right;
+        let mut min_y = on_top;
+        let mut max_y = on_bottom;
+        if width == 1 {
+            min_x = !right_half;
+            max_x = right_half;
+        }
+        if height == 1 {
+            min_y = false;
+            max_y = false;
+        }
+        if edge_x && width < 3 {
+            min_x = false;
+            max_x = false;
+        }
+        if edge_y && height < 3 {
+            min_y = false;
+            max_y = false;
+        }
+        if corner {
+            // Corners always resize (except the 1x1 case handled above).
+        } else if min_x || max_x || min_y || max_y {
+            // Edges resize when the region has interior room; otherwise the
+            // checks above clear the flags and this becomes a move.
+        }
+        if min_x || max_x || min_y || max_y {
+            RegionDrag::Resize {
+                index,
+                start_square: (sx, sy),
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                original: bounds,
+                pushed: false,
+            }
+        } else {
+            make_move()
+        }
+    }
+
+    fn handle_golden_mouse(&mut self, mouse: MouseInput) -> Action {
+        let x = mouse.x;
+        let y = mouse.y;
+        match mouse.kind {
+            MouseKind::Press => match mouse.button {
+                Some(MouseButton::Left) => {
+                    let Some((sx, sy, right_half)) = self.pane_pointer(x, y) else {
+                        return Action::None;
                     };
-                    if min_x || max_x || min_y || max_y {
-                        self.region_drag = Some(RegionDrag::Resize {
+                    if let Some(index) = self.region_at_click(sx, sy) {
+                        self.selected_golden_region = Some(index);
+                        self.gesture = Some(Gesture::Region(self.classify_region_drag(
                             index,
-                            min_x,
-                            max_x,
-                            min_y,
-                            max_y,
-                            original: bounds,
-                            pushed: false,
-                        });
+                            sx,
+                            sy,
+                            right_half,
+                            mouse.modifiers.shift,
+                        )));
+                        let bounds = self.current().golden_regions[index].bounds;
                         self.notify(
-                            format!("resizing {} [{},{},{},{}]", if is_good { "good overlay" } else { "bad region" }, bounds[0], bounds[1], bounds[2], bounds[3]),
+                            format!(
+                                "#{} {} [{},{},{},{}]",
+                                self.current().golden_regions[index].number,
+                                self.current().golden_regions[index].status,
+                                bounds[0], bounds[1], bounds[2], bounds[3]
+                            ),
                             MessageLevel::Info,
                         );
                     } else {
-                        self.region_drag = Some(RegionDrag::Move {
-                            index,
-                            grab: (sx, sy),
-                            original: bounds,
-                            pushed: false,
-                        });
-                        self.notify(
-                            format!("moving {} [{},{},{},{}]", if is_good { "good overlay" } else { "bad region" }, bounds[0], bounds[1], bounds[2], bounds[3]),
-                            MessageLevel::Info,
-                        );
-                    }
-                } else {
-                    self.drag_anchor = Some((sx, sy));
-                    self.drag_current = Some((sx, sy));
-                    self.drag_good = false;
-                    self.region_drag = None;
-                    self.selected_golden_region = None;
-                }
-                Action::Redraw
-            }
-            MouseEvent::Press(MouseButton::Right, x, y) => {
-                let Some((sx, sy)) = self.pane_screen_square(x, y) else {
-                    return Action::None;
-                };
-                self.drag_anchor = Some((sx, sy));
-                self.drag_current = Some((sx, sy));
-                self.drag_good = true;
-                self.selected_golden_region = None;
-                Action::Redraw
-            }
-            MouseEvent::Press(MouseButton::Middle, x, y) => {
-                if let Some((sx, sy)) = self.pane_screen_square(x, y) {
-                    let target = self.golden_region_at(sx, sy).or_else(|| {
-                        self.current().golden_regions.iter().rposition(|r| {
-                            r.status == "good"
-                                && sx >= r.bounds[0] && sx <= r.bounds[2]
-                                && sy >= r.bounds[1] && sy <= r.bounds[3]
-                        })
-                    });
-                    if let Some(index) = target {
-                        let was_good = self.current().golden_regions[index].status == "good";
-                        let number = self.current().golden_regions[index].number;
-                        self.push_region_undo();
-                        self.current_mut().golden_regions.remove(index);
-                        normalize_regions(&mut self.current_mut().golden_regions);
                         self.selected_golden_region = None;
-                        self.refresh_current_document();
-                        self.notify(
-                            if was_good { "removed good overlay cutout".to_string() } else { format!("removed bad region #{number}") },
-                            MessageLevel::Info,
-                        );
-                        return Action::Redraw;
+                        let good = mouse.modifiers.shift;
+                        self.gesture = Some(Gesture::Create {
+                            anchor: (sx, sy),
+                            current: (sx, sy),
+                            good,
+                        });
+                    }
+                    Action::Redraw
+                }
+                Some(MouseButton::Right) => {
+                    if self.pane_screen_square(x, y).is_none() {
+                        return Action::None;
+                    }
+                    self.gesture = Some(Gesture::Pan {
+                        start_term: (x as i32, y as i32),
+                        start_pan: self.pan,
+                    });
+                    Action::Redraw
+                }
+                Some(MouseButton::Middle) => {
+                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
+                        let target = self.golden_region_at(sx, sy).or_else(|| {
+                            self.current().golden_regions.iter().rposition(|r| {
+                                sx >= r.bounds[0]
+                                    && sx <= r.bounds[2]
+                                    && sy >= r.bounds[1]
+                                    && sy <= r.bounds[3]
+                            })
+                        });
+                        if let Some(index) = target {
+                            let status = self.current().golden_regions[index].status.clone();
+                            let number = self.current().golden_regions[index].number;
+                            self.push_region_undo();
+                            self.current_mut().golden_regions.remove(index);
+                            normalize_regions(&mut self.current_mut().golden_regions);
+                            self.selected_golden_region = None;
+                            self.refresh_current_document();
+                            self.notify(
+                                format!("removed region #{number} ({status})"),
+                                MessageLevel::Info,
+                            );
+                            return Action::Redraw;
+                        }
+                    }
+                    Action::None
+                }
+                _ => Action::None,
+            },
+            MouseKind::Hold => match self.gesture {
+                Some(Gesture::Region(_)) => {
+                    if let Some((sx, sy)) = self.pane_screen_square_clamped(x, y) {
+                        return if self.update_region_drag(sx, sy) {
+                            Action::Redraw
+                        } else {
+                            Action::None
+                        };
+                    }
+                    Action::None
+                }
+                Some(Gesture::Create {
+                    anchor,
+                    current,
+                    good,
+                }) => {
+                    if let Some((sx, sy)) = self.pane_screen_square_clamped(x, y) {
+                        if current != (sx, sy) {
+                            self.gesture = Some(Gesture::Create {
+                                anchor,
+                                current: (sx, sy),
+                                good,
+                            });
+                            return Action::Redraw;
+                        }
+                    }
+                    Action::None
+                }
+                Some(Gesture::Pan {
+                    start_term,
+                    start_pan,
+                }) => {
+                    let new_pan = (
+                        start_pan.0 + (start_term.0 - x as i32),
+                        start_pan.1 + (start_term.1 - y as i32),
+                    );
+                    if new_pan != self.pan {
+                        self.pan = new_pan;
+                        Action::Redraw
+                    } else {
+                        Action::None
                     }
                 }
-                Action::None
-            }
-            MouseEvent::Hold(x, y) => {
-                if self.region_drag.is_some() {
-                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
-                        self.update_region_drag(sx, sy);
-                        return Action::Redraw;
+                None => Action::None,
+            },
+            MouseKind::Release => match self.gesture.take() {
+                Some(Gesture::Region(drag)) => {
+                    let dragged = match drag {
+                        RegionDrag::Move { pushed, .. }
+                        | RegionDrag::Resize { pushed, .. } => pushed,
+                    };
+                    let mut changed = false;
+                    if let Some((sx, sy)) = self.pane_screen_square_clamped(x, y) {
+                        self.gesture = Some(Gesture::Region(drag));
+                        changed = self.update_region_drag(sx, sy);
+                        self.gesture = None;
                     }
-                }
-                if self.drag_anchor.is_some() {
-                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
-                        self.drag_current = Some((sx, sy));
-                        return Action::Redraw;
-                    }
-                }
-                Action::None
-            }
-            MouseEvent::Release(x, y) => {
-                if self.region_drag.take().is_some() {
-                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
-                        self.update_region_drag(sx, sy);
+                    if !dragged && !changed {
+                        return Action::None;
                     }
                     if let Some(index) = self.selected_golden_region {
                         if let Some(region) = self.current().golden_regions.get(index) {
-                            let kind = if region.status == "good" { "good overlay" } else { "bad region" };
                             let bounds = region.bounds;
                             self.notify(
-                                format!("updated {kind} [{},{},{},{}]", bounds[0], bounds[1], bounds[2], bounds[3]),
+                                format!(
+                                    "updated #{} {} [{},{},{},{}]",
+                                    region.number,
+                                    region.status,
+                                    bounds[0], bounds[1], bounds[2], bounds[3]
+                                ),
                                 MessageLevel::Info,
                             );
                         }
@@ -1189,50 +1351,26 @@ impl ReviewApp {
                         }
                     }
                     self.refresh_current_document();
-                    return Action::Redraw;
+                    Action::Redraw
                 }
-                let Some(anchor) = self.drag_anchor.take() else {
-                    return Action::None;
-                };
-                let current = self
-                    .pane_screen_square(x, y)
-                    .or(self.drag_current)
-                    .unwrap_or(anchor);
-                self.drag_current = None;
-                let drag_good = std::mem::take(&mut self.drag_good);
-                let bounds = [
-                    anchor.0.min(current.0),
-                    anchor.1.min(current.1),
-                    anchor.0.max(current.0),
-                    anchor.1.max(current.1),
-                ];
-                if drag_good {
-                    // Only useful where it masks existing bad area.
-                    let touches_bad = self.current().golden_regions.iter().any(|region| {
-                        region.status == "bad" && rects_intersect(region.bounds, bounds)
-                    });
-                    if !touches_bad {
-                        self.notify("good overlay only masks existing bad regions", MessageLevel::Info);
+                Some(Gesture::Create {
+                    anchor,
+                    current,
+                    good,
+                }) => {
+                    let current = self
+                        .pane_screen_square_clamped(x, y)
+                        .unwrap_or(current);
+                    if current == anchor {
+                        // Click without leaving the starting cell: no region.
                         return Action::Redraw;
                     }
-                    self.push_region_undo();
-                    let view = &mut self.views[self.index];
-                    view.golden_regions.push(debug::GoldenRegion {
-                        number: 0,
-                        bounds,
-                        status: "good".to_string(),
-                        note: None,
-                        linked_snapshot: None,
-                        reason: None,
-                    });
-                    normalize_regions(&mut view.golden_regions);
-                    self.selected_golden_region = None;
-                    self.refresh_current_document();
-                    self.notify(
-                        format!("masked bad area with good overlay {bounds:?}"),
-                        MessageLevel::Info,
-                    );
-                } else {
+                    let bounds = [
+                        anchor.0.min(current.0),
+                        anchor.1.min(current.1),
+                        anchor.0.max(current.0),
+                        anchor.1.max(current.1),
+                    ];
                     self.push_region_undo();
                     let view = &mut self.views[self.index];
                     let number = view.next_golden_region_number;
@@ -1240,7 +1378,7 @@ impl ReviewApp {
                     view.golden_regions.push(debug::GoldenRegion {
                         number,
                         bounds,
-                        status: "bad".to_string(),
+                        status: if good { "good" } else { "bad" }.to_string(),
                         note: None,
                         linked_snapshot: None,
                         reason: None,
@@ -1249,23 +1387,34 @@ impl ReviewApp {
                     let selected = view
                         .golden_regions
                         .iter()
-                        .position(|region| region.status == "bad" && region.number == number);
+                        .position(|region| region.number == number);
                     self.selected_golden_region = selected;
                     self.refresh_current_document();
                     if selected.is_some() {
+                        let kind = if good { "good" } else { "bad" };
                         self.notify(
-                            format!(
-                                "new bad region #{number}, bounds {bounds:?}; e=edit x/delete/middle-click=remove; right-drag=good mask"
-                            ),
+                            format!("created region #{number} ({kind}) {bounds:?}"),
                             MessageLevel::Info,
                         );
-                    } else {
-                        self.notify("region fully masked by existing good overlays", MessageLevel::Info);
                     }
+                    Action::Redraw
                 }
-                Action::Redraw
-            }
-            _ => Action::None,
+                Some(Gesture::Pan {
+                    start_term,
+                    start_pan,
+                }) => {
+                    let new_pan = (
+                        start_pan.0 + (start_term.0 - x as i32),
+                        start_pan.1 + (start_term.1 - y as i32),
+                    );
+                    if new_pan != self.pan {
+                        self.pan = new_pan;
+                    }
+                    Action::Redraw
+                }
+                None => Action::None,
+            },
+            MouseKind::WheelUp | MouseKind::WheelDown => Action::None,
         }
     }
 
@@ -1288,11 +1437,13 @@ impl ReviewApp {
         };
         self.selected_golden_region = Some(next_pos);
         let region = &self.current().golden_regions[next_pos];
-        let label = if region.status == "good" {
-            format!("good overlay {}/{}", next_pos + 1, count)
-        } else {
-            format!("bad region #{} {}/{}", region.number, next_pos + 1, count)
-        };
+        let label = format!(
+            "#{} {} ({}/{})",
+            region.number,
+            region.status,
+            next_pos + 1,
+            count
+        );
         self.notify(
             format!(
                 "{} [{},{},{},{}]",
@@ -1340,15 +1491,11 @@ impl ReviewApp {
             self.index = index;
             self.load_session();
         }
-        self.drag_anchor = None;
-        self.drag_current = None;
-        self.drag_good = false;
-        self.region_drag = None;
+        self.gesture = None;
         self.after_pane = None;
         self.message = None;
         self.message_level = MessageLevel::Info;
         self.quit_prompt = false;
-        self.region_edit = None;
         self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
@@ -1357,88 +1504,23 @@ impl ReviewApp {
         }
     }
 
-    fn handle_region_edit_event(&mut self, event: Event) -> Action {
-        let Some(mut modal) = self.region_edit.take() else {
-            return Action::None;
-        };
-        match event {
-            Event::Key(Key::Esc) | Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
-                self.notify("region edit cancelled", MessageLevel::Info);
-                Action::Redraw
-            }
-            Event::Key(Key::Char('\t')) => {
-                modal.editing_link = !modal.editing_link;
-                self.region_edit = Some(modal);
-                Action::Redraw
-            }
-            Event::Key(Key::Ctrl('s')) => {
-                let note = modal.note.text().trim().to_string();
-                let link = modal.link.text().trim().replace(['\n', '\r'], " ");
-                let new_note = if note.is_empty() { None } else { Some(note) };
-                let new_link = if link.is_empty() { None } else { Some(link) };
-                let changed = self
-                    .current()
-                    .golden_regions
-                    .get(modal.index)
-                    .is_some_and(|region| {
-                        region.note != new_note || region.linked_snapshot != new_link
-                    });
-                if changed {
-                    self.push_region_undo();
-                    if let Some(region) = self.current_mut().golden_regions.get_mut(modal.index) {
-                        region.note = new_note;
-                        region.linked_snapshot = new_link;
-                        let number = region.number;
-                        let status = region.status.clone();
-                        self.refresh_current_document();
-                        self.notify(
-                            format!("region #{number} updated ({status})"),
-                            MessageLevel::Success,
-                        );
-                    }
-                } else {
-                    self.notify("region metadata unchanged", MessageLevel::Info);
-                }
-                Action::Redraw
-            }
-            other => {
-                let label = if modal.editing_link {
-                    "Linked issue: "
-                } else {
-                    "Region note: "
-                };
-                let inner_width = ui::modal_width(self.term_width, 76).saturating_sub(2) as usize;
-                let width = inner_width
-                    .saturating_sub(2 + label.chars().count())
-                    .max(1);
-                if modal.editing_link {
-                    review_ui::edit_buffer_with_width(&mut modal.link, &other, Some(width));
-                } else {
-                    review_ui::edit_buffer_with_width(&mut modal.note, &other, Some(width));
-                }
-                self.region_edit = Some(modal);
-                Action::Redraw
-            }
-        }
-    }
-
-    fn handle_queue_event(&mut self, event: Event) -> Action {
+    fn handle_queue_event(&mut self, event: InputEvent) -> Action {
         let Some(mut modal) = self.queue_overlay.take() else {
             return Action::None;
         };
         if modal.searching {
             match event {
-                Event::Key(Key::Esc) => {
+                InputEvent::Key(Key::Esc) => {
                     modal.searching = false;
                     modal.jump = TextBuffer::new();
                     self.queue_overlay = Some(modal);
                     return Action::Redraw;
                 }
-                Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+                InputEvent::Key(Key::Ctrl('p')) | InputEvent::Key(Key::Ctrl('c')) => {
                     self.queue_overlay = None;
                     return Action::Redraw;
                 }
-                Event::Key(Key::Char('\n')) | Event::Key(Key::Char('\r')) => {
+                InputEvent::Key(Key::Char('\n')) | InputEvent::Key(Key::Char('\r')) => {
                     let query = modal.jump.text().trim().to_string();
                     let target = if query.chars().all(|c| c.is_ascii_digit()) && !query.is_empty() {
                         Some(format!("{:04}", query.parse::<u32>().unwrap_or(0)))
@@ -1461,31 +1543,36 @@ impl ReviewApp {
                     self.notify("no matching issue number", MessageLevel::Warning);
                     return Action::Redraw;
                 }
-                other => {
-                    review_ui::edit_buffer(&mut modal.jump, &other);
+                InputEvent::Key(key) => {
+                    let key_event = termion::event::Event::Key(key);
+                    review_ui::edit_buffer(&mut modal.jump, &key_event);
+                    self.queue_overlay = Some(modal);
+                    return Action::Redraw;
+                }
+                _ => {
                     self.queue_overlay = Some(modal);
                     return Action::Redraw;
                 }
             }
         }
         match event {
-            Event::Key(Key::Esc) | Event::Key(Key::Ctrl('p')) | Event::Key(Key::Ctrl('c')) => {
+            InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('p')) | InputEvent::Key(Key::Ctrl('c')) => {
                 self.queue_overlay = None;
                 Action::Redraw
             }
-            Event::Key(Key::Char('f')) => {
+            InputEvent::Key(Key::Char('f')) => {
                 modal.filter = modal.filter.next();
                 modal.selected = 0;
                 self.queue_overlay = Some(modal);
                 Action::Redraw
             }
-            Event::Key(Key::Char('/')) => {
+            InputEvent::Key(Key::Char('/')) => {
                 modal.searching = true;
                 modal.jump = TextBuffer::new();
                 self.queue_overlay = Some(modal);
                 Action::Redraw
             }
-            Event::Key(Key::Down) | Event::Key(Key::Char('j')) => {
+            InputEvent::Key(Key::Down) | InputEvent::Key(Key::Char('j')) => {
                 let count = self.queue_filtered_indices(modal.filter).len();
                 if count > 0 {
                     modal.selected = (modal.selected + 1).min(count - 1);
@@ -1493,12 +1580,12 @@ impl ReviewApp {
                 self.queue_overlay = Some(modal);
                 Action::Redraw
             }
-            Event::Key(Key::Up) | Event::Key(Key::Char('k')) => {
+            InputEvent::Key(Key::Up) | InputEvent::Key(Key::Char('k')) => {
                 modal.selected = modal.selected.saturating_sub(1);
                 self.queue_overlay = Some(modal);
                 Action::Redraw
             }
-            Event::Key(Key::Char('\n')) | Event::Key(Key::Char('\r')) => {
+            InputEvent::Key(Key::Char('\n')) | InputEvent::Key(Key::Char('\r')) => {
                 let indices = self.queue_filtered_indices(modal.filter);
                 if let Some(index) = indices.get(modal.selected).copied() {
                     self.jump_to(index);
@@ -1514,12 +1601,19 @@ impl ReviewApp {
         }
     }
 
+    fn controls_lines(&self) -> Vec<String> {
+        keymap::controls_lines(self.term_width, self.focus == Focus::Image)
+    }
+
     fn editor_rect(&self) -> Rect {
-        let max_height = self.term_height.saturating_sub(2);
+        let controls_height = self.controls_lines().len() as u16;
+        let max_height = self.term_height.saturating_sub(controls_height + 1);
         let height = (self.term_height / 3).clamp(4, 12).min(max_height);
         Rect {
             x: 0,
-            y: self.term_height.saturating_sub(2 + height),
+            y: self
+                .term_height
+                .saturating_sub(controls_height + 1 + height),
             width: self.term_width,
             height,
         }
@@ -1551,7 +1645,7 @@ impl ReviewApp {
         self.dirty = true;
     }
 
-    fn wrapped_document_lines(&mut self, width: usize) -> Vec<String> {
+    fn wrapped_document_lines(&mut self, width: usize) -> Vec<DocumentLine> {
         let width = width.max(1);
         if let Some((index, cached_width, text, lines)) = &self.document_cache {
             if *index == self.index
@@ -1562,7 +1656,18 @@ impl ReviewApp {
             }
         }
         let document = self.current().document.clone();
-        let lines = wrap_text(&document, width);
+        let source_lines = if self.current().document_lines.is_empty() && !document.is_empty() {
+            document
+                .lines()
+                .map(|text| DocumentLine {
+                    text: text.to_string(),
+                    style: DocStyle::Normal,
+                })
+                .collect()
+        } else {
+            self.current().document_lines.clone()
+        };
+        let lines = wrap_document_lines(&source_lines, width);
         self.document_cache = Some((self.index, width, document, lines.clone()));
         lines
     }
@@ -1587,17 +1692,17 @@ impl ReviewApp {
         self.document_scroll = next as usize;
     }
 
-    fn handle_event(&mut self, event: Event) -> Action {
+    fn handle_event(&mut self, event: impl Into<InputEvent>) -> Action {
+        let event = event.into();
         let action = self.handle_event_inner(event);
         self.sync_auto_approved();
         action
     }
 
-    fn handle_event_inner(&mut self, event: Event) -> Action {
-        self.dirty = true;
+    fn handle_event_inner(&mut self, event: InputEvent) -> Action {
         if self.quit_prompt {
             match event {
-                Event::Key(Key::Char('s')) => {
+                InputEvent::Key(Key::Char('s')) => {
                     self.store_session();
                     let indices = self.unsaved_indices();
                     let mut outcomes = Vec::new();
@@ -1625,14 +1730,14 @@ impl ReviewApp {
                     self.quit_prompt = false;
                     return Action::Cancel;
                 }
-                Event::Key(Key::Char('d')) => {
+                InputEvent::Key(Key::Char('d')) => {
                     self.discard_all_edits();
                     self.quit_prompt = false;
                     return Action::Cancel;
                 }
-                Event::Key(Key::Esc)
-                | Event::Key(Key::Ctrl('p'))
-                | Event::Key(Key::Ctrl('c')) => {
+                InputEvent::Key(Key::Esc)
+                | InputEvent::Key(Key::Ctrl('p'))
+                | InputEvent::Key(Key::Ctrl('c')) => {
                     self.quit_prompt = false;
                     self.notify("quit cancelled", MessageLevel::Info);
                 }
@@ -1640,28 +1745,76 @@ impl ReviewApp {
             }
             return Action::Redraw;
         }
-        if self.region_edit.is_none() && self.queue_overlay.is_none() {
+        if self.queue_overlay.is_none() {
             let is_hold = matches!(
                 event,
-                Event::Mouse(termion::event::MouseEvent::Hold(_, _))
+                InputEvent::Mouse(MouseInput {
+                    kind: MouseKind::Hold,
+                    ..
+                })
             );
             let transient = matches!(self.message_level, MessageLevel::Info | MessageLevel::Success);
             if !is_hold && transient {
                 self.message = None;
                 self.message_level = MessageLevel::Info;
+                self.dirty = true;
             }
-        }
-        if self.region_edit.is_some() {
-            return self.handle_region_edit_event(event);
         }
         if self.queue_overlay.is_some() {
             return self.handle_queue_event(event);
         }
-        if let Event::Mouse(me) = &event {
-            if let termion::event::MouseEvent::Press(termion::event::MouseButton::Left, x, y) = me {
+        if matches!(event, InputEvent::Key(Key::Esc)) {
+            if let Some(gesture) = self.gesture.take() {
+                match gesture {
+                    Gesture::Region(drag) => {
+                        let (index, original, pushed) = match drag {
+                            RegionDrag::Move {
+                                index,
+                                original,
+                                pushed,
+                                ..
+                            }
+                            | RegionDrag::Resize {
+                                index,
+                                original,
+                                pushed,
+                                ..
+                            } => (index, original, pushed),
+                        };
+                        if pushed {
+                            self.current_mut().undo_stack.pop();
+                        }
+                        if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
+                            region.bounds = original;
+                        }
+                        self.current_mut().state_revision =
+                            self.current().state_revision.wrapping_add(1);
+                        self.refresh_current_document();
+                        self.notify("drag cancelled", MessageLevel::Info);
+                        return Action::Redraw;
+                    }
+                    Gesture::Create { .. } => {
+                        self.notify("drag cancelled", MessageLevel::Info);
+                        return Action::Redraw;
+                    }
+                    Gesture::Pan { .. } => {
+                        self.pan = (0, 0);
+                        self.notify("view pan reset", MessageLevel::Info);
+                        return Action::Redraw;
+                    }
+                }
+            }
+            if self.pan != (0, 0) {
+                self.pan = (0, 0);
+                self.notify("view pan reset", MessageLevel::Info);
+                return Action::Redraw;
+            }
+        }
+        if let InputEvent::Mouse(mouse) = event {
+            if mouse.kind == MouseKind::Press && mouse.button == Some(MouseButton::Left) {
                 let editor = self.editor_rect();
-                let pos_x = x.saturating_sub(1);
-                let pos_y = y.saturating_sub(1);
+                let pos_x = mouse.x.saturating_sub(1);
+                let pos_y = mouse.y.saturating_sub(1);
                 if editor.contains(pos_x, pos_y) {
                     self.focus = Focus::Editor;
                     let inner = editor.inner();
@@ -1677,26 +1830,41 @@ impl ReviewApp {
                     return Action::Redraw;
                 }
             }
-            let inside_image = match me {
-                termion::event::MouseEvent::Press(_, x, y)
-                | termion::event::MouseEvent::Hold(x, y)
-                | termion::event::MouseEvent::Release(x, y) => {
-                    self.pane_screen_square(*x, *y).is_some()
-                }
-            };
+            let inside_image =
+                matches!(mouse.kind, MouseKind::Press | MouseKind::Hold | MouseKind::Release)
+                    && self.pane_screen_square(mouse.x, mouse.y).is_some();
             if inside_image {
                 self.focus = Focus::Image;
             }
             if self.focus == Focus::Image {
-                return self.handle_golden_mouse(*me);
+                return self.handle_golden_mouse(mouse);
             } else if inside_image {
                 return Action::Redraw;
             }
+            return Action::None;
         }
-        match event {
-            Event::Key(Key::Ctrl('p'))
-            | Event::Key(Key::Ctrl('c'))
-            | Event::Key(Key::Esc) => {
+        if let Some(command) = keymap::command_for_event(&event, self.focus == Focus::Image) {
+            return self.dispatch_command(command);
+        }
+        if self.focus == Focus::Image {
+            return Action::None;
+        }
+        let inner_width = self.editor_rect().inner().width as usize;
+        let InputEvent::Key(key) = event else {
+            return Action::None;
+        };
+        let key_event = termion::event::Event::Key(key);
+        if review_ui::edit_buffer_with_width(&mut self.editor, &key_event, Some(inner_width)) {
+            Action::Redraw
+        } else {
+            Action::None
+        }
+    }
+
+    fn dispatch_command(&mut self, command: keymap::Command) -> Action {
+        use keymap::Command;
+        match command {
+            Command::Quit => {
                 if self.has_unsaved_edits() || self.has_hidden_unsaved_edits() {
                     self.quit_prompt = true;
                     let message = self.quit_prompt_message();
@@ -1706,13 +1874,8 @@ impl ReviewApp {
                     Action::Cancel
                 }
             }
-            Event::Key(Key::Ctrl('d')) => {
-                self.discard_current_edits();
-                self.notify("cleared in-memory draft edits", MessageLevel::Info);
-                Action::Redraw
-            }
-            Event::Key(Key::Ctrl('s')) => Action::SaveNote,
-            Event::Key(Key::Ctrl('n')) => {
+            Command::SaveAndNext => Action::SaveAndNext,
+            Command::Next => {
                 if self.index + 1 >= self.views.len()
                     && (self.has_unsaved_edits() || self.has_hidden_unsaved_edits())
                 {
@@ -1724,7 +1887,7 @@ impl ReviewApp {
                     Action::Next
                 }
             }
-            Event::Key(Key::Ctrl('b')) => {
+            Command::Previous => {
                 if self.index == 0 {
                     self.notify("already at first snapshot", MessageLevel::Info);
                     Action::Redraw
@@ -1732,7 +1895,7 @@ impl ReviewApp {
                     Action::Previous
                 }
             }
-            Event::Key(Key::Ctrl('r')) => {
+            Command::ToggleAlternate => {
                 let view = self.current();
                 if view.alternate_reference().is_some() {
                     self.alternate_reference = !self.alternate_reference;
@@ -1746,7 +1909,7 @@ impl ReviewApp {
                 }
                 Action::Redraw
             }
-            Event::Key(Key::Ctrl('o')) => {
+            Command::Queue => {
                 let filter = QueueFilter::All;
                 let indices = self.queue_filtered_indices(filter);
                 let selected = indices
@@ -1765,18 +1928,14 @@ impl ReviewApp {
                 });
                 Action::Redraw
             }
-            Event::Key(Key::Ctrl('k')) => self.create_game_snapshot(),
-            Event::Key(Key::Ctrl('t')) => self.create_self_snapshot(),
-            Event::Key(Key::Char('a')) if self.focus == Focus::Image => self.toggle_approved(),
-            Event::Key(Key::Char('m')) if self.focus == Focus::Image => {
-                self.overlay_on = !self.overlay_on;
-                self.notify(
-                    format!("overlay {}", if self.overlay_on { "on" } else { "off" }),
-                    MessageLevel::Info,
-                );
+            Command::NewGame => self.create_game_snapshot(),
+            Command::NewSelf => self.create_self_snapshot(),
+            Command::ClearDraft => {
+                self.discard_current_edits();
+                self.notify("cleared in-memory draft edits", MessageLevel::Info);
                 Action::Redraw
             }
-            Event::Key(Key::Char('\t')) => {
+            Command::Focus => {
                 self.focus = if self.focus == Focus::Editor {
                     Focus::Image
                 } else {
@@ -1784,28 +1943,33 @@ impl ReviewApp {
                 };
                 self.notify(
                     match self.focus {
-                        Focus::Editor => "focus: human note editor",
+                        Focus::Editor => "focus: snapshot note editor",
                         Focus::Image => "focus: image/regions",
                     },
                     MessageLevel::Info,
                 );
                 Action::Redraw
             }
-            Event::Key(Key::Char('x'))
-            | Event::Key(Key::Backspace)
-            | Event::Key(Key::Delete)
-                if self.focus == Focus::Image =>
-            {
+            Command::ToggleApproved => self.toggle_approved(),
+            Command::ToggleOverlay => {
+                self.overlay_on = !self.overlay_on;
+                self.notify(
+                    format!("overlay {}", if self.overlay_on { "on" } else { "off" }),
+                    MessageLevel::Info,
+                );
+                Action::Redraw
+            }
+            Command::DeleteRegion => {
                 if let Some(index) = self.selected_golden_region.take() {
                     if index < self.current().golden_regions.len() {
-                        let was_good = self.current().golden_regions[index].status == "good";
+                        let status = self.current().golden_regions[index].status.clone();
                         let number = self.current().golden_regions[index].number;
                         self.push_region_undo();
                         self.current_mut().golden_regions.remove(index);
                         normalize_regions(&mut self.current_mut().golden_regions);
                         self.refresh_current_document();
                         self.notify(
-                            if was_good { "removed good overlay cutout".to_string() } else { format!("removed bad region #{number}") },
+                            format!("removed region #{number} ({status})"),
                             MessageLevel::Info,
                         );
                     }
@@ -1814,72 +1978,128 @@ impl ReviewApp {
                 }
                 Action::Redraw
             }
-            Event::Key(Key::Char('['))
-                if self.focus == Focus::Image =>
-            {
+            Command::CyclePrev => {
                 self.cycle_region_selection(-1);
                 Action::Redraw
             }
-            Event::Key(Key::Char(']'))
-                if self.focus == Focus::Image =>
-            {
+            Command::CycleNext => {
                 self.cycle_region_selection(1);
                 Action::Redraw
             }
-            Event::Key(Key::Char('e'))
-                if self.focus == Focus::Image =>
-            {
-                let Some(index) = self.selected_golden_region else {
-                    self.notify(
-                        "no region selected (click or use [ ] first)",
-                        MessageLevel::Warning,
-                    );
-                    return Action::Redraw;
-                };
-                let Some(region) = self.current().golden_regions.get(index) else {
-                    return Action::Redraw;
-                };
-                if region.status != "bad" {
-                    self.notify("good overlays have no note; select a bad region", MessageLevel::Warning);
-                    return Action::Redraw;
-                }
-                let note = TextBuffer::from_text(region.note.as_deref().unwrap_or(""));
-                let link = TextBuffer::from_text(region.linked_snapshot.as_deref().unwrap_or(""));
-                self.region_edit = Some(RegionEditModal {
-                    index,
-                    note,
-                    link,
-                    editing_link: false,
-                });
-                Action::Redraw
-            }
-            Event::Key(Key::Char('u')) if self.focus == Focus::Image => {
-                self.undo_region_edit()
-            }
-            Event::Key(Key::PageUp) => {
+            Command::Undo => self.undo_region_edit(),
+            Command::PageUp => {
                 self.scroll_document(-1);
                 Action::Redraw
             }
-            Event::Key(Key::PageDown) => {
+            Command::PageDown => {
                 self.scroll_document(1);
                 Action::Redraw
             }
-            other => {
-                if self.focus == Focus::Image {
-                    return Action::None;
-                }
-                let inner_width = self.editor_rect().inner().width as usize;
-                if review_ui::edit_buffer_with_width(&mut self.editor, &other, Some(inner_width)) {
-                    Action::Redraw
-                } else {
-                    Action::None
-                }
+            Command::ToggleAnalysis => {
+                let expanded = !self.current().analysis_expanded;
+                self.current_mut().analysis_expanded = expanded;
+                refresh_view_document(self.current_mut());
+                self.notify(
+                    if expanded {
+                        "LLM analysis expanded"
+                    } else {
+                        "LLM analysis collapsed"
+                    },
+                    MessageLevel::Info,
+                );
+                Action::Redraw
             }
         }
     }
 
-    fn controls_text(&self) -> String {
-        keymap::controls_text(self.term_width, self.focus == Focus::Image, self.current().solved)
+    fn format_save_message(&self, outcome: &NoteOutcome) -> String {
+        let view = self.current();
+        let note = match outcome {
+            NoteOutcome::Appended { chars, .. } => format!("{chars}-char note"),
+            NoteOutcome::Skipped { .. } => "no note".to_string(),
+        };
+        let destination = if view.solved {
+            if view.kind == SnapshotKind::Game
+                && matches!(view.approval.state, ApprovalState::Approved { .. })
+            {
+                "solved/ (archive approved)"
+            } else {
+                "solved/"
+            }
+        } else {
+            "open"
+        };
+        format!("saved #{}: {} -> {}", view.number, note, destination)
+    }
+
+    /// Apply one input event and its loop-level side effects without drawing.
+    /// Returns `(outcomes, should_exit)`. The TUI loop and in-process harness
+    /// both use this path, so save/message/navigation behavior cannot diverge.
+    fn process_event(&mut self, event: impl Into<InputEvent>) -> (Vec<NoteOutcome>, bool) {
+        let event = event.into();
+        let action = self.handle_event(event);
+        if !matches!(action, Action::None) {
+            self.dirty = true;
+        }
+        match action {
+            Action::None | Action::Redraw => (Vec::new(), false),
+            Action::SaveAndNext => match self.save_current_snapshot() {
+                Ok(outcome) => {
+                    let message = self.format_save_message(&outcome);
+                    self.last_result = Some(message.clone());
+                    self.dirty = true;
+                    if self.index + 1 < self.views.len() {
+                        if self.advance() {
+                            self.notify(message, MessageLevel::Success);
+                        }
+                    } else {
+                        self.notify(message, MessageLevel::Success);
+                    }
+                    (vec![outcome], false)
+                }
+                Err(error) => {
+                    self.notify(format!("save failed: {error}"), MessageLevel::Error);
+                    self.dirty = true;
+                    (Vec::new(), false)
+                }
+            },
+            Action::Next => {
+                if self.advance() {
+                    (Vec::new(), false)
+                } else {
+                    let mut outcomes = Vec::new();
+                    outcomes.append(&mut self.pending_outcomes);
+                    (outcomes, true)
+                }
+            }
+            Action::Previous => {
+                self.retreat();
+                (Vec::new(), false)
+            }
+            Action::Cancel => {
+                let mut outcomes = Vec::new();
+                outcomes.append(&mut self.pending_outcomes);
+                (outcomes, true)
+            }
+        }
+    }
+
+    fn current_metrics(&mut self) -> SnapshotMetrics {
+        let index = self.index;
+        let alternate = self.alternate_reference;
+        let revision = self.current().state_revision;
+        if let Some((cached_index, cached_alternate, cached_revision, metrics)) = &self.metrics_cache {
+            if *cached_index == index
+                && *cached_alternate == alternate
+                && *cached_revision == revision
+            {
+                return metrics.clone();
+            }
+        }
+        let metrics = self.current().metrics(alternate);
+        self.metrics_computations += 1;
+        self.metrics_cache = Some((index, alternate, revision, metrics.clone()));
+        metrics
     }
 
     fn draw(&mut self, out: &mut impl Write) -> Result<(), String> {
@@ -1902,20 +2122,28 @@ impl ReviewApp {
         let document_rect = self.document_rect(editor_rect.y);
         let left_width = document_rect.map_or(self.term_width, |rect| rect.x);
 
-        let metrics = self.current().metrics(self.alternate_reference);
+        let metrics = self.current_metrics();
         let title = self.title_for(&metrics);
         self.put_line(&mut cells, 0, &title, TITLE_FG, TITLE_BG);
 
-        let drag_preview = match (self.drag_anchor, self.drag_current) {
-            (Some(a), Some(b)) => Some([
-                a.0.min(b.0),
-                a.1.min(b.1),
-                a.0.max(b.0),
-                a.1.max(b.1),
-            ]),
-            _ => None,
+        let (drag_preview, drag_good) = match self.gesture {
+            Some(Gesture::Create {
+                anchor,
+                current,
+                good,
+            }) => (
+                Some([
+                    anchor.0.min(current.0),
+                    anchor.1.min(current.1),
+                    anchor.0.max(current.0),
+                    anchor.1.max(current.1),
+                ]),
+                good,
+            ),
+            _ => (None, false),
         };
-        let (panes, origins, current_pane_index, crop, pane_width, pane_height) = {
+        let _ = drag_good;
+        let (panes, origins, current_pane_index, crop, pane_width, pane_height, applied_pan) = {
             let view = self.current();
             let reference = view.active_reference(self.alternate_reference);
             let reference_name = reference.label();
@@ -1947,18 +2175,23 @@ impl ReviewApp {
                 frame_height,
                 pane_count,
             );
-            let crop = window_crop(
+            let base_crop = window_crop(
                 frame_width,
                 frame_height,
                 pane_width,
                 pane_height,
                 golden_focus_rect(&view.golden_regions),
             );
+            let (crop, applied_pan) = pan_crop(base_crop, frame_width, frame_height, self.pan);
             let pane_width = crop.width();
             let pane_height = crop.height();
             let tints = self
                 .overlay_on
                 .then(|| build_overlay_tints(&crop, &view.golden_regions, self.selected_golden_region));
+            let drag_tint = (
+                review_ui::REGION_DRAG_TINT,
+                review_ui::REGION_DRAG_TINT_STRENGTH,
+            );
             let build = |source: &[Vec<Glyph>]| {
                 build_overlay_pane_with_tints(
                     source,
@@ -1967,8 +2200,9 @@ impl ReviewApp {
                     self.overlay_on,
                     self.selected_golden_region,
                     view.next_golden_region_number,
-                    self.drag_good,
+                    drag_good,
                     drag_preview,
+                    drag_tint,
                     tints.as_ref(),
                 )
             };
@@ -2011,8 +2245,17 @@ impl ReviewApp {
                     .map(|i| (0u16, 2 + i as u16 * (pane_height as u16 + 1)))
                     .collect()
             };
-            (panes, origins, current_pane_index, crop, pane_width, pane_height)
+            (
+                panes,
+                origins,
+                current_pane_index,
+                crop,
+                pane_width,
+                pane_height,
+                applied_pan,
+            )
         };
+        self.pan = applied_pan;
         self.after_pane = Some(PaneGeometry {
             origin: origins[current_pane_index],
             crop,
@@ -2084,35 +2327,42 @@ impl ReviewApp {
             EDITOR_COLORS,
             self.focus == Focus::Editor,
         );
+        if self.focus == Focus::Editor {
+            for origin in &origins {
+                dim_cells_rect(
+                    &mut cells,
+                    origin.0,
+                    origin.1,
+                    pane_width.min(left_width.saturating_sub(origin.0) as usize) as u16,
+                    pane_height.min(editor_rect.y.saturating_sub(origin.1) as usize) as u16,
+                );
+            }
+        } else {
+            dim_cells_rect(
+                &mut cells,
+                editor_rect.x,
+                editor_rect.y,
+                editor_rect.width,
+                editor_rect.height,
+            );
+        }
         let selected_detail = self.selected_golden_region.and_then(|index| {
             self.current().golden_regions.get(index).map(|region| {
-                if region.status == "good" {
-                    format!(
-                        "good overlay [{}:{}:{}:{}] (drag move, border resize, mid/x delete)",
-                        region.bounds[0], region.bounds[1], region.bounds[2], region.bounds[3]
-                    )
-                } else {
-                    format!(
-                        "bad region #{} [{}:{}:{}:{}]{} note={}",
-                        region.number,
-                        region.bounds[0],
-                        region.bounds[1],
-                        region.bounds[2],
-                        region.bounds[3],
-                        region
-                            .linked_snapshot
-                            .as_ref()
-                            .map(|issue| format!(" issue={issue}"))
-                            .unwrap_or_else(|| " issue=unlinked".to_string()),
-                        region.note.as_deref().unwrap_or(""),
-                    )
-                }
+                format!(
+                    "#{} {} [{}:{}:{}:{}]",
+                    region.number,
+                    region.status,
+                    region.bounds[0],
+                    region.bounds[1],
+                    region.bounds[2],
+                    region.bounds[3],
+                )
             })
         });
-        let default_line = if !self.current().warnings.is_empty() {
-            format!("warnings: {}", self.current().warnings.join("; "))
+        let default_line = if let Some(result) = &self.last_result {
+            format!("last: {result}")
         } else if self.overlay_on {
-            "legend: red bad region (known-bad allowed)  green good overlay mask  cyan drag  yellow selected"
+            "legend: red bad region  green good region  cyan drag  yellow selected"
                 .to_string()
         } else {
             String::new()
@@ -2128,7 +2378,9 @@ impl ReviewApp {
             MessageLevel::Warning => (RGB8::new(255, 225, 140), RGB8::new(50, 35, 0)),
             MessageLevel::Error => (RGB8::new(255, 180, 180), RGB8::new(60, 10, 10)),
         };
-        let notification_row = self.term_height.saturating_sub(2);
+        let controls_lines = self.controls_lines();
+        let controls_height = controls_lines.len() as u16;
+        let notification_row = self.term_height.saturating_sub(controls_height + 1);
         self.put_line(
             &mut cells,
             notification_row,
@@ -2136,14 +2388,22 @@ impl ReviewApp {
             if self.message.is_some() { note_fg } else { DOC_FG },
             if self.message.is_some() { note_bg } else { DOC_BG },
         );
-        let controls = self.controls_text();
-        self.put_line(
-            &mut cells,
-            self.term_height.saturating_sub(1),
-            &format!(" {controls}"),
-            HELP_FG,
-            HELP_BG,
-        );
+        let controls_start = self.term_height.saturating_sub(controls_height);
+        let focus_bg = if self.focus == Focus::Image {
+            RGB8::new(20, 46, 70)
+        } else {
+            RGB8::new(70, 44, 16)
+        };
+        for (row_offset, line) in controls_lines.iter().enumerate() {
+            let row = controls_start.saturating_add(row_offset as u16);
+            self.put_line(
+                &mut cells,
+                row,
+                &format!(" {line}"),
+                HELP_FG,
+                if row_offset == 0 { focus_bg } else { HELP_BG },
+            );
+        }
 
         if self.quit_prompt {
             let lines = vec![
@@ -2151,8 +2411,6 @@ impl ReviewApp {
                 "s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay".to_string(),
             ];
             ui::draw_modal_box(&mut cells, self.term_width, self.term_height, "Quit with unsaved edits", &lines, 76);
-        } else if let Some(modal) = self.region_edit.clone() {
-            self.draw_region_edit_modal(&mut cells, &modal);
         } else if let Some(queue) = self.queue_overlay.clone() {
             self.draw_queue_modal(&mut cells, &queue);
         }
@@ -2186,39 +2444,6 @@ impl ReviewApp {
         }
         self.last = cells;
         out.flush().map_err(|error| error.to_string())
-    }
-
-    fn draw_region_edit_modal(&self, cells: &mut HashMap<(u16, u16), Glyph>, modal: &RegionEditModal) {
-        let Some(region) = self.current().golden_regions.get(modal.index) else {
-            return;
-        };
-        let header = vec![format!(
-            "Region #{} [{}] bounds [{},{},{},{}] (reason: {})",
-            region.number,
-            region.status,
-            region.bounds[0],
-            region.bounds[1],
-            region.bounds[2],
-            region.bounds[3],
-            region.reason.as_deref().unwrap_or("-")
-        )];
-        let fields = [
-            ui::FormField {
-                label: "Region note: ",
-                buffer: &modal.note,
-                focused: !modal.editing_link,
-            },
-            ui::FormField {
-                label: "Linked issue: ",
-                buffer: &modal.link,
-                focused: modal.editing_link,
-            },
-        ];
-        let footer = vec![
-            "Tab: switch field   Ctrl+S: apply to draft (committed on approval)   Esc: cancel"
-                .to_string(),
-        ];
-        ui::draw_form_modal_box(cells, self.term_width, self.term_height, "Edit region metadata", &header, &fields, &footer, 76);
     }
 
     fn queue_entry_line(&self, index: usize) -> String {
@@ -2272,7 +2497,7 @@ impl ReviewApp {
         &self,
         cells: &mut HashMap<(u16, u16), Glyph>,
         rect: Rect,
-        lines: &[String],
+        lines: &[DocumentLine],
     ) {
         if rect.width < 4 || rect.height < 3 {
             return;
@@ -2309,8 +2534,17 @@ impl ReviewApp {
         let scroll = self.document_scroll.min(max_scroll);
         for (row, line) in lines.iter().skip(scroll).take(inner.height as usize).enumerate() {
             let cy = inner.y + row as u16;
-            for (col, character) in line.chars().enumerate().take(inner.width as usize) {
-                cells.insert((inner.x + col as u16, cy), Glyph::new(character, DOC_FG, DOC_BG));
+            let fg = match line.style {
+                DocStyle::Header => RGB8::new(150, 200, 255),
+                DocStyle::Label => RGB8::new(170, 180, 210),
+                DocStyle::Bad => RGB8::new(255, 180, 160),
+                DocStyle::Good => RGB8::new(150, 230, 170),
+                DocStyle::Muted => RGB8::new(130, 140, 160),
+                DocStyle::NoteHeading => RGB8::new(200, 210, 255),
+                DocStyle::Normal => DOC_FG,
+            };
+            for (col, character) in line.text.chars().enumerate().take(inner.width as usize) {
+                cells.insert((inner.x + col as u16, cy), Glyph::new(character, fg, DOC_BG));
             }
         }
     }
@@ -2336,7 +2570,6 @@ impl ReviewApp {
             overlay_on: self.overlay_on,
             alternate: self.alternate_reference,
             reference_label: reference.label(),
-            archive_label: &view.approval.state.short_label(),
             metrics,
         })
     }
@@ -2432,10 +2665,65 @@ fn run_tui(app: &mut ReviewApp) -> Result<Vec<NoteOutcome>, String> {
     result
 }
 
+fn blend_rgb(a: RGB8, b: RGB8, t: f32) -> RGB8 {
+    let mix = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
+    RGB8::new(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b))
+}
+
+fn dim_glyph(glyph: Glyph) -> Glyph {
+    let bg = blend_rgb(glyph.bg_color, RGB8::new(8, 10, 16), 0.65);
+    let fg = blend_rgb(glyph.fg_color, RGB8::new(75, 80, 95), 0.60);
+    Glyph::new(glyph.character, fg, bg)
+}
+
+fn dim_cells_rect(
+    cells: &mut HashMap<(u16, u16), Glyph>,
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
+) {
+    for cx in x..x.saturating_add(width) {
+        for cy in y..y.saturating_add(height) {
+            if let Some(glyph) = cells.get_mut(&(cx, cy)) {
+                *glyph = dim_glyph(*glyph);
+            }
+        }
+    }
+}
+
 enum TuiEvent {
-    Input(Result<Event, std::io::Error>),
+    Input(InputEvent),
     Resize,
     InputClosed,
+}
+
+fn coalesce_input_events(events: Vec<InputEvent>) -> Vec<InputEvent> {
+    let mut out: Vec<InputEvent> = Vec::new();
+    for event in events {
+        if matches!(
+            event,
+            InputEvent::Mouse(MouseInput {
+                kind: MouseKind::Hold,
+                ..
+            })
+        ) {
+            if let Some(last) = out.last_mut() {
+                if matches!(
+                    last,
+                    InputEvent::Mouse(MouseInput {
+                        kind: MouseKind::Hold,
+                        ..
+                    })
+                ) {
+                    *last = event;
+                    continue;
+                }
+            }
+        }
+        out.push(event);
+    }
+    out
 }
 
 fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome>, String> {
@@ -2443,14 +2731,9 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
     app.draw(out)?;
     let (tx, rx) = mpsc::channel::<TuiEvent>();
     let input_tx = tx.clone();
-    std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        for event in stdin.events() {
-            if input_tx.send(TuiEvent::Input(event)).is_err() {
-                return;
-            }
-        }
-        let _ = input_tx.send(TuiEvent::InputClosed);
+    input_decode::spawn_stdin_reader(0, move |event| match event {
+        InputEvent::Closed => input_tx.send(TuiEvent::InputClosed).is_ok(),
+        event => input_tx.send(TuiEvent::Input(event)).is_ok(),
     });
     let mut fds = [0i32; 2];
     let mut resize_state = if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
@@ -2497,64 +2780,44 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
 
     let result = (|| -> Result<Vec<NoteOutcome>, String> {
         loop {
-            let message = match rx.recv() {
+            let first = match rx.recv() {
                 Ok(message) => message,
                 Err(_) => break,
             };
-            match message {
-                TuiEvent::Resize => {
-                    if let Ok((width, height)) = terminal_size() {
-                        if (width, height) != (app.term_width, app.term_height) {
-                            app.resize(width, height);
-                            app.draw(out)?;
-                        }
-                    }
+            let mut batch = vec![first];
+            batch.extend(rx.try_iter());
+            let mut input = Vec::new();
+            let mut closed = false;
+            for message in batch {
+                match message {
+                    TuiEvent::Resize => {}
+                    TuiEvent::InputClosed => closed = true,
+                    TuiEvent::Input(event) => input.push(event),
+                }
+            }
+            if let Ok((width, height)) = terminal_size() {
+                if (width, height) != (app.term_width, app.term_height) {
+                    app.resize(width, height);
+                }
+            }
+            if app.dirty {
+                app.draw(out)?;
+            }
+            for event in coalesce_input_events(input) {
+                if matches!(event, InputEvent::Unsupported) {
                     continue;
                 }
-                TuiEvent::InputClosed => break,
-                TuiEvent::Input(Err(error)) => return Err(error.to_string()),
-                TuiEvent::Input(Ok(event)) => {
-                    if let Ok((width, height)) = terminal_size() {
-                        if (width, height) != (app.term_width, app.term_height) {
-                            app.resize(width, height);
-                        }
-                    }
-                    match app.handle_event(event) {
-                        Action::None => {}
-                        Action::Redraw => app.draw(out)?,
-                        Action::SaveNote => match app.save_current_snapshot() {
-                            Ok(outcome) => {
-                                let message = match &outcome {
-                                    NoteOutcome::Appended { chars, .. } => {
-                                        format!("saved snapshot changes ({chars}-char note)")
-                                    }
-                                    NoteOutcome::Skipped { .. } => {
-                                        "saved snapshot changes (no note)".to_string()
-                                    }
-                                };
-                                outcomes.push(outcome);
-                                app.notify(message, MessageLevel::Success);
-                            }
-                            Err(error) => {
-                                app.notify(format!("save failed: {error}"), MessageLevel::Error)
-                            }
-                        },
-                        Action::Next => {
-                            if !app.advance() {
-                                return Ok(outcomes);
-                            }
-                            app.draw(out)?;
-                        }
-                        Action::Previous => {
-                            app.retreat();
-                            app.draw(out)?;
-                        }
-                        Action::Cancel => {
-                            outcomes.append(&mut app.pending_outcomes);
-                            return Ok(outcomes);
-                        }
-                    }
+                let (new_outcomes, should_exit) = app.process_event(event);
+                outcomes.extend(new_outcomes);
+                if should_exit {
+                    return Ok(outcomes);
                 }
+                if app.dirty {
+                    app.draw(out)?;
+                }
+            }
+            if closed {
+                break;
             }
         }
         Ok(outcomes)
@@ -2576,6 +2839,8 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::harness::TestSession;
+    use termion::event::{Event, MouseButton, MouseEvent};
     use game::review_ui::tint_glyph;
     use terminal_rendering::{ScreenBufferSquare, WorldSquare};
 
@@ -2632,13 +2897,15 @@ mod tests {
             candidate: glyphs.clone(),
             after: glyphs,
             has_persisted_note: false,
-            warnings: Vec::new(),
             golden_regions: Vec::new(),
             golden_regions_baseline: Vec::new(),
             next_golden_region_number: 1,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             document: String::new(),
+            document_lines: Vec::new(),
+            analysis_expanded: false,
+            state_revision: 0,
         }
     }
 
@@ -2744,7 +3011,7 @@ mod tests {
 
     #[test]
     fn golden_mode_drag_creates_and_edits_regions() {
-        use termion::event::{MouseButton, MouseEvent};
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("golden_regions");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.views[0].golden_regions = Vec::new();
@@ -2760,8 +3027,17 @@ mod tests {
             app.handle_event(Event::Mouse(MouseEvent::Hold(7, 5))),
             Action::Redraw
         ));
-        assert_eq!(app.drag_anchor, Some((1, 1)));
-        assert_eq!(app.drag_current, Some((3, 2)));
+        match app.gesture {
+            Some(Gesture::Create {
+                anchor,
+                current,
+                good: false,
+            }) => {
+                assert_eq!(anchor, (1, 1));
+                assert_eq!(current, (3, 2));
+            }
+            other => panic!("expected creation gesture, got {other:?}"),
+        }
         app.handle_event(Event::Mouse(MouseEvent::Release(7, 5)));
         assert_eq!(app.views[0].golden_regions.len(), 1);
         assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 3, 2]);
@@ -2773,7 +3049,7 @@ mod tests {
 
     #[test]
     fn deleting_and_redrawing_region_keeps_other_numbers_and_allocates_next() {
-        use termion::event::{MouseButton, MouseEvent};
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("stable_region_numbers");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.term_width = 80;
@@ -2789,17 +3065,16 @@ mod tests {
             width: 20,
             height: 10,
         });
-        let drag = |app: &mut ReviewApp, sx: u16| {
-            let term_x = 2 * sx + 1;
-            app.handle_event(Event::Mouse(MouseEvent::Press(
-                MouseButton::Left,
-                term_x,
-                4,
-            )));
-            app.handle_event(Event::Mouse(MouseEvent::Release(term_x, 4)));
+        let drag = |app: &mut ReviewApp, x0: i32, y0: i32, x1: i32, y1: i32| {
+            let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
+            let (tx0, ty0) = t(x0, y0);
+            let (tx1, ty1) = t(x1, y1);
+            app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, tx0, ty0)));
+            app.handle_event(Event::Mouse(MouseEvent::Hold(tx1, ty1)));
+            app.handle_event(Event::Mouse(MouseEvent::Release(tx1, ty1)));
         };
-        for sx in [1, 2, 3] {
-            drag(&mut app, sx);
+        for y in [1, 2, 3] {
+            drag(&mut app, 1, y, 2, y);
         }
         assert_eq!(
             app.views[0]
@@ -2810,8 +3085,10 @@ mod tests {
             vec![1, 2, 3]
         );
         // Click region #2, delete it, then drag a new region at a new square.
-        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, 5, 4)));
-        app.handle_event(Event::Mouse(MouseEvent::Release(5, 4)));
+        let term = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
+        let (cx, cy) = term(1, 2);
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, cx, cy)));
+        app.handle_event(Event::Mouse(MouseEvent::Release(cx, cy)));
         app.handle_event(Event::Key(Key::Char('x')));
         assert_eq!(
             app.views[0]
@@ -2821,7 +3098,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 3]
         );
-        drag(&mut app, 4);
+        drag(&mut app, 3, 4, 4, 4);
         assert_eq!(
             app.views[0]
                 .golden_regions
@@ -3089,42 +3366,6 @@ mod tests {
     }
 
     #[test]
-    fn region_edit_modal_edits_note_and_link() {
-        let dir = temp_dir("region_edit");
-        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-        app.views[0].golden_regions.push(debug::GoldenRegion {
-            number: 1,
-            bounds: [1, 1, 2, 2],
-            status: "bad".to_string(),
-            note: None,
-            linked_snapshot: None,
-            reason: None,
-        });
-        app.selected_golden_region = Some(0);
-        app.handle_event(Event::Key(Key::Char('e')));
-        assert!(app.region_edit.is_some());
-        for ch in "missing tile".chars() {
-            app.handle_event(Event::Key(Key::Char(ch)));
-        }
-        app.handle_event(Event::Key(Key::Char('\t')));
-        for ch in "0042".chars() {
-            app.handle_event(Event::Key(Key::Char(ch)));
-        }
-        app.handle_event(Event::Key(Key::Ctrl('s')));
-        assert!(app.region_edit.is_none());
-        let region = &app.views[0].golden_regions[0];
-        assert_eq!(region.note.as_deref(), Some("missing tile"));
-        assert_eq!(region.linked_snapshot.as_deref(), Some("0042"));
-        assert!(app.regions_dirty());
-        assert!(
-            app.current().document.contains("missing tile"),
-            "region note was not reflected in the document pane: {}",
-            app.current().document
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn navigation_keeps_in_memory_draft_without_discard() {
         let dir = temp_dir("dirty_guard");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
@@ -3147,15 +3388,14 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_s_returns_save_note_without_advancing() {
-        let dir = temp_dir("save_stay");
+    fn ctrl_s_requests_save_and_next() {
+        let dir = temp_dir("save_next_key");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
         app.handle_event(Event::Key(Key::Char('n')));
         assert!(matches!(
             app.handle_event(Event::Key(Key::Ctrl('s'))),
-            Action::SaveNote
+            Action::SaveAndNext
         ));
-        assert_eq!(app.index, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3180,42 +3420,6 @@ mod tests {
     }
 
 
-    #[test]
-    fn snapshot_link_warnings_resolve_against_issues_root_for_solved() {
-        let root = temp_dir("link_base");
-        let issues = root.join("issues");
-        let solved_issue = issues.join("solved/0005");
-        std::fs::create_dir_all(&solved_issue).unwrap();
-        std::fs::create_dir_all(issues.join("0042/snapshot")).unwrap();
-        std::fs::write(issues.join("0042/snapshot/game_state.json"), "{}").unwrap();
-        let region = |link: &str| {
-            vec![debug::GoldenRegion {
-                number: 1,
-                bounds: [0, 0, 1, 1],
-                status: "bad".to_string(),
-                note: None,
-                linked_snapshot: Some(link.to_string()),
-                reason: None,
-            }]
-        };
-        assert!(
-            snapshot_link_warnings(&solved_issue, &region("0042")).is_empty(),
-            "open linked issue should resolve from a solved fixture"
-        );
-        std::fs::create_dir_all(issues.join("solved/0001/snapshot")).unwrap();
-        std::fs::write(issues.join("solved/0001/snapshot/game_state.json"), "{}").unwrap();
-        let warnings = snapshot_link_warnings(&solved_issue, &region("0001"));
-        assert!(
-            warnings.iter().any(|warning| warning.contains("is solved")),
-            "{warnings:?}"
-        );
-        let warnings = snapshot_link_warnings(&solved_issue, &region("0099"));
-        assert!(
-            warnings.iter().any(|warning| warning.contains("not found")),
-            "{warnings:?}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
     #[test]
     fn good_overlay_masks_bad_region_tint() {
         let (width, height) = (8, 4);
@@ -3261,18 +3465,20 @@ mod tests {
         app.dirty = true;
         let mut out = Vec::new();
         app.draw(&mut out).unwrap();
-        let row9: String = (0..80)
-            .map(|x| app.last.get(&(x, 9)).map(|glyph| glyph.character).unwrap_or(' '))
-            .collect();
-        assert!(
-            row9.starts_with("current"),
-            "stacked pane label was overwritten: {row9:?}"
-        );
+        let label_row = (0..app.term_height)
+            .find(|&y| {
+                (0..80)
+                    .map(|x| app.last.get(&(x, y)).map(|g| g.character).unwrap_or(' '))
+                    .collect::<String>()
+                    .starts_with("current")
+            })
+            .unwrap_or_else(|| panic!("stacked pane label was overwritten:\n{}", (0..app.term_height).map(|y| (0..80).map(|x| app.last.get(&(x,y)).map(|g| g.character).unwrap_or(' ')).collect::<String>()).collect::<Vec<_>>().join("\n")));
+        let _ = label_row;
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn clicking_image_focuses_it_in_open_mode_and_solved_target_supports_regions() {
-        use termion::event::{MouseButton, MouseEvent};
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("open_focus");
         let pane = PaneGeometry {
             origin: (0, 2),
@@ -3309,33 +3515,6 @@ mod tests {
         solved.focus = Focus::Image;
         solved.handle_event(Event::Key(Key::Char('x')));
         assert!(solved.views[0].golden_regions.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    #[test]
-    fn region_edits_refresh_document_warnings() {
-        use termion::event::{MouseButton, MouseEvent};
-        let dir = temp_dir("doc_refresh");
-        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-        app.term_width = 80;
-        app.term_height = 24;
-        app.after_pane = Some(PaneGeometry {
-            origin: (0, 2),
-            crop: Crop {
-                x0: 0,
-                x1: 20,
-                y0: 0,
-                y1: 10,
-            },
-            width: 20,
-            height: 10,
-        });
-        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, 3, 4)));
-        app.handle_event(Event::Mouse(MouseEvent::Release(3, 4)));
-        assert!(
-            app.current().document.contains("region #1 bad is unlinked"),
-            "document pane was not refreshed: {}",
-            app.current().document
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
@@ -3469,27 +3648,36 @@ mod tests {
     }
 
     #[test]
-    fn controls_text_is_context_sensitive_and_responsive() {
+    fn controls_block_lists_all_controls_and_focus_without_truncation() {
         let dir = temp_dir("controls_text");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, true)]);
-        app.term_width = 260;
-        app.focus = Focus::Image;
-        let golden = app.controls_text();
-        assert!(golden.contains("drag:bad"), "{golden}");
-        assert!(golden.contains("R-drag:good mask"), "{golden}");
-        assert!(golden.contains("Ctrl+S:save"), "{golden}");
-        assert!(golden.contains("PgUp/Dn:doc"), "{golden}");
-        app.term_width = 80;
-        let narrow = app.controls_text();
-        assert!(narrow.chars().count() <= 79, "controls overflow: {narrow}");
-        assert!(narrow.contains("Ctrl+S:save"), "{narrow}");
-        assert!(narrow.contains("Ctrl+N/B"), "{narrow}");
-        let mut open = ReviewApp::new(vec![dummy_view(&dir, false)]);
-        open.term_width = 260;
-        open.focus = Focus::Editor;
-        let editor = open.controls_text();
-        assert!(editor.contains("type:note"), "{editor}");
-        assert!(!editor.contains("a:approved flag"), "editor must not advertise image-only 'a': {editor}");
+        for width in [80u16, 120, 200] {
+            app.term_width = width;
+            app.focus = Focus::Image;
+            let lines = app.controls_lines();
+            let joined = lines.join("\n");
+            for label in [
+                "IMAGE FOCUS",
+                "L-drag:bad/move/resize",
+                "Shift-drag:good/force-move",
+                "R-drag:pan",
+                "Ctrl+S:save & next",
+                "Ctrl+N:next",
+                "Ctrl+B:prev",
+                "Ctrl+O:queue",
+                "Ctrl+P:quit",
+                "F2:analysis",
+            ] {
+                assert!(joined.contains(label), "width {width} omitted {label}:\n{joined}");
+            }
+            assert!(!joined.contains("F1"));
+            assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
+        }
+        app.term_width = 120;
+        app.focus = Focus::Editor;
+        let editor = app.controls_lines().join("\n");
+        assert!(editor.contains("NOTE EDITOR FOCUS"));
+        assert!(editor.contains("type:note (editor)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3569,8 +3757,8 @@ mod tests {
     }
 
     #[test]
-    fn good_overlay_masks_bad_and_full_cover_deletes_bad() {
-        use termion::event::{MouseButton, MouseEvent};
+    fn good_regions_are_numbered_anywhere_and_do_not_delete_bad_regions() {
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("good_overlay");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.term_width = 80;
@@ -3586,39 +3774,64 @@ mod tests {
             width: 20,
             height: 10,
         });
-        // Left drag creates [1,1]..[3,3] bad region.
-        let drag = |app: &mut ReviewApp, button, x0, y0, x1, y1| {
-            let tx0 = (2 * x0 + 1) as u16;
-            let ty0 = y0 as u16 + 3;
-            let tx1 = (2 * x1 + 1) as u16;
-            let ty1 = y1 as u16 + 3;
-            app.handle_event(Event::Mouse(MouseEvent::Press(button, tx0, ty0)));
-            app.handle_event(Event::Mouse(MouseEvent::Hold(tx1, ty1)));
-            app.handle_event(Event::Mouse(MouseEvent::Release(tx1, ty1)));
+        let drag = |app: &mut ReviewApp, shift: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
+            let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
+            let (tx0, ty0) = t(x0, y0);
+            let (tx1, ty1) = t(x1, y1);
+            let modifiers = input_decode::Modifiers {
+                shift,
+                ..Default::default()
+            };
+            app.handle_event(InputEvent::Mouse(MouseInput {
+                kind: MouseKind::Press,
+                button: Some(MouseButton::Left),
+                x: tx0,
+                y: ty0,
+                modifiers,
+            }));
+            app.handle_event(InputEvent::Mouse(MouseInput {
+                kind: MouseKind::Hold,
+                button: Some(MouseButton::Left),
+                x: tx1,
+                y: ty1,
+                modifiers,
+            }));
+            app.handle_event(InputEvent::Mouse(MouseInput {
+                kind: MouseKind::Release,
+                button: Some(MouseButton::Left),
+                x: tx1,
+                y: ty1,
+                modifiers,
+            }));
         };
-        drag(&mut app, MouseButton::Left, 1, 1, 3, 3);
+        // Shift-drag on empty space creates a numbered good region anywhere.
+        drag(&mut app, true, 6, 6, 7, 7);
         assert_eq!(app.views[0].golden_regions.len(), 1);
-        // Right-drag a partial good overlay inside the bad region.
-        drag(&mut app, MouseButton::Right, 2, 2, 2, 2);
+        assert_eq!(app.views[0].golden_regions[0].number, 1);
+        assert_eq!(app.views[0].golden_regions[0].status, "good");
+        // Bad region shares the same counter.
+        drag(&mut app, false, 1, 1, 3, 3);
+        assert_eq!(app.views[0].golden_regions[1].number, 2);
+        assert_eq!(app.views[0].golden_regions[1].status, "bad");
+        // Shift-drag starting on empty space can overlap a bad region; both
+        // stay numbered and the bad region is not removed.
+        drag(&mut app, true, 4, 4, 2, 2);
+        assert_eq!(app.views[0].golden_regions.len(), 3);
         assert!(app.views[0]
             .golden_regions
             .iter()
-            .any(|r| r.status == "good" && r.bounds == [2, 2, 2, 2]));
-        assert_eq!(
-            app.views[0]
-                .golden_regions
-                .iter()
-                .filter(|r| r.status == "bad")
-                .count(),
-            1
-        );
-        // Right-drag covering the whole bad region deletes it (and empty cutouts).
-        drag(&mut app, MouseButton::Right, 1, 1, 3, 3);
-        assert!(
-            app.views[0].golden_regions.is_empty(),
-            "fully covered bad region and redundant cutouts should be deleted: {:?}",
-            app.views[0].golden_regions
-        );
+            .any(|r| r.status == "bad" && r.number == 2));
+        assert!(app.views[0]
+            .golden_regions
+            .iter()
+            .any(|r| r.status == "good" && r.number == 3));
+        // Even a fully covered bad region survives normalization.
+        normalize_regions(&mut app.views[0].golden_regions);
+        assert_eq!(app.views[0].golden_regions.len(), 3);
+        assert!(app.views[0]
+            .golden_regions
+            .iter()
+            .any(|r| r.status == "bad" && r.number == 2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3713,7 +3926,7 @@ mod tests {
 
     #[test]
     fn middle_click_deletes_cutout_and_undo_restores_geometry() {
-        use termion::event::{MouseButton, MouseEvent};
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("cutout_undo");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.term_width = 80;
@@ -3724,17 +3937,17 @@ mod tests {
             width: 20,
             height: 10,
         });
-        let drag = |app: &mut ReviewApp, button, x0, y0, x1, y1| {
-            let tx0 = (2 * x0 + 1) as u16;
-            let ty0 = y0 as u16 + 3;
-            let tx1 = (2 * x1 + 1) as u16;
-            let ty1 = y1 as u16 + 3;
-            app.handle_event(Event::Mouse(MouseEvent::Press(button, tx0, ty0)));
-            app.handle_event(Event::Mouse(MouseEvent::Hold(tx1, ty1)));
-            app.handle_event(Event::Mouse(MouseEvent::Release(tx1, ty1)));
+        let drag = |app: &mut ReviewApp, shift: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
+            let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
+            let (tx0, ty0) = t(x0, y0);
+            let (tx1, ty1) = t(x1, y1);
+            let modifiers = input_decode::Modifiers { shift, ..Default::default() };
+            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Press, button: Some(MouseButton::Left), x: tx0, y: ty0, modifiers }));
+            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Hold, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers }));
+            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Release, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers }));
         };
-        drag(&mut app, MouseButton::Left, 1, 1, 3, 3);
-        drag(&mut app, MouseButton::Right, 2, 2, 2, 2);
+        drag(&mut app, false, 1, 1, 3, 3);
+        drag(&mut app, true, 4, 4, 2, 2);
         assert_eq!(app.views[0].golden_regions.len(), 2);
         // Middle click inside the masked area removes the cutout only.
         let tx = 2 * 2 + 1;
@@ -3770,7 +3983,7 @@ mod tests {
 
     #[test]
     fn cutout_can_be_moved_resized_and_deleted() {
-        use termion::event::{MouseButton, MouseEvent};
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("cutout_drag");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.views[0].golden_regions = vec![
@@ -3899,7 +4112,7 @@ mod tests {
                 reason: None,
             },
             debug::GoldenRegion {
-                number: 0,
+                number: 2,
                 bounds: [1, 1, 1, 1],
                 status: "good".to_string(),
                 note: None,
@@ -3913,8 +4126,9 @@ mod tests {
         assert!(doc.contains("Archive approval: approved by tester"), "{doc}");
         assert!(!doc.contains("Approved flag: approved by tester"), "{doc}");
         assert!(doc.contains("=== REGIONS ==="), "{doc}");
-        assert!(doc.contains("#1 bad [1:1:2:2] note: gap"), "{doc}");
-        assert!(doc.contains("good overlay [1:1:1:1]"), "{doc}");
+        assert!(doc.contains("#1 bad [1:1:2:2]"), "{doc}");
+        assert!(!doc.contains("note: gap"), "legacy region metadata is ignored: {doc}");
+        assert!(doc.contains("#2 good [1:1:1:1]"), "{doc}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4110,8 +4324,8 @@ mod tests {
     }
 
     #[test]
-    fn region_click_without_drag_does_not_push_undo_and_metadata_edits_are_undoable() {
-        use termion::event::{MouseButton, MouseEvent};
+    fn region_click_without_drag_does_not_push_undo() {
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("undo_stack");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.views[0].golden_regions.push(debug::GoldenRegion {
@@ -4145,34 +4359,12 @@ mod tests {
         app.handle_event(Event::Key(Key::Char('u')));
         assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 4, 4]);
 
-        app.selected_golden_region = Some(0);
-        app.handle_event(Event::Key(Key::Char('e')));
-        for ch in "note".chars() {
-            app.handle_event(Event::Key(Key::Char(ch)));
-        }
-        app.handle_event(Event::Key(Key::Ctrl('s')));
-        assert_eq!(
-            app.views[0].golden_regions[0].note.as_deref(),
-            Some("note")
-        );
-        assert_eq!(app.views[0].undo_stack.len(), 1);
-        app.handle_event(Event::Key(Key::Char('u')));
-        assert_eq!(app.views[0].golden_regions[0].note, None);
-
-        app.selected_golden_region = Some(0);
-        app.handle_event(Event::Key(Key::Char('e')));
-        for ch in "again".chars() {
-            app.handle_event(Event::Key(Key::Char(ch)));
-        }
-        app.handle_event(Event::Key(Key::Ctrl('s')));
-        app.handle_event(Event::Key(Key::Ctrl('d')));
-        assert!(app.views[0].undo_stack.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn single_cell_region_moves_and_drag_bounds_clamp_to_frame() {
-        use termion::event::{MouseButton, MouseEvent};
+        use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("single_cell_move");
         let mut view = dummy_view(&dir, true);
         let frame = vec![vec![blank_glyph(); 10]; 20];
@@ -4202,6 +4394,9 @@ mod tests {
         app.handle_event(Event::Mouse(MouseEvent::Hold(hx, hy)));
         app.handle_event(Event::Mouse(MouseEvent::Release(hx, hy)));
         assert_eq!(app.views[0].golden_regions[0].bounds, [2, 2, 2, 2]);
+        let (px, py) = ((2 * 2 + 1) as u16, (2 + 3) as u16);
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, px, py)));
+        assert!(matches!(app.gesture, Some(Gesture::Region(RegionDrag::Move { .. }))));
         app.update_region_drag(100, 100);
         let bounds = app.views[0].golden_regions[0].bounds;
         assert!(bounds[0] <= 9 && bounds[2] <= 9, "{bounds:?}");
@@ -4214,7 +4409,7 @@ mod tests {
         let dir = temp_dir("cycle_good");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.views[0].golden_regions.push(debug::GoldenRegion {
-            number: 0,
+            number: 1,
             bounds: [1, 1, 2, 2],
             status: "good".to_string(),
             note: None,
@@ -4224,7 +4419,7 @@ mod tests {
         app.focus = Focus::Image;
         app.handle_event(Event::Key(Key::Char(']')));
         let message = app.message.clone().unwrap_or_default();
-        assert!(message.contains("good overlay 1/1"), "{message}");
+        assert!(message.contains("#1 good (1/1)"), "{message}");
         assert!(!message.contains("#0"), "{message}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4243,46 +4438,6 @@ mod tests {
         app.notify("dragging", MessageLevel::Info);
         app.handle_event(Event::Mouse(MouseEvent::Hold(1, 1)));
         assert_eq!(app.message.as_deref(), Some("dragging"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn form_modals_wrap_notes_and_draw_a_real_cursor() {
-        let dir = temp_dir("modal_form");
-        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-        app.views[0].golden_regions.push(debug::GoldenRegion {
-            number: 1,
-            bounds: [1, 1, 2, 2],
-            status: "bad".to_string(),
-            note: None,
-            linked_snapshot: None,
-            reason: None,
-        });
-        app.term_width = 80;
-        app.term_height = 24;
-        app.focus = Focus::Image;
-        app.selected_golden_region = Some(0);
-        app.handle_event(Event::Key(Key::Char('e')));
-        for _ in 0..90 {
-            app.handle_event(Event::Key(Key::Char('a')));
-        }
-        app.dirty = true;
-        let mut out = Vec::new();
-        app.draw(&mut out).unwrap();
-        assert!(app
-            .last
-            .values()
-            .any(|glyph| glyph.bg_color == EDITOR_COLORS.cursor_bg));
-        let screen: String = (0..app.term_height)
-            .map(|y| {
-                (0..app.term_width)
-                    .map(|x| app.last.get(&(x, y)).map(|g| g.character).unwrap_or(' '))
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(screen.contains("Tab: switch field"), "{screen}");
-        assert!(screen.contains("Region note:"), "{screen}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4380,6 +4535,686 @@ mod tests {
         assert_eq!(open.mode, ReviewMode::Open);
         assert_eq!(open.targets, vec!["0053", "0054"]);
         assert!(matches!(parse_args(&["--help".to_string()]).unwrap(), ParsedCli::Help));
+    }
+
+
+    fn make_note_fixture(base: &Path, number: &str, solved: bool) -> SnapshotView {
+        let root = base.join(number);
+        std::fs::create_dir_all(root.join("snapshot")).unwrap();
+        std::fs::write(root.join("notes.md"), "# old\n").unwrap();
+        let mut view = dummy_view(&root, solved);
+        view.number = number.to_string();
+        view.kind = SnapshotKind::SelfSnapshot;
+        view
+    }
+
+    fn square_term(app: &ReviewApp, sx: i32, sy: i32) -> (u16, u16) {
+        let pane = app.after_pane.as_ref().expect("pane geometry after draw");
+        let local_x = (2 * sx) as usize - pane.crop.x0;
+        let local_y = sy as usize - pane.crop.y0;
+        (
+            pane.origin.0 + local_x as u16 + 1,
+            pane.origin.1 + local_y as u16 + 1,
+        )
+    }
+
+    #[test]
+    fn harness_ctrl_s_redraws_confirms_and_advances() {
+        let base = temp_dir("harness_save_next");
+        let first = make_note_fixture(&base, "0001", false);
+        let second = make_note_fixture(&base, "0002", false);
+        let mut app = ReviewApp::new(vec![first, second]);
+        app.base_dir = Some(base.clone());
+        app.focus = Focus::Editor;
+        let mut session = TestSession::new(app, 100, 30);
+        for ch in "note".chars() {
+            session.key_char(ch);
+        }
+        assert!(session.screen_contains("DIRTY(note)"), "{}", session.screen_text());
+        let frames_before = session.frames;
+        let (outcomes, exit) = session.key_ctrl('s');
+        assert!(!exit);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(session.app.index, 1, "Ctrl+S should advance to the next snapshot");
+        assert!(session.frames > frames_before, "Ctrl+S must draw immediately");
+        let screen = session.screen_text();
+        assert!(screen.contains("saved #0001: 4-char note -> open"), "{screen}");
+        assert!(screen.contains("Snapshot 0002"), "{screen}");
+        assert!(screen.contains("clean"), "{screen}");
+        assert_eq!(session.last_result(), Some("saved #0001: 4-char note -> open"));
+        let notes = std::fs::read_to_string(base.join("0001/notes.md")).unwrap();
+        assert!(notes.contains("note"), "{notes}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn harness_focus_gating_prevents_letter_hotkeys_from_eating_note_text() {
+        let dir = temp_dir("harness_focus");
+        let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        let mut session = TestSession::new(app, 100, 30);
+        // Golden mode starts in image focus: 'a' toggles the approved flag.
+        session.key_char('a');
+        assert!(session.screen_contains("flag:false"), "{}", session.screen_text());
+        // Tab moves to editor; 'a' must edit the note, not toggle the flag.
+        session.key(Key::Char('\t'));
+        session.key_char('a');
+        assert_eq!(session.app.editor.text(), "a");
+        assert_eq!(session.app.current_approved(), false);
+        assert!(session.screen_contains("flag:false"), "{}", session.screen_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mouse_hold_events_are_coalesced_consecutively() {
+        let events = vec![
+            InputEvent::from(Event::Mouse(MouseEvent::Press(MouseButton::Left, 1, 1))),
+            InputEvent::from(Event::Mouse(MouseEvent::Hold(2, 2))),
+            InputEvent::from(Event::Mouse(MouseEvent::Hold(3, 3))),
+            InputEvent::from(Event::Mouse(MouseEvent::Hold(4, 4))),
+            InputEvent::Key(Key::Esc),
+            InputEvent::from(Event::Mouse(MouseEvent::Hold(5, 5))),
+            InputEvent::from(Event::Mouse(MouseEvent::Hold(6, 6))),
+        ];
+        let coalesced = coalesce_input_events(events);
+        assert_eq!(coalesced.len(), 4, "{coalesced:?}");
+        assert!(matches!(coalesced[0], InputEvent::Mouse(MouseInput { kind: MouseKind::Press, .. })));
+        assert!(matches!(coalesced[1], InputEvent::Mouse(MouseInput { kind: MouseKind::Hold, x: 4, y: 4, .. })));
+        assert!(matches!(coalesced[2], InputEvent::Key(Key::Esc)));
+        assert!(matches!(coalesced[3], InputEvent::Mouse(MouseInput { kind: MouseKind::Hold, x: 6, y: 6, .. })));
+    }
+
+    #[test]
+    fn shift_drag_creates_numbered_good_region_and_right_drag_pans() {
+        let dir = temp_dir("harness_gesture");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 20]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+        let from = square_term(&session.app, 2, 5);
+        let to = square_term(&session.app, 4, 6);
+        session.drag_with_modifiers(
+            MouseButton::Left,
+            from,
+            to,
+            input_decode::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        let regions = &session.app.current().golden_regions;
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].status, "good");
+        assert_eq!(regions[0].number, 1);
+
+        // Plain click on empty space does not create a region.
+        let empty = square_term(&session.app, 8, 9);
+        session.click(empty.0, empty.1);
+        assert_eq!(session.app.current().golden_regions.len(), 1);
+
+        // Right-drag pans the shared viewport; Esc resets it.
+        let crop_before = session.app.after_pane.as_ref().unwrap().crop;
+        let p0 = square_term(&session.app, 5, 8);
+        let p1 = square_term(&session.app, 5, 5);
+        session.mouse(MouseEvent::Press(MouseButton::Right, p0.0, p0.1));
+        session.mouse(MouseEvent::Hold(p1.0, p1.1));
+        session.mouse(MouseEvent::Release(p1.0, p1.1));
+        assert_ne!(session.app.pan, (0, 0));
+        let crop_after = session.app.after_pane.as_ref().unwrap().crop;
+        assert_ne!(crop_before.y0, crop_after.y0, "pan did not move the crop");
+        session.key(Key::Esc);
+        assert_eq!(session.app.pan, (0, 0));
+        assert!(session.screen_contains("view pan reset"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corner_edge_interior_and_shift_force_move_rules() {
+        let dir = temp_dir("harness_hit_rules");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 10]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        view.golden_regions.push(debug::GoldenRegion {
+            number: 1,
+            bounds: [1, 1, 5, 5],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        });
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 40);
+        // Interior drag moves.
+        let interior = square_term(&session.app, 3, 3);
+        let moved = square_term(&session.app, 4, 3);
+        session.drag(MouseButton::Left, interior, moved);
+        assert_eq!(session.app.current().golden_regions[0].bounds, [2, 1, 6, 5]);
+        // Corner drag resizes both axes.
+        let corner = square_term(&session.app, 2, 1);
+        let corner_to = square_term(&session.app, 1, 0);
+        session.drag(MouseButton::Left, corner, corner_to);
+        assert_eq!(session.app.current().golden_regions[0].bounds, [1, 0, 6, 5]);
+        // Edge drag resizes only that axis.
+        let edge = square_term(&session.app, 6, 3);
+        let edge_to = square_term(&session.app, 7, 3);
+        session.drag(MouseButton::Left, edge, edge_to);
+        assert_eq!(session.app.current().golden_regions[0].bounds, [1, 0, 7, 5]);
+        // Shift-drag on a corner force-moves instead of resizing.
+        let corner2 = square_term(&session.app, 1, 0);
+        let move_to = square_term(&session.app, 2, 1);
+        session.drag_with_modifiers(
+            MouseButton::Left,
+            corner2,
+            move_to,
+            input_decode::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(session.app.current().golden_regions[0].bounds, [2, 1, 8, 6]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_only_drags_reuse_metrics_cache_while_region_moves_invalidate_it() {
+        let dir = temp_dir("harness_metrics_cache");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 10]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 40);
+        let initial = session.app.metrics_computations;
+        let start = square_term(&session.app, 2, 2);
+        let end = square_term(&session.app, 4, 4);
+        session.mouse(MouseEvent::Press(MouseButton::Left, start.0, start.1));
+        session.mouse(MouseEvent::Hold(end.0, end.1));
+        assert_eq!(
+            session.app.metrics_computations, initial,
+            "creation preview must not recompute full-frame metrics"
+        );
+        session.mouse(MouseEvent::Release(end.0, end.1));
+        assert!(session.app.metrics_computations > initial, "commit invalidates metrics");
+
+        let after_create = session.app.metrics_computations;
+        let move_from = square_term(&session.app, 2, 2);
+        let move_to = square_term(&session.app, 3, 2);
+        session.mouse(MouseEvent::Press(MouseButton::Left, move_from.0, move_from.1));
+        session.mouse(MouseEvent::Hold(move_to.0, move_to.1));
+        assert!(
+            session.app.metrics_computations > after_create,
+            "region move changes diff classification and invalidates metrics"
+        );
+        session.mouse(MouseEvent::Release(move_to.0, move_to.1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn structured_document_styles_sections_preserves_indent_and_collapses_analysis() {
+        let base = temp_dir("harness_document");
+        let root = base.join("0001");
+        let snapshot = root.join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("screen.txt"), cell_text('A')).unwrap();
+        std::fs::write(
+            snapshot.join("review.json"),
+            r#"{"kind":"self_snapshot","approved":false,"regions":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("notes.md"),
+            "# Heading\n  indented note line\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("analysis.md"), "LLM BODY line\nsecond line\n").unwrap();
+        let mut view = load_view(&root).unwrap();
+        refresh_view_document(&mut view);
+        assert!(view.document_lines.iter().any(|line| line.style == DocStyle::Header));
+        assert!(view.document_lines.iter().any(|line| line.style == DocStyle::NoteHeading));
+        assert!(!view.document.contains("LLM BODY"));
+        let wrapped = wrap_document_lines(&view.document_lines, 20);
+        assert!(
+            wrapped.iter().any(|line| line.text.starts_with("  indented")),
+            "leading indentation must survive wrapping: {wrapped:?}"
+        );
+        let app = ReviewApp::new(vec![view]);
+        let mut session = TestSession::new(app, 120, 40);
+        let screen = session.screen_text();
+        assert!(screen.contains("=== STATUS ==="), "{screen}");
+        assert!(screen.contains("SNAPSHOT NOTES"), "{screen}");
+        assert!(screen.contains("LLM ANALYSIS"), "{screen}");
+        assert!(!screen.contains("LLM BODY"), "{screen}");
+        session.key(Key::F(2));
+        assert!(session.screen_contains("LLM BODY"), "{}", session.screen_text());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+
+    #[test]
+    fn escape_cancels_an_active_region_gesture_without_quitting() {
+        let dir = temp_dir("harness_drag_cancel");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 10]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 40);
+        let start = square_term(&session.app, 1, 1);
+        let end = square_term(&session.app, 4, 4);
+        session.mouse(MouseEvent::Press(MouseButton::Left, start.0, start.1));
+        session.mouse(MouseEvent::Hold(end.0, end.1));
+        assert!(session.app.gesture.is_some());
+        let (_, exit) = session.key(Key::Esc);
+        assert!(!exit, "Escape during a drag must not quit");
+        assert!(session.app.gesture.is_none());
+        assert!(session.app.current().golden_regions.is_empty());
+        assert!(session.screen_contains("drag cancelled"), "{}", session.screen_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn escape_cancels_region_drag_restoring_geometry_and_right_drag_pan() {
+        let dir = temp_dir("harness_drag_cancel_restore");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 20]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        view.golden_regions.push(debug::GoldenRegion {
+            number: 1,
+            bounds: [2, 4, 6, 7],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        });
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+        let from = square_term(&session.app, 4, 5);
+        let to = square_term(&session.app, 5, 6);
+        session.mouse(MouseEvent::Press(MouseButton::Left, from.0, from.1));
+        session.mouse(MouseEvent::Hold(to.0, to.1));
+        assert_ne!(session.app.current().golden_regions[0].bounds, [2, 4, 6, 7]);
+        let (_, exit) = session.key(Key::Esc);
+        assert!(!exit, "Esc while cancelling a drag must not quit");
+        assert_eq!(session.app.current().golden_regions[0].bounds, [2, 4, 6, 7]);
+        assert!(session.app.current().undo_stack.is_empty(), "cancelled drag must not leave undo");
+        assert!(session.screen_contains("drag cancelled"), "{}", session.screen_text());
+
+        // Right-drag in progress: Esc cancels the gesture and resets pan.
+        let p0 = square_term(&session.app, 5, 8);
+        let p1 = square_term(&session.app, 5, 5);
+        session.mouse(MouseEvent::Press(MouseButton::Right, p0.0, p0.1));
+        session.mouse(MouseEvent::Hold(p1.0, p1.1));
+        assert!(session.app.pan != (0, 0), "right-drag should pan before Esc");
+        let (_, exit) = session.key(Key::Esc);
+        assert!(!exit);
+        assert!(session.app.gesture.is_none());
+        assert_eq!(session.app.pan, (0, 0));
+        assert!(session.screen_contains("view pan reset"), "{}", session.screen_text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_by_one_and_thin_region_edges_drag_without_quiet_resizes() {
+        let dir = temp_dir("harness_thin_regions");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 20]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        view.golden_regions = vec![
+            debug::GoldenRegion {
+                number: 1,
+                bounds: [2, 2, 2, 6],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            },
+            debug::GoldenRegion {
+                number: 2,
+                bounds: [5, 5, 5, 5],
+                status: "good".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            },
+        ];
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+        // A one-column region's middle edge has no horizontal interior room,
+        // so it drags/moves instead of resizing.
+        let edge = square_term(&session.app, 2, 4);
+        let edge_to = square_term(&session.app, 3, 4);
+        session.drag(MouseButton::Left, edge, edge_to);
+        assert_eq!(session.app.current().golden_regions[0].bounds, [3, 2, 3, 6]);
+        // A 1x1 region moves by default even when grabbed on its only cell.
+        let single = square_term(&session.app, 5, 5);
+        let single_to = square_term(&session.app, 6, 6);
+        session.drag(MouseButton::Left, single, single_to);
+        assert_eq!(session.app.current().golden_regions[1].bounds, [6, 6, 6, 6]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drag_threshold_and_pointer_capture_clamp_release_commit() {
+        let dir = temp_dir("harness_pointer_capture");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 20]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+
+        // Press + hold + release on the starting cell creates nothing.
+        let start = square_term(&session.app, 2, 5);
+        session.mouse(MouseEvent::Press(MouseButton::Left, start.0, start.1));
+        session.mouse(MouseEvent::Hold(start.0, start.1));
+        session.mouse(MouseEvent::Release(start.0, start.1));
+        assert!(session.app.current().golden_regions.is_empty());
+
+        // Drag past the pane edge: pointer capture clamps to the crop edge and
+        // release commits the same clamped rectangle as the preview.
+        session.mouse(MouseEvent::Press(MouseButton::Left, start.0, start.1));
+        session.mouse(MouseEvent::Hold(119, 29));
+        let preview = match session.app.gesture {
+            Some(Gesture::Create { anchor, current, .. }) => [anchor.0, anchor.1, current.0, current.1],
+            other => panic!("expected active create gesture, got {other:?}"),
+        };
+        session.mouse(MouseEvent::Release(119, 29));
+        let regions = &session.app.current().golden_regions;
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].bounds, preview);
+        let crop = session.app.after_pane.as_ref().unwrap().crop;
+        let max_sx = ((crop.x1.saturating_sub(1)) / 2) as i32;
+        let max_sy = crop.y1.saturating_sub(1) as i32;
+        assert_eq!([regions[0].bounds[2], regions[0].bounds[3]], [max_sx, max_sy]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inactive_pane_is_strongly_dimmed_by_focus() {
+        let dir = temp_dir("harness_focus_dim");
+        let mut view = dummy_view(&dir, true);
+        let cell = Glyph::new('X', RGB8::new(220, 220, 220), RGB8::new(60, 70, 120));
+        let frame = vec![vec![cell; 20]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+        let pane = session.app.after_pane.as_ref().unwrap();
+        let image_xy = (pane.origin.0 + 2, pane.origin.1 + 2);
+        let editor = session.app.editor_rect();
+        assert_eq!(session.app.focus, Focus::Image);
+        let image_focused = *session.cells().get(&image_xy).unwrap();
+        let editor_dimmed = *session.cells().get(&(editor.x + 3, editor.y + 3)).unwrap();
+
+        session.key(Key::Char('\t'));
+        assert_eq!(session.app.focus, Focus::Editor);
+        assert!(session.screen_contains("NOTE EDITOR FOCUS"), "{}", session.screen_text());
+        let image_dimmed = *session.cells().get(&image_xy).unwrap();
+        let editor_focused = *session.cells().get(&(editor.x + 3, editor.y + 3)).unwrap();
+        assert_ne!(image_dimmed, image_focused, "inactive image pane must change style");
+        assert_ne!(editor_dimmed, editor_focused, "active editor must brighten");
+        let luminance = |glyph: &Glyph| {
+            glyph.bg_color.r as u32 + glyph.bg_color.g as u32 + glyph.bg_color.b as u32
+        };
+        assert!(luminance(&image_dimmed) < luminance(&image_focused));
+        assert!(luminance(&editor_focused) > luminance(&editor_dimmed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn key_for_command(command: keymap::Command) -> Key {
+        use keymap::Command;
+        match command {
+            Command::Quit => Key::Esc,
+            Command::SaveAndNext => Key::Ctrl('s'),
+            Command::Next => Key::Ctrl('n'),
+            Command::Previous => Key::Ctrl('b'),
+            Command::ToggleAlternate => Key::Ctrl('r'),
+            Command::Queue => Key::Ctrl('o'),
+            Command::NewGame => Key::Ctrl('k'),
+            Command::NewSelf => Key::Ctrl('t'),
+            Command::ClearDraft => Key::Ctrl('d'),
+            Command::Focus => Key::Char('\t'),
+            Command::ToggleApproved => Key::Char('a'),
+            Command::ToggleOverlay => Key::Char('m'),
+            Command::DeleteRegion => Key::Char('x'),
+            Command::CyclePrev => Key::Char('['),
+            Command::CycleNext => Key::Char(']'),
+            Command::Undo => Key::Char('u'),
+            Command::PageUp => Key::PageUp,
+            Command::PageDown => Key::PageDown,
+            Command::ToggleAnalysis => Key::F(2),
+        }
+    }
+
+    fn exercise_command(command: keymap::Command) {
+        use keymap::Command;
+        let dir = temp_dir(&format!("cmd_{command:?}"));
+        let key = key_for_command(command);
+        match command {
+            Command::Quit => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                let (_, exit) = session.key(key);
+                assert!(exit, "Quit command must exit when clean");
+            }
+            Command::SaveAndNext => {
+                let first = make_note_fixture(&dir, "0001", false);
+                let second = make_note_fixture(&dir, "0002", false);
+                let mut app = ReviewApp::new(vec![first, second]);
+                app.base_dir = Some(dir.clone());
+                app.focus = Focus::Editor;
+                let mut session = TestSession::new(app, 100, 30);
+                for ch in "x".chars() {
+                    session.key_char(ch);
+                }
+                let (outcomes, exit) = session.key(key);
+                assert!(!exit);
+                assert_eq!(outcomes.len(), 1);
+                assert_eq!(session.app.index, 1);
+                assert!(session.screen_contains("saved #0001"));
+            }
+            Command::Next | Command::Previous => {
+                let mut app = ReviewApp::new_golden(vec![
+                    dummy_view(&dir, true),
+                    dummy_view(&dir, true),
+                ]);
+                if command == Command::Previous {
+                    app.index = 1;
+                }
+                let mut session = TestSession::new(app, 100, 30);
+                let (_, exit) = session.key(key);
+                assert!(!exit);
+                let expected = if command == Command::Next { 1 } else { 0 };
+                assert_eq!(session.app.index, expected);
+            }
+            Command::ToggleAlternate => {
+                let a = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+                let b = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+                let mut view = dummy_view(&dir, true);
+                view.candidate = vec![vec![b; 2]; 2];
+                view.after = vec![vec![a; 2]; 2];
+                view.approval.archived = Some(vec![vec![a; 2]; 2]);
+                let app = ReviewApp::new_golden(vec![view]);
+                let mut session = TestSession::new(app, 100, 30);
+                assert!(!session.app.alternate_reference);
+                session.key(key);
+                assert!(session.app.alternate_reference);
+            }
+            Command::Queue => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert!(session.app.queue_overlay.is_some());
+                assert!(session.screen_contains("Review queue"));
+            }
+            Command::NewGame => {
+                let mut view = dummy_view(&dir, false);
+                view.game_state_text = Some("{}".to_string());
+                let mut app = ReviewApp::new(vec![view]);
+                app.base_dir = Some(dir.clone());
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert_eq!(session.app.views.len(), 2);
+                assert!(session.app.current().in_memory);
+            }
+            Command::NewSelf => {
+                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                app.base_dir = Some(dir.clone());
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert_eq!(session.app.views.len(), 2);
+                assert_eq!(session.app.current().kind, SnapshotKind::SelfSnapshot);
+            }
+            Command::ClearDraft => {
+                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                app.base_dir = Some(dir.clone());
+                app.focus = Focus::Editor;
+                let mut session = TestSession::new(app, 100, 30);
+                session.key_char('x');
+                assert!(session.app.note_dirty());
+                session.key(key);
+                assert_eq!(session.app.editor.text(), "");
+                assert!(!session.app.note_dirty());
+            }
+            Command::Focus => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                assert_eq!(session.app.focus, Focus::Image);
+                session.key(key);
+                assert_eq!(session.app.focus, Focus::Editor);
+            }
+            Command::ToggleApproved => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                assert!(session.app.current_approved());
+                session.key(key);
+                assert!(!session.app.current_approved());
+            }
+            Command::ToggleOverlay => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                assert!(session.app.overlay_on);
+                session.key(key);
+                assert!(!session.app.overlay_on);
+            }
+            Command::DeleteRegion => {
+                let mut view = dummy_view(&dir, true);
+                view.golden_regions.push(debug::GoldenRegion {
+                    number: 1,
+                    bounds: [1, 1, 2, 2],
+                    status: "bad".to_string(),
+                    note: None,
+                    linked_snapshot: None,
+                    reason: None,
+                });
+                let mut app = ReviewApp::new_golden(vec![view]);
+                app.selected_golden_region = Some(0);
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert!(session.app.current().golden_regions.is_empty());
+            }
+            Command::CyclePrev | Command::CycleNext => {
+                let mut view = dummy_view(&dir, true);
+                for number in [1, 2] {
+                    view.golden_regions.push(debug::GoldenRegion {
+                        number,
+                        bounds: [number as i32, 1, number as i32 + 1, 2],
+                        status: "bad".to_string(),
+                        note: None,
+                        linked_snapshot: None,
+                        reason: None,
+                    });
+                }
+                let app = ReviewApp::new_golden(vec![view]);
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                let expected = if command == Command::CycleNext { 0 } else { 1 };
+                assert_eq!(session.app.selected_golden_region, Some(expected));
+            }
+            Command::Undo => {
+                let mut view = dummy_view(&dir, true);
+                view.golden_regions.push(debug::GoldenRegion {
+                    number: 1,
+                    bounds: [2, 2, 5, 5],
+                    status: "bad".to_string(),
+                    note: None,
+                    linked_snapshot: None,
+                    reason: None,
+                });
+                let mut app = ReviewApp::new_golden(vec![view]);
+                app.push_region_undo();
+                app.current_mut().golden_regions[0].bounds = [1, 1, 4, 4];
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert_eq!(session.app.current().golden_regions[0].bounds, [2, 2, 5, 5]);
+            }
+            Command::PageUp | Command::PageDown => {
+                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                app.term_width = 100;
+                app.term_height = 30;
+                app.current_mut().document = (0..100)
+                    .map(|line| format!("line {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let max = app.document_max_scroll();
+                app.document_scroll = if command == Command::PageDown { 0 } else { max };
+                let before = app.document_scroll;
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                if command == Command::PageDown {
+                    assert!(session.app.document_scroll > before);
+                } else {
+                    assert!(session.app.document_scroll < before);
+                }
+            }
+            Command::ToggleAnalysis => {
+                let mut view = dummy_view(&dir, true);
+                std::fs::write(dir.join("analysis.md"), "LLM BODY\n").unwrap();
+                refresh_view_document(&mut view);
+                assert!(!view.analysis_expanded);
+                let app = ReviewApp::new_golden(vec![view]);
+                let mut session = TestSession::new(app, 120, 40);
+                session.key(key);
+                assert!(session.app.current().analysis_expanded);
+                assert!(session.screen_contains("LLM BODY"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_keymap_command_has_an_observable_dispatch_effect() {
+        for command in keymap::ALL_COMMANDS {
+            exercise_command(*command);
+        }
+    }
+
+
+    #[test]
+    fn noop_mouse_holds_do_not_trigger_redraws() {
+        let dir = temp_dir("harness_noop_hold");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 10]; 20];
+        view.candidate = frame.clone();
+        view.after = frame;
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 40);
+        let start = square_term(&session.app, 2, 2);
+        session.mouse(MouseEvent::Press(MouseButton::Left, start.0, start.1));
+        let frames = session.frames;
+        // Same-cell Hold is a no-op and must not redraw.
+        session.mouse(MouseEvent::Hold(start.0, start.1));
+        assert_eq!(session.frames, frames, "no-op hold redrew");
+        // Moving to another cell changes the preview and redraws once.
+        let moved = square_term(&session.app, 3, 2);
+        session.mouse(MouseEvent::Hold(moved.0, moved.1));
+        assert_eq!(session.frames, frames + 1, "preview move did not redraw");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

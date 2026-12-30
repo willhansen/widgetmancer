@@ -1,0 +1,34 @@
+Snapshot 9001 [SOLVED | clean | focus:image | flag:true | ref=approved | Δ0 | diff g0 k0]
+approved = current                                                              + snapshot context --------------------+
+# *        . *  +       *        + * .        *   +      * #                    |=== STATUS ===                        |
+#   *    .     +      .   *     +  . *          *+         #                    |Status: SOLVED; current render matches|
+#     *.      +  *  .       *  + .     *      . + *        #                    |approved                              |
+#    .  *    +    .*          +.         *  .  +    *    . #                    |Approved flag: true                   |
+#  .      * +   .    *       +  *         .*  +       *.   #                    |Archive approval: approved by         |
+#*         +* .        *   .+     * 1:G .    +       .  *  #                    |ui-review (approved by ui-review on   |
+#  *      + . *          * +        * .     +  *   .      *#                    |2026-01-01)                           |
+#    *   +.     *      .  +*        . *    +     *         #                    |Reference: approved                   |
+#      *+         *  .   +   *    .     * +    .   *       #                    |                                      |
+#     .+ *         .*   +      *.        +*  .       *    +#                    |=== SNAPSHOT NOTES (notes.md) ===     |
+#   . +    *     .    *+      .  *      +  .*          *.+ #                    |(no notes)                            |
+# *  +       * .      + *   .      *   + .    *       . +* #                    |                                      |
+#   +        . *     +    *          *+.        *   .  +   #                    |                                      |
+#  +  *    .     *  +   .   *        + *          *   +    #                    |                                      |
+# +     *.         +  .       *    .+    *      .   *+     #                    |                                      |
+#+     .  *       + .*          *. +       *  .     + *    #                    +--------------------------------------+
++ snapshot note (Tab to edit) -----------------------------------------------------------------------------------------+
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
+|                                                                                                                      |
++----------------------------------------------------------------------------------------------------------------------+
+ legend: red bad region  green good region  cyan drag  yellow selected
+ IMAGE FOCUS  Tab:focus  Ctrl+S:save & next  Ctrl+N:next  Ctrl+B:prev  Ctrl+O:queue  Ctrl+P:quit  Esc:cancel/reset/quit
+ PgUp/Dn:scroll   Ctrl+D:clear draft   L-drag:bad/move/resize   Shift-drag:good/force-move   R-drag:pan   M-click:delete
+ type:note (editor)   x/Delete:delete   u:undo   [/]:select   a:approved flag   m:overlay   Ctrl+R:alt ref
+ Ctrl+K:new game   Ctrl+T:self snapshot   F2:analysis

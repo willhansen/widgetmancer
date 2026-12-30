@@ -9,6 +9,60 @@ Newest first.
 
 ---
 
+---
+
+## 2026-12-30 — Streamline snapshot review interactions and add UI state QA
+
+### tooling: streamline snapshot review interactions and add named UI state QA
+
+- Region model: bad and good regions share one stable number sequence and are never auto-deleted; good regions can be drawn anywhere and mask overlapping bad areas for diff classification only. Legacy region note/link metadata is read-compatible but ignored by the UI, and numbered regions replace metadata/notes/links in the document.
+- Gestures: behavior is chosen at mousedown with a leave-start-cell threshold: corners always resize, interiors move, edges resize unless the relevant dimension has no interior, and 1x1 moves; Shift-drag on a region force-moves, Shift-drag on empty creates a good region; pointer capture clamps outside-pane motion and release commits the preview; Esc cancels/restores geometry and undo; middle-click deletes.
+- Pan/focus/controls: right-drag pans the shared crop (clamped, per-session, reset by Esc, navigating to a new session, and approval), inactive panes are strongly dimmed, F1 help/region-edit modals are removed, and the compact always-visible controls block wraps every control from the keymap registry while image-only letters cannot fire in note focus.
+- Input: added `game::input_decode`, a raw stdin byte/SGR decoder used by the review TUI reader thread so right-button motion and Shift/Ctrl/Alt modifier bits survive (Termion 2 drops them), with key/escape/UTF-8 coverage.
+- QA/docs: added deterministic named UI state snapshots (`crates/game/tests/ui_states/`) with `snapshot_review ui-states list|show|verify|bless`, human approval metadata and stale-approval detection; wrote `docs/SNAPSHOT_REVIEW_UI.md` and updated README/snapshot-review docs/testing plan.
+- Tests: workspace tests pass (`cargo test --workspace --features game/debug-tools`), UI state verify passes, `./snapshot-tool verify-issues` all 46 fixtures OK; added acceptance/harness/PTY tests for shared numbering, Shift good creation, right-drag SGR pan/reset, hit rules, threshold, pointer capture, Esc restore, focus dimming, controls block, and decoder parsing.
+
+## 2026-12-30 — Add dispatch/hotkey coverage, gesture cancellation, and PTY smoke tests
+
+### tooling: add dispatch/hotkey coverage, gesture cancellation, and PTY smoke tests
+
+- Refactored mouse interaction into an explicit `Gesture::{Create, Region}` state and added `Esc` to cancel an active drag without quitting.
+- Added exhaustive dispatch-effect tests for every keymap command via the in-process harness; keymap table now exposes `ALL_COMMANDS` and the test verifies coverage.
+- Expanded PTY tests with real key sequences for F1 help, F2 analysis expansion, queue filter/jump keys, right-drag mask persistence, and quit-prompt cancel/discard; semantic screen parsing is used for assertions.
+- Added a deterministic harness assertion that same-cell mouse holds do not redraw while preview moves redraw once.
+- Documented the termion right-button motion limitation (right-button Hold events are dropped; release coordinates still define masks) and updated docs for gesture cancellation.
+
+---
+
+## 2026-12-30 — Add snapshot review test harness, keymap contract, structured UI, and interaction fixes
+
+### tooling: add snapshot review test harness and implement layered interaction fixes
+
+- Documented the layered testing plan in `docs/SNAPSHOT_REVIEW_TESTING.md`: in-process event-loop harness, keymap/dispatch contract, layout-level gesture matrix, focused PTY integration with semantic screen parsing, deterministic performance assertions, and borrowed game-test patterns.
+- Added `snapshot_review/harness.rs` (`TestSession`) driving the same `process_event` + draw path as the TUI; `Ctrl+S` now redraws immediately, shows a persistent save confirmation, and saves/submits-and-advances (staying on the last fixture). Removed the overloaded modal `Ctrl+S` (region metadata applies on Enter).
+- Introduced a single keymap/command registry in `keymap.rs` used by dispatch, controls, `F1` help overlay, and `--help`; controls show only primary actions and indicate omissions with `…+N(F1)`.
+- Improved region gestures: preview-only drags reuse cached metrics, no-op holds/releases stop redrawing, right-drag masks show live valid/invalid colour/feedback, `1×1` regions move, and state revision invalidates metrics on geometry changes.
+- Added input batching/mouse `Hold` coalescing (matching the game loop), a structured/styled context document with preserved indentation and collapsible `F2` LLM analysis, and a simpler title.
+- Extended the PTY harness with a semantic virtual-screen parser, wait-for-quiet, and resize support; added PTY tests for Ctrl+S redraw/confirmation, focus-dependent `a`, and resize; added keymap contract, harness, gesture, cache, coalescing, and structured-document unit tests.
+
+---
+
+## 2026-12-30 — Replace blanket pre-fix regression-test rule with change-specific evidence
+
+### docs(agents): replace blanket pre-fix regression-test rule with change-specific evidence
+
+- Scoped regression-test expectations by change type: bug fixes require a
+  meaningful pre-fix failure for the bug's own assertion; refactors are
+  green-to-green with component tests; new features/UX changes use
+  acceptance/invariant/PTY/semantic screen tests and only optionally a
+  mutation-based failure check; performance uses deterministic structural
+  assertions instead of wall-clock thresholds.
+- Clarified that tests should exercise the user-visible event -> effect ->
+  draw path when the risk is in the loop or renderer, while retaining the
+  two-sided snapshot fixture check for captured render bugs.
+
+---
+
 ## 2026-12-30 — Split snapshot_review into modules, unify queue/approval, add derived cache
 
 ### tooling: split snapshot_review into modules and unify the review model

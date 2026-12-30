@@ -3,7 +3,8 @@
 //! Types and functions here are free of terminal/rendering state so the store,
 //! renderer, keymap, and TUI all read the same fixture model.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 use game::game::snapshot::debug;
 use game::review_ui::TextBuffer;
@@ -12,6 +13,7 @@ use terminal_rendering::glyph::Glyph;
 use crate::store::snapshot_note_path;
 
 /// What happened to one issue's note.
+#[derive(Clone, Debug)]
 pub(crate) enum NoteOutcome {
     Appended { number: String, path: PathBuf, chars: usize },
     Skipped { number: String },
@@ -142,9 +144,6 @@ pub(crate) struct SnapshotView {
     /// Whether `notes.md`/`issue.md` currently has non-whitespace content;
     /// cached so auto-approved checks do not touch the filesystem every event.
     pub(crate) has_persisted_note: bool,
-    /// Cached region warnings for the current draft, refreshed with the
-    /// document whenever regions change.
-    pub(crate) warnings: Vec<String>,
     /// Working draft of golden approval regions.
     pub(crate) golden_regions: Vec<debug::GoldenRegion>,
     /// Persisted region baseline; drafts differ from this when dirty.
@@ -155,8 +154,32 @@ pub(crate) struct SnapshotView {
     /// Per-snapshot geometry undo stack (bad/good/delete operations).
     pub(crate) undo_stack: Vec<Vec<debug::GoldenRegion>>,
     pub(crate) approval: ApprovalInfo,
-    /// Human notes (`notes.md`) plus LLM analysis (`analysis.md`).
+    /// Plain-text mirror of `document_lines` for tests/search/export.
     pub(crate) document: String,
+    /// Structured, styled document pane lines.
+    pub(crate) document_lines: Vec<DocumentLine>,
+    /// Whether the LLM analysis section is expanded in the context pane.
+    pub(crate) analysis_expanded: bool,
+    /// Bumped whenever model state affecting derived metrics changes so frame
+    /// caches can be reused during preview-only drags.
+    pub(crate) state_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocStyle {
+    Normal,
+    Header,
+    Label,
+    Bad,
+    Good,
+    Muted,
+    NoteHeading,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DocumentLine {
+    pub(crate) text: String,
+    pub(crate) style: DocStyle,
 }
 
 impl SnapshotView {
@@ -240,8 +263,6 @@ pub(crate) struct SnapshotMetrics {
     pub(crate) candidate_delta: Option<usize>,
     pub(crate) same_as_current: bool,
     pub(crate) bad: usize,
-    pub(crate) unlinked: usize,
-    pub(crate) cutouts: usize,
 }
 
 impl SnapshotView {
@@ -257,153 +278,128 @@ impl SnapshotView {
         } else {
             false
         };
-        let cutouts = self.golden_regions.iter().filter(|r| r.status == "good").count();
         let bad = self.golden_regions.iter().filter(|r| r.status == "bad").count();
-        let unlinked = self
-            .golden_regions
-            .iter()
-            .filter(|r| r.status == "bad" && r.linked_snapshot.as_deref().unwrap_or("").trim().is_empty())
-            .count();
         SnapshotMetrics {
             breakdown,
             candidate_delta,
             same_as_current,
             bad,
-            unlinked,
-            cutouts,
         }
     }
 }
 
-pub(crate) fn snapshot_link_warnings(snapshot_root: &Path, regions: &[debug::GoldenRegion]) -> Vec<String> {
-    // A solved fixture lives at `<snapshots>/solved/<name>`, so its parent is the
-    // `solved` directory; linked open snapshots still live under `<snapshots>`.
-    let base = match snapshot_root.parent() {
-        Some(parent)
-            if parent.file_name().and_then(|name| name.to_str()) == Some("solved") =>
-        {
-            parent.parent().unwrap_or(parent)
-        }
-        Some(parent) => parent,
-        None => snapshot_root,
-    };
-    let mut warnings = Vec::new();
-    for region in regions.iter() {
-        if region.status == "bad" && region.linked_snapshot.as_deref().unwrap_or("").trim().is_empty() {
-            warnings.push(format!("region #{} bad is unlinked", region.number));
-        }
-        if let Some(link) = region.linked_snapshot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let normalized = if link.chars().all(|c| c.is_ascii_digit()) {
-                format!("{:04}", link.parse::<u32>().unwrap_or(0))
-            } else {
-                link.to_string()
-            };
-            let open = base.join(&normalized);
-            let solved = base.join("solved").join(&normalized);
-            if solved.join("snapshot/game_state.json").exists()
-                && !open.join("snapshot/game_state.json").exists()
-            {
-                warnings.push(format!(
-                    "region #{} linked snapshot {normalized} is solved",
-                    region.number
-                ));
-            } else if !open.join("snapshot/game_state.json").exists()
-                && !solved.join("snapshot/game_state.json").exists()
-                && !Path::new(link).exists()
-            {
-                warnings.push(format!(
-                    "region #{} linked snapshot {link} not found",
-                    region.number
-                ));
-            }
-        }
-    }
-    warnings
-}
-
-pub(crate) fn build_document_with_warnings(view: &SnapshotView, warnings: &[String]) -> String {
+pub(crate) fn build_document_lines(view: &SnapshotView) -> Vec<DocumentLine> {
+    let mut lines = Vec::new();
     let primary = view.primary_reference();
     let diff = diff_pane_count(primary.buffer, &view.after);
     let raw_human = snapshot_note_path(&view.snapshot_root)
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
-    let raw_analysis = std::fs::read_to_string(view.snapshot_root.join("analysis.md")).unwrap_or_default();
-    let warning_block = if warnings.is_empty() {
-        String::new()
-    } else {
-        format!("\nRegion warnings:\n- {}\n", warnings.join("\n- "))
+    let raw_analysis =
+        std::fs::read_to_string(view.snapshot_root.join("analysis.md")).unwrap_or_default();
+
+    let mut push = |text: String, style: DocStyle| {
+        lines.push(DocumentLine { text, style });
     };
-    // Region annotations are hidden unless the region is selected, so list them
-    // alongside the human notes; this is rebuilt whenever regions change.
-    let region_block = if view.golden_regions.is_empty() {
-        String::new()
-    } else {
-        let mut block = String::from("\n=== REGIONS ===\n");
-        for region in view.golden_regions.iter().filter(|r| r.status == "bad") {
-            block.push_str(&format!(
-                "#{} bad [{}:{}:{}:{}]",
-                region.number,
-                region.bounds[0],
-                region.bounds[1],
-                region.bounds[2],
-                region.bounds[3],
-            ));
-            if let Some(note) = region
-                .note
-                .as_deref()
-                .map(str::trim)
-                .filter(|note| !note.is_empty())
-            {
-                block.push_str(&format!(" note: {}", note.replace('\n', " ")));
+    push("=== STATUS ===".to_string(), DocStyle::Header);
+    push(
+        format!(
+            "Status: {}; {}",
+            if view.solved { "SOLVED" } else { "OPEN" },
+            if diff == 0 {
+                format!("current render matches {}", primary.label())
+            } else {
+                format!("current render DIFFERS from {} ({diff} cells)", primary.label())
             }
-            if let Some(link) = region
-                .linked_snapshot
-                .as_deref()
-                .map(str::trim)
-                .filter(|link| !link.is_empty())
-            {
-                block.push_str(&format!(" linked: {link}"));
+        ),
+        DocStyle::Normal,
+    );
+    push(format!("Approved flag: {}", view.approved), DocStyle::Label);
+    push(
+        format!(
+            "Archive approval: {} ({})",
+            view.approval.state.short_label(),
+            view.approval.detail
+        ),
+        DocStyle::Label,
+    );
+    push(
+        format!("Reference: {}", primary.label()),
+        DocStyle::Label,
+    );
+
+    push(String::new(), DocStyle::Normal);
+    push("=== SNAPSHOT NOTES (notes.md) ===".to_string(), DocStyle::Header);
+    let mut wrote_note = false;
+    for raw in raw_human.lines() {
+        wrote_note = true;
+        let style = if raw.trim_start().starts_with('#') {
+            DocStyle::NoteHeading
+        } else {
+            DocStyle::Normal
+        };
+        push(raw.to_string(), style);
+    }
+    if !wrote_note {
+        push("(no notes)".to_string(), DocStyle::Muted);
+    }
+
+    if !view.golden_regions.is_empty() {
+        push(String::new(), DocStyle::Normal);
+        push("=== REGIONS ===".to_string(), DocStyle::Header);
+        for region in view.golden_regions.iter() {
+            let style = if region.status == "good" {
+                DocStyle::Good
+            } else {
+                DocStyle::Bad
+            };
+            push(
+                format!(
+                    "#{} {} [{}:{}:{}:{}]",
+                    region.number,
+                    region.status,
+                    region.bounds[0],
+                    region.bounds[1],
+                    region.bounds[2],
+                    region.bounds[3],
+                ),
+                style,
+            );
+        }
+    }
+
+    if !raw_analysis.is_empty() {
+        push(String::new(), DocStyle::Normal);
+        push(
+            "=== LLM ANALYSIS (analysis.md — not human-approved) ===".to_string(),
+            DocStyle::Header,
+        );
+        if view.analysis_expanded {
+            for raw in raw_analysis.lines() {
+                push(raw.to_string(), DocStyle::Muted);
             }
-            block.push('\n');
-        }
-        for region in view.golden_regions.iter().filter(|r| r.status == "good") {
-            block.push_str(&format!(
-                "good overlay [{}:{}:{}:{}]\n",
-                region.bounds[0],
-                region.bounds[1],
-                region.bounds[2],
-                region.bounds[3],
-            ));
-        }
-        block
-    };
-    format!(
-        "Status: {}; {}\nApproved flag: {}\nArchive approval: {} ({})\nReference: {}{}\n\n=== SNAPSHOT NOTES (notes.md) ===\n{raw_human}{}{}",
-        if view.solved { "SOLVED" } else { "OPEN" },
-        if diff == 0 {
-            format!("current render matches {}", primary.label())
         } else {
-            format!("current render DIFFERS from {} ({diff} cells)", primary.label())
-        },
-        view.approved,
-        view.approval.state.short_label(),
-        view.approval.detail,
-        primary.label(),
-        warning_block,
-        region_block,
-        if raw_analysis.is_empty() {
-            String::new()
-        } else {
-            format!("\n=== LLM ANALYSIS (analysis.md — not human-approved) ===\n{raw_analysis}")
+            push(
+                format!(
+                    "({} lines hidden — press F2 to show)",
+                    raw_analysis.lines().count()
+                ),
+                DocStyle::Muted,
+            );
         }
-    )
+    }
+    lines
 }
 
 pub(crate) fn refresh_view_document(view: &mut SnapshotView) {
-    let warnings = snapshot_link_warnings(&view.snapshot_root, &view.golden_regions);
-    view.warnings = warnings;
-    let document = build_document_with_warnings(view, &view.warnings);
-    view.document = document;
+    let lines = build_document_lines(view);
+    view.document = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    view.document_lines = lines;
+    view.state_revision = view.state_revision.wrapping_add(1);
 }
 
 /// Character-cell bounds for golden regions (inclusive screen-square bounds).
@@ -436,8 +432,8 @@ pub(crate) fn golden_focus_rect(regions: &[debug::GoldenRegion]) -> Option<(usiz
     })
 }
 
-/// True if `(sx, sy)` is covered by a good overlay cutout (which sits above
-/// bad regions and masks them back to the golden default).
+/// True if `(sx, sy)` is covered by a good region (which masks overlapping bad
+/// regions back to the golden/gated default for diff classification).
 pub(crate) fn covered_by_good(regions: &[debug::GoldenRegion], sx: i32, sy: i32) -> bool {
     regions.iter().any(|region| {
         region.status == "good"
@@ -448,51 +444,29 @@ pub(crate) fn covered_by_good(regions: &[debug::GoldenRegion], sx: i32, sy: i32)
     })
 }
 
-pub(crate) fn rects_intersect(a: [i32; 4], b: [i32; 4]) -> bool {
-    a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
-}
-
-/// Drop fully-masked bad regions and cutouts that no longer overlap bad area.
-/// Good overlays act as a layer above bad regions; fully covering a bad region
-/// deletes it.
+/// Keep only supported region statuses. Good regions mask bad areas for diff
+/// classification but never delete bad regions or each other.
 pub(crate) fn normalize_regions(regions: &mut Vec<debug::GoldenRegion>) {
-    let cutouts: Vec<[i32; 4]> = regions
-        .iter()
-        .filter(|r| r.status == "good")
-        .map(|r| r.bounds)
-        .collect();
-    let fully_covered = |bounds: [i32; 4]| {
-        let [x0, y0, x1, y1] = bounds;
-        (y0..=y1).all(|y| {
-            (x0..=x1).all(|x| {
-                cutouts
-                    .iter()
-                    .any(|c| x >= c[0] && x <= c[2] && y >= c[1] && y <= c[3])
-            })
-        })
-    };
-    let mut kept_bad: Vec<debug::GoldenRegion> = regions
-        .iter()
-        .filter(|r| !(r.status == "bad" && fully_covered(r.bounds)))
-        .filter(|r| r.status == "bad")
-        .cloned()
-        .collect();
-    let bad_bounds: Vec<[i32; 4]> = kept_bad.iter().map(|r| r.bounds).collect();
-    let kept_good: Vec<debug::GoldenRegion> = regions
-        .iter()
-        .filter(|r| {
-            r.status == "good"
-                && bad_bounds.iter().any(|bad| rects_intersect(*bad, r.bounds))
-        })
-        .cloned()
-        .collect();
-    kept_bad.extend(kept_good);
-    // Keep deterministic order: bad regions first in original order, then good
-    // cutouts in original order.
-    *regions = kept_bad;
+    // Keep numbered reference regions intact; good regions mask bad areas for
+    // diff classification only, without deleting either annotation.
+    regions.retain(|region| matches!(region.status.as_str(), "bad" | "good"));
 }
 
-/// The effective bad region controlling `(sx, sy)`: good cutouts mask bad
+pub(crate) fn assign_missing_region_numbers(
+    regions: &mut [debug::GoldenRegion],
+    next_number: &mut u32,
+) {
+    let mut seen = HashSet::new();
+    for region in regions.iter_mut() {
+        if region.number == 0 || !seen.insert(region.number) {
+            region.number = *next_number;
+            *next_number = next_number.saturating_add(1);
+            seen.insert(region.number);
+        }
+    }
+}
+
+/// The effective bad region controlling `(sx, sy)`: good regions mask bad
 /// regions; bad regions union, with latest winning ties for selection.
 pub(crate) fn effective_golden_region_index(
     regions: &[debug::GoldenRegion],
@@ -639,6 +613,7 @@ pub(crate) struct SessionState {
     pub(crate) selected_region: Option<usize>,
     pub(crate) overlay_on: bool,
     pub(crate) alternate_reference: bool,
+    pub(crate) pan: (i32, i32),
 }
 
 impl Default for SessionState {
@@ -650,6 +625,7 @@ impl Default for SessionState {
             selected_region: None,
             overlay_on: true,
             alternate_reference: false,
+            pan: (0, 0),
         }
     }
 }

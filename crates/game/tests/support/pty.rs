@@ -9,7 +9,7 @@
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::io::FromRawFd;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -22,6 +22,8 @@ pub struct Pty {
     child: Child,
     output: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
+    cols: u16,
+    rows: u16,
 }
 
 impl Pty {
@@ -110,6 +112,8 @@ impl Pty {
             child,
             output,
             reader: Some(reader),
+            cols,
+            rows,
         })
     }
 
@@ -127,6 +131,125 @@ impl Pty {
     /// The output decoded lossily to a string.
     pub fn output_lossy(&self) -> String {
         String::from_utf8_lossy(&self.output()).into_owned()
+    }
+
+    /// Parse the accumulated ANSI output into a logical screen grid. Supports
+    /// the cursor-position (`CSI H`) and ignore-SGR escapes emitted by the TUI.
+    pub fn screen_text(&self) -> String {
+        let bytes = self.output();
+        let text = String::from_utf8_lossy(&bytes);
+        let mut grid = vec![vec![' '; self.cols as usize]; self.rows as usize];
+        let mut col = 0usize;
+        let mut row = 0usize;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' {
+                match chars.next() {
+                    Some('[') => {
+                        let mut params = String::new();
+                        let mut final_ch = None;
+                        for next in chars.by_ref() {
+                            if ('@'..='~').contains(&next) {
+                                final_ch = Some(next);
+                                break;
+                            }
+                            params.push(next);
+                        }
+                        if final_ch == Some('H') {
+                            let mut parts = params.split(';');
+                            let r = parts
+                                .next()
+                                .and_then(|p| p.parse::<usize>().ok())
+                                .unwrap_or(1);
+                            let c = parts
+                                .next()
+                                .and_then(|p| p.parse::<usize>().ok())
+                                .unwrap_or(1);
+                            row = r.saturating_sub(1);
+                            col = c.saturating_sub(1);
+                        } else if final_ch == Some('J') {
+                            grid = vec![vec![' '; self.cols as usize]; self.rows as usize];
+                            row = 0;
+                            col = 0;
+                        }
+                    }
+                    Some(_) | None => {}
+                }
+                continue;
+            }
+            match ch {
+                '\r' => col = 0,
+                '\n' => {
+                    row += 1;
+                    col = 0;
+                }
+                '\t' => col = (col / 8 + 1) * 8,
+                c if (c as u32) >= 0x20 && c != '\x7f' => {
+                    if row < self.rows as usize && col < self.cols as usize {
+                        grid[row][col] = c;
+                    }
+                    col += 1;
+                }
+                _ => {}
+            }
+        }
+        grid.into_iter()
+            .map(|row| row.into_iter().collect::<String>().trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Wait until the parsed screen contains `marker`.
+    pub fn wait_for_screen(&self, marker: &str, timeout: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            if self.screen_text().contains(marker) {
+                return true;
+            }
+            if start.elapsed() >= timeout {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Resize the pty window and notify the child via SIGWINCH (the kernel
+    /// sends it for TIOCSWINSZ on the master).
+    pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
+        let winsize = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let result = unsafe {
+            libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &winsize)
+        };
+        if result == 0 {
+            self.cols = cols;
+            self.rows = rows;
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Wait until output stops growing for `quiet`, so a frame has settled.
+    pub fn wait_until_quiet(&self, quiet: Duration, timeout: Duration) -> bool {
+        let start = Instant::now();
+        let mut last_len = self.output().len();
+        let mut last_change = Instant::now();
+        while start.elapsed() < timeout {
+            thread::sleep(Duration::from_millis(10));
+            let len = self.output().len();
+            if len != last_len {
+                last_len = len;
+                last_change = Instant::now();
+            } else if last_change.elapsed() >= quiet {
+                return true;
+            }
+        }
+        false
     }
 
     /// Wait until `marker` appears in the output, or `timeout` elapses.

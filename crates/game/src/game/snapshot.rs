@@ -1975,8 +1975,9 @@ pub mod debug {
         pub number: u32,
         /// Inclusive screen-buffer square bounds `[x0, y0, x1, y1]`.
         pub bounds: [i32; 4],
-        /// `"good"`, `"bad"`, or `"ignore"`.
+        /// `"good"` or `"bad"` on disk; legacy `"ignore"` loads as `"bad"`.
         pub status: String,
+        /// Legacy metadata retained read-compatible/ignored in the review UI.
         pub note: Option<String>,
         pub linked_snapshot: Option<String>,
         pub reason: Option<String>,
@@ -2006,8 +2007,8 @@ pub mod debug {
                 b[3].as_i64()? as i32,
             ];
             let raw_status = value.get("status")?.as_str()?;
-            // Legacy `ignore` regions are normalised to bad (tolerated) regions;
-            // new model only has bad regions plus good overlay cutouts.
+            // Legacy `ignore` regions load as bad (tolerated) regions; good and
+            // bad share one numbered model.
             let status = if raw_status == "ignore" { "bad" } else { raw_status }.to_string();
             Some(GoldenRegion {
                 number: value
@@ -2065,14 +2066,14 @@ pub mod debug {
         for (index, region) in regions.iter().enumerate() {
             if !matches!(region.status.as_str(), "bad" | "good") {
                 return Err(format!(
-                    "region #{} has invalid status {:?} (expected bad or good overlay)",
+                    "region #{} has invalid status {:?} (expected bad or good)",
                     index + 1,
                     region.status
                 ));
             }
-            if region.status == "bad" && region.number == 0 {
+            if region.number == 0 {
                 return Err(format!(
-                    "region #{} bad region must have a positive stable number",
+                    "region #{} must have a positive stable number",
                     index + 1
                 ));
             }
@@ -2094,15 +2095,15 @@ pub mod debug {
     }
 
     /// How a difference at screen square `(x, y)` is classified by the latest
-    /// approved regions. Overlap precedence is ignore > bad > good.
+    /// approved regions. Good masks bad back to gated.
     pub fn classify_screen_square(
         regions: &[GoldenRegion],
         x: i32,
         y: i32,
     ) -> DiffClass {
-        // Default plane is golden/gated. Good overlay cutouts sit above bad
-        // regions and mask them back to golden; bad regions (legacy ignore
-        // normalised to bad on load) tolerate differences as known-bad.
+        // Default plane is golden/gated. Good regions sit above bad regions and
+        // mask them back to gated; bad regions (legacy ignore normalised to bad
+        // on load) tolerate differences as known-bad.
         let containing: Vec<&GoldenRegion> = regions
             .iter()
             .filter(|region| region.contains_screen_square(x, y))
@@ -2141,9 +2142,9 @@ pub mod debug {
                     .enumerate()
                     .filter_map(|(index, item)| {
                         GoldenRegion::from_json(item).map(|mut region| {
-                            if region.number == 0 && region.status != "good" {
-                                // Legacy manifests had no explicit number: fall
-                                // back to the old positional numbering.
+                            if region.number == 0 {
+                                // Legacy manifests had no explicit numbering for
+                                // some regions: fall back above existing numbers.
                                 region.number = (index + 1) as u32;
                             }
                             region

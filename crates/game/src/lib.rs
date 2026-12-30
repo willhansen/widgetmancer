@@ -38,6 +38,7 @@ pub mod fov_stuff;
 pub mod game;
 pub mod graphics;
 pub(crate) mod inputmap;
+pub mod input_decode;
 pub mod logical_time;
 pub mod piece;
 pub mod portal_geometry;

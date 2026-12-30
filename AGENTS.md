@@ -81,16 +81,31 @@ open/solved and approval status. New issue fixtures do not need approval to be b
 approval is occasional review, not a gate on every fix. The gitignored root
 `snapshot/` directory is a local scratch dump, not a golden reference.
 
-## Regression tests must fail on the pre-fix revision
+## Regression tests: match the rule to the change
 
-A test that passes before the fix proves nothing. For every regression test,
-verify it **fails against the parent revision**: stash the tracked fix files
-while keeping the test in place
-(`git stash push -- <fix files>`, run the test, see it fail, then
-`git stash pop`). If the fix and test share a file, or the fix adds untracked
-files (e.g. a new map), temporarily revert only the fix hunk or move the new
-files aside, then restore them. Say in the commit body that the test was shown
-to fail pre-fix. For a bug captured under `snapshots/`, prefer the two-sided
-fixture check (`./snapshot-tool verify-issues`): the render must match the
-blessed `screen.txt` and differ from `screen.pre-fix.txt`.
+The goal is meaningful evidence at the layer where the bug lives, not a
+universal "must fail pre-fix" gate.
 
+- **Bug fixes with an existing contract:** add a regression test that fails on
+  the pre-fix code for the bug's own assertion, and passes with the fix. Record
+  the failing command/evidence in the commit body. Do not count a compile
+  error, missing helper, setup panic, or unrelated assertion as proof of
+  coverage. Stash only the fix hunk while keeping the test/harness runnable if
+  practical, and restore it afterwards.
+- **Refactors:** behavior tests should be green-to-green (pass before and after
+  the change). Add component tests for the extracted pieces and use
+  characterization tests to pin behavior before restructuring.
+- **New features or intentional behavior/UX changes:** add acceptance,
+  invariant, PTY, or semantic screen-state tests expressing the new contract.
+  Pre-fix failure is not required; where practical, prove the test can fail by
+  temporarily disabling the relevant implementation or mutating the branch.
+- **Performance changes:** prefer deterministic structural assertions (redraw
+  counts, event coalescing, cache reuse) over wall-clock thresholds in routine
+  CI.
+
+Test the user-visible contract when the risk is in the loop or render path:
+call through the same event -> effect -> draw path the user runs (or a focused
+PTY test for terminal-protocol/resize behavior), not just an intermediate
+handler return value. For bugs captured under `snapshots/`, still prefer the
+two-sided fixture check (`./snapshot-tool verify-issues`): the render must
+match the blessed `screen.txt` and differ from `screen.pre-fix.txt`.

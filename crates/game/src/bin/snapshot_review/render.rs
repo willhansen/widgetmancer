@@ -134,10 +134,6 @@ pub(crate) fn build_overlay_tints(
     let width = crop.width();
     let height = crop.height();
     let mut tints: OverlayTints = vec![vec![None; height]; width];
-    let selected_good = selected
-        .and_then(|index| golden_regions.get(index))
-        .filter(|region| region.status == "good")
-        .map(|region| region.bounds);
     let sx0 = (crop.x0 / 2) as i32;
     let sx1 = if crop.x1 == 0 {
         -1
@@ -147,35 +143,29 @@ pub(crate) fn build_overlay_tints(
     for sy in crop.y0..crop.y1 {
         let sy_i = sy as i32;
         for sx in sx0..=sx1 {
-            let tint = if selected_good.is_some_and(|bounds| {
-                sx >= bounds[0]
-                    && sx <= bounds[2]
-                    && sy_i >= bounds[1]
-                    && sy_i <= bounds[3]
-            }) {
+            let contains = |bounds: &[i32; 4]| {
+                sx >= bounds[0] && sx <= bounds[2] && sy_i >= bounds[1] && sy_i <= bounds[3]
+            };
+            let selected_contains = selected
+                .and_then(|index| golden_regions.get(index))
+                .is_some_and(|region| contains(&region.bounds));
+            let good_index = golden_regions
+                .iter()
+                .rposition(|region| region.status == "good" && contains(&region.bounds));
+            let bad_index = golden_regions
+                .iter()
+                .rposition(|region| region.status == "bad" && contains(&region.bounds));
+            let tint = if selected_contains {
                 Some((
                     review_ui::REGION_SELECTED_TINT,
                     review_ui::REGION_SELECTED_TINT_STRENGTH,
                 ))
-            } else if let Some(index) = effective_golden_region_index(golden_regions, sx, sy_i) {
-                if selected == Some(index) {
-                    Some((
-                        review_ui::REGION_SELECTED_TINT,
-                        review_ui::REGION_SELECTED_TINT_STRENGTH,
-                    ))
-                } else {
-                    Some(golden_region_tint(&golden_regions[index]))
-                }
+            } else if let Some(index) = good_index {
+                Some(golden_region_tint(&golden_regions[index]))
+            } else if let Some(index) = bad_index {
+                Some(golden_region_tint(&golden_regions[index]))
             } else {
-                let in_bad = golden_regions.iter().any(|region| {
-                    region.status == "bad"
-                        && sx >= region.bounds[0]
-                        && sx <= region.bounds[2]
-                        && sy_i >= region.bounds[1]
-                        && sy_i <= region.bounds[3]
-                });
-                let in_good = covered_by_good(golden_regions, sx, sy_i);
-                (in_bad && in_good).then_some((RGB8::new(60, 220, 90), 0.20))
+                None
             };
             if tint.is_none() {
                 continue;
@@ -201,6 +191,7 @@ pub(crate) fn build_overlay_pane_with_tints(
     next_region_number: u32,
     drag_good: bool,
     drag_preview: Option<[i32; 4]>,
+    drag_tint: (RGB8, f32),
     tints: Option<&OverlayTints>,
 ) -> Vec<Vec<Glyph>> {
     let width = crop.width();
@@ -224,11 +215,7 @@ pub(crate) fn build_overlay_pane_with_tints(
             }
             if let Some(bounds) = drag_preview {
                 if in_bounds(&bounds, cx, cy) {
-                    glyph = tint_glyph(
-                        glyph,
-                        review_ui::REGION_DRAG_TINT,
-                        review_ui::REGION_DRAG_TINT_STRENGTH,
-                    );
+                    glyph = tint_glyph(glyph, drag_tint.0, drag_tint.1);
                 }
             }
             pane[cx - crop.x0][cy - crop.y0] = glyph;
@@ -261,7 +248,7 @@ pub(crate) fn build_overlay_pane_with_tints(
     };
     if overlay_on {
         for (index, region) in golden_regions.iter().enumerate() {
-            if region.status != "bad" {
+            if region.status != "bad" && region.status != "good" {
                 continue;
             }
             let label = format!("{}:{}", region.number, golden_status_marker(&region.status));
@@ -269,10 +256,12 @@ pub(crate) fn build_overlay_pane_with_tints(
         }
     }
     if let Some(bounds) = drag_preview {
-        if !drag_good {
-            let label = format!("{}:B", next_region_number);
-            draw_label(&bounds, &label, "bad", true);
-        }
+        let (label, status) = if drag_good {
+            (format!("{}:G", next_region_number), "good")
+        } else {
+            (format!("{}:B", next_region_number), "bad")
+        };
+        draw_label(&bounds, &label, status, true);
     }
     pane
 }
@@ -298,6 +287,10 @@ pub(crate) fn build_overlay_pane(
         next_region_number,
         drag_good,
         drag_preview,
+        (
+            review_ui::REGION_DRAG_TINT,
+            review_ui::REGION_DRAG_TINT_STRENGTH,
+        ),
         tints.as_ref(),
     )
 }
@@ -421,4 +414,93 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
         out.push(line);
     }
     out
+}
+
+
+/// Wrap structured document lines while preserving each line's leading
+/// indentation and style. Blank lines and short lines pass through unchanged.
+pub(crate) fn wrap_document_lines(
+    lines: &[DocumentLine],
+    width: usize,
+) -> Vec<DocumentLine> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for line in lines {
+        if line.text.is_empty() {
+            out.push(line.clone());
+            continue;
+        }
+        let indent_end = line
+            .text
+            .char_indices()
+            .find(|(_, ch)| *ch != ' ' && *ch != '\t')
+            .map(|(idx, _)| idx)
+            .unwrap_or(line.text.len());
+        let indent = &line.text[..indent_end];
+        let rest = &line.text[indent_end..];
+        if rest.is_empty() {
+            out.push(line.clone());
+            continue;
+        }
+        let indent_width = indent.chars().count();
+        if indent_width >= width {
+            let chars: Vec<char> = line.text.chars().collect();
+            for chunk in chars.chunks(width) {
+                out.push(DocumentLine {
+                    text: chunk.iter().collect(),
+                    style: line.style,
+                });
+            }
+            continue;
+        }
+        let content_width = width - indent_width;
+        let wrapped = wrap_text(rest, content_width);
+        if wrapped.is_empty() {
+            out.push(line.clone());
+        } else {
+            for (index, chunk) in wrapped.into_iter().enumerate() {
+                let text = if index == 0 {
+                    format!("{indent}{chunk}")
+                } else {
+                    format!("{}{}", " ".repeat(indent_width), chunk)
+                };
+                out.push(DocumentLine {
+                    text,
+                    style: line.style,
+                });
+            }
+        }
+    }
+    out
+}
+
+
+/// Apply a pan offset to a focus-centered crop and clamp it to the frame.
+/// Returns the clamped crop and the actually applied pan offset.
+pub(crate) fn pan_crop(
+    mut crop: Crop,
+    frame_width: usize,
+    frame_height: usize,
+    pan: (i32, i32),
+) -> (Crop, (i32, i32)) {
+    let width = crop.width();
+    let height = crop.height();
+    let mut applied_x = 0i32;
+    let mut applied_y = 0i32;
+    if width < frame_width {
+        let max_x0 = (frame_width - width) as i32;
+        let desired = (crop.x0 as i32 + pan.0).clamp(0, max_x0);
+        let x0 = (desired as usize) & !1;
+        applied_x = x0 as i32 - crop.x0 as i32;
+        crop.x0 = x0;
+        crop.x1 = (crop.x0 + width).min(frame_width);
+    }
+    if height < frame_height {
+        let max_y0 = (frame_height - height) as i32;
+        let desired = (crop.y0 as i32 + pan.1).clamp(0, max_y0);
+        applied_y = desired - crop.y0 as i32;
+        crop.y0 = desired as usize;
+        crop.y1 = (crop.y0 + height).min(frame_height);
+    }
+    (crop, (applied_x, applied_y))
 }
