@@ -202,8 +202,13 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
   structured, styled document: STATUS / SNAPSHOT NOTES / REGIONS / LLM ANALYSIS
   sections, highlighted markdown headings, preserved leading indentation,
   coloured bad/good region lines, and LLM analysis collapsed by default (`F2`
-  expands/collapses it). It wraps and scrolls with `PgUp`/`PgDn`.
-- Focus is shown in the title (`focus:image`/`focus:snapshot-note`), the first
+  expands/collapses it). It wraps and scrolls with `PgUp`/`PgDn`. The context
+  column appears when the terminal is at least 80 columns wide, the context
+  rectangle has at least 3 rows, and the image keeps at least 40 columns;
+  otherwise it is omitted so the image keeps usable space.
+- The editor height is bounded to `4..12` rows and reserves the always-visible
+  status row and controls block, so chrome never covers editable content.
+- Focus is shown in the title (`focus:image`/`focus:note`), the first
   controls line (`IMAGE FOCUS`/`NOTE EDITOR FOCUS`), the editor label/cursor,
   and strong dimming of the inactive pane (image panes dim in note editor
   focus; the editor dims in image focus).
@@ -212,8 +217,9 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
   counts), so the essentials stay visible on narrow terminals.
 - The compact controls block always lists every control, wrapped between
   tokens to fit the terminal width, derived from the same keymap registry as
-  dispatch and `--help`. There is no `F1` help overlay and no hidden/truncated
-  controls counter.
+  dispatch and `--help`. Its first line starts with the focus label and, in
+  image focus, the active creation kind (`new:bad`/`new:good`). There is no `F1`
+  help overlay and no hidden/truncated controls counter.
 
 ## 5. Interaction model
 
@@ -243,7 +249,7 @@ tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
 | left-drag empty area | create numbered region of selected kind (`bad`/`good`) |
 | `g` | toggle new-region kind between `bad` and `good` (controls show `new:bad`/`new:good`) |
 | left-drag region interior | move selected region |
-| left-drag region label (`N:B`/`N:G`) | move selected region (works for thin/1×1/no-interior regions too) |
+| left-drag region label (`N:B`/`N:G`) | move selected region (works for thin/1×1/no-interior regions too; labels over a different region yield to that region's click target) |
 | left-drag region corner | resize both axes |
 | left-drag region edge | resize that axis (including 1-wide/1-high edges; when both edges coincide, drag expands toward the pointer) |
 | right-drag | pan the shared crop (clamped); `Esc` resets |
@@ -254,13 +260,16 @@ tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
 | `a` | toggle approved flag |
 | `m` | toggle overlays |
 
-Gesture behavior is chosen at mousedown and starts only after the pointer leaves
-the starting cell (a click does not create/edit geometry). Thin regions resize
-from any edge; a 1×1 region expands toward the drag. Dragging a region's drawn
-label always moves it, so thin/no-interior regions (1×1, 1×N, N×1, 2-wide/2-high)
-remain easy to move without mouse modifiers. Pointer capture maps motion outside
-the pane to the nearest in-pane square; release commits the clamped rectangle
-shown by the preview. `Esc` cancels an active
+Left-drag gesture behavior is chosen at mousedown and starts only after the
+pointer leaves the starting cell (a plain left click does not create/edit
+geometry; middle-click deletion is immediate). Thin regions resize from any
+edge; a 1×1 region expands toward the drag. Dragging a region's drawn label
+moves it when the label is the hit target, so thin/no-interior regions (1×1,
+1×N, N×1, 2-wide/2-high) remain easy to move without mouse modifiers. A label
+overlapping a different region yields to that region's click target, while a
+label drawn over its own top row still moves the region. Pointer capture maps
+motion outside the pane to the nearest in-pane square; release commits the
+clamped rectangle shown by the preview. `Esc` cancels an active
 creation/move/resize/pan gesture without quitting, restores the original
 geometry/start state, and clears transient pan/undo as appropriate. Selection
 clicks and zero-movement drags do not create undo entries.
@@ -386,7 +395,10 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   `snapshot_review ui-states verify`; approve reviewed states with
   `snapshot_review ui-states bless <name> --reviewer <name> --note <what>`.
   `snapshot_review ui-states show <name>` renders truecolor for human review
-  (`--plain` for text).
+  (`--plain` for text). Because the controls block appears in every state, a
+  control-copy change touches all fixtures: inspect the per-state diff (or
+  bless only affected states) rather than treating `ui-states bless --all` as a
+  blind refresh.
 - Commands:
 
 ```

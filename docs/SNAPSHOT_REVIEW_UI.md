@@ -1,9 +1,10 @@
 # `snapshot_review` UI design
 
-This document explains the review TUI's hierarchy, interaction model, and
-visual rules. `docs/SNAPSHOT_REVIEW.md` is the complete behavior reference;
-this file is the design rationale that keeps the implementation coherent when
-adding features.
+This document explains the review TUI's hierarchy, interaction rationale, and
+visual rules. [`SNAPSHOT_REVIEW.md`](SNAPSHOT_REVIEW.md) is the source of truth
+for exact behavior, key bindings, layout thresholds, and verification. Update
+the behavior reference first when behavior changes; change this file only when
+the design intent changes.
 
 ## User needs and jobs
 
@@ -16,11 +17,11 @@ usually in a few seconds per snapshot:
    how many cells differ, and which differences are gated vs. known-bad?
 3. **What is the context?** The human notes, status/approval history, and the
    LLM analysis (collapsed by default, clearly not human-approved).
-4. **What is wrong?** Mark bad regions on the shared screen-square grid and
-   annotate good regions where the image is acceptable. Region numbers are the
-   shared vocabulary between the picture and the written snapshot notes.
-5. **How do I finish?** Type a snapshot note, save/submit with one action
-   (`Ctrl+S`), and move to the next snapshot without losing drafts.
+4. **What is wrong?** Mark bad regions on the shared screen-square grid and cut
+   good regions where a bad area should be gated/golden again. Region numbers
+   are the shared vocabulary between the picture and the written snapshot notes.
+5. **How do I finish?** Type a snapshot note, submit with one save action, and
+   move to the next snapshot without losing drafts.
 
 The UI is optimized for a keyboard-first reviewer who also uses the mouse for
 geometry. It must be legible on an 80-column terminal, must never hide a
@@ -36,127 +37,127 @@ From highest to lowest priority:
 | 1 | Snapshot title row | Identity, solved/open state, dirty markers, focus, approved flag, reference, delta and diff counts. |
 | 2 | Screen panes + context document | The evidence: shared crop of reference/candidate/current/diff, with aligned context notes on the right. |
 | 3 | Snapshot note editor | The reviewer's own note; bordered and labelled with its focus state. |
-| 4 | Focused status/notification row | Confirmations, save results, selected region bounds, cancellations, errors. |
+| 4 | Status/notification row | Confirmations, save results, selected region bounds, cancellations, errors. |
 | 5 | Compact controls block | Every keyboard/mouse control always visible, wrapped to terminal width. |
 | 6 | Modals/overlays | Queue and quit prompt temporarily sit above all of the above and must offer an explicit cancel path. |
 
 The title uses a distinct colored background; the controls block uses a
-focus-colored first line so focus is readable even in a monochrome screenshot.
-Colored backgrounds on headers are allowed and intentional: they separate
-chrome (title, controls, borders) from content.
+focus-colored first line, and focus is also spelled out in text so it survives
+limited palettes. Colored backgrounds on headers are allowed and intentional:
+they separate chrome (title, controls, borders) from content.
 
 ## Focus and safety
 
 There are two primary focus targets: **image/regions** and **snapshot-note
-editor**. Focus is shown in four reinforcing places:
+editor**. Focus is reinforced redundantly by the title focus token, the focus
+label at the start of the controls block, the editor border/cursor and
+`[editing]` label, and strong dimming of the inactive pane. No single cue is
+load-bearing.
 
-- `focus:image` / `focus:snapshot-note` wording in the title;
-- `IMAGE FOCUS` / `NOTE EDITOR FOCUS` at the start of the controls block;
-- the editor border/cursor treatment and its `[editing]` label;
-- **strong dimming of the inactive pane** (both image panes when editing, or
-  the editor when working on the image).
+Character hotkeys are scoped to image focus; in note-editor focus, letters
+belong to the text buffer. Clicking the editor or an image pane moves focus
+there before the click acts, so mouse and keyboard focus cannot diverge. Exact
+key behavior lives in [`SNAPSHOT_REVIEW.md` §5.2](SNAPSHOT_REVIEW.md#52-image-focus)
+and [§5.3](SNAPSHOT_REVIEW.md#53-note-editor-focus).
 
-Letter hotkeys are scoped to image focus only. In note-editor focus, letters
-always go to the text buffer; `a`, `m`, `x`, `u`, `[` and `]` are never
-silently interpreted as region commands. Clicking a pane moves focus there
-before the click acts, so mouse and keyboard focus cannot diverge. Modal keys
-(`Esc`, `Ctrl+C`) are explicit and never destructive without a prompt.
+Modal keys are explicit, and destructive quit/discard paths prompt when there
+are dirty drafts instead of silently dropping work.
 
 ## Layout
 
 ```
-row 0      title bar (colored background)
-row 1      pane labels
-row 2..    image panes (reference / candidate / current / diff) | context document
-           snapshot note editor (bordered, focus-highlighted)
-row -k..-1 compact controls block (all controls, wrapped)
+title bar
+pane labels
+image panes (reference / candidate / current / diff) | context document
+snapshot note editor
+status/notification row
+compact controls block (wrapped)
 ```
 
-- The reference and current panes share one crop, focused on the union of
-  regions when present and centered otherwise. The crop is clamped to the
-  frame. Right-dragging pans the shared crop (clamped); `Esc` resets the pan.
-- Identical current/reference collapse into one `<reference> = current` pane.
-  A committed candidate pane appears only when it differs from both. A diff
-  pane uses the existing classified gated/known-bad/ignored breakdown.
-- The context document column appears on terminals at least 80 columns wide and
-  disappears on narrower terminals so the image keeps usable space.
-- The editor height is bounded (`4..12` rows) and reserves the always-visible
-  controls block plus status row, so the control block never covers content.
+- Reference/current/candidate panes share one crop so the same screen square
+  lines up across panes. The crop favors flagged regions, clamps to the frame,
+  and can be panned; anchoring it during a region drag keeps pointer-to-square
+  mapping stable. Exact crop/layout rules: [`SNAPSHOT_REVIEW.md` §4](SNAPSHOT_REVIEW.md#4-screen-anatomy).
+- Identical reference/current panes collapse into one to spend space on
+  evidence that differs; candidate and diff panes appear only when meaningful.
+- The context document column is secondary to the image: it is dropped when
+  the terminal is too narrow or short, so the image keeps usable space.
+- The editor height is bounded and always reserves room for the status row and
+  controls block, so chrome never covers editable content.
 
 ## Regions and gestures
 
-Regions are inclusive screen-square bounds `[x0:y0:x1:y1]` on the shared crop.
-Bad regions mark known-bad differences; good regions mark acceptable areas and
-mask bad regions for diff classification. Both are first-class, numbered from a
-single stable counter, and are never auto-deleted.
+Regions are inclusive screen-square bounds on the shared grid. Bad regions mark
+known-bad/tolerated areas; good regions cut overlapping bad areas back to the
+gated/golden plane for diff classification. Both share one stable numbering
+sequence and are never auto-deleted, so region numbers remain a durable shared
+vocabulary between the picture and notes. Exact region semantics:
+[`SNAPSHOT_REVIEW.md` §2.3](SNAPSHOT_REVIEW.md#23-regions).
 
-Mouse behavior is chosen at **mousedown** and starts only when the pointer
-leaves the starting square (a click does not create or edit geometry):
+Interaction follows these design rules (exact bindings and hit rules:
+[§5.2](SNAPSHOT_REVIEW.md#52-image-focus)):
 
-- **Corner/edge**: resize the selected region along that edge, including
-  thin regions (1-wide/1-high). When both edges of an axis coincide, dragging
-  expands toward the pointer (so a 1x1 region expands in the drag direction).
-- **Interior**: move.
-- **Region label**: dragging the drawn `N:B`/`N:G` label always moves the
-  region, giving thin/no-interior and 1x1 regions a reliable drag handle
-  without mouse modifiers.
-- **Empty space**: plain drag creates a region of the selected kind. `g`
-  toggles the kind between bad and good; the controls block shows the active
-  `new:bad`/`new:good` state. No modifier-drag gestures are required, avoiding
-  tmux capture.
-- **Middle-click**: delete the effective region under the pointer.
-- **Right-drag**: pan the shared crop; `Esc` resets pan.
-- **Pointer capture**: motion outside the pane clamps to the nearest in-pane
-  square; release commits at the clamped position. The crop stays anchored
-  during a region drag so live geometry changes do not shift the pointer's
-  screen-square mapping. `Esc` cancels an active drag and restores the original
-  geometry/pan without quitting.
-
-The drag preview uses the same geometry that release commits, with a distinct
-cyan tint and no hidden validity rules: good regions may be drawn anywhere and
-overlap bad regions freely. Overlap changes diff masking, never numbering or
-existence.
+- **Separate clicks from edits.** Left-drag geometry is chosen at mousedown and
+  begins only after the pointer leaves the starting square; selection clicks
+  and zero-movement drags do not mutate geometry or push undo.
+- **Avoid mouse modifiers.** Terminal multiplexers such as tmux swallow
+  modifier-drag chords. Creation kind is an explicit mode shown in the controls
+  block, and all essential actions use plain drags/clicks or keys.
+- **Every region stays movable.** Large regions move by their interior, but
+  thin/1x1/no-interior regions need a handle too: dragging the drawn numbered
+  label moves the region. A label overlapping a different region yields to that
+  region's click target rather than stealing it.
+- **Every region stays resizable.** Edges and corners resize, including thin
+  regions; when both edges of an axis coincide, dragging expands toward the
+  pointer instead of hiding a silent validity rule.
+- **Preview equals commit.** Drag previews use the committed geometry and a
+  distinct cyan tint; pointer capture clamps outside-pane motion to the nearest
+  in-pane square, and `Esc` cancels/restores instead of quitting.
+- **Overlap only changes classification.** Good regions may overlap bad regions
+  freely; overlap changes diff masking, never numbering or existence.
 
 ## Controls block
 
-`F1` and the help overlay are gone. Every non-modal control is shown in a
-compact block at the bottom, grouped into readable tokens and wrapped between
-tokens to fit the terminal width. The block starts with the current focus, so
-the same row answers both "what can I press?" and "where am I typing?".
-The block is generated from the single keymap registry used by dispatch and
-`--help`, so advertised controls cannot drift from behavior.
+There is no hidden help mode. Every non-modal control is shown in a compact
+block at the bottom, wrapped between readable tokens to fit the terminal width.
+Its first line starts with the current focus and the active creation kind so
+the same row answers "what can I press?" and "where am I typing / what will a
+drag create?". It is generated from the single keymap registry shared with
+dispatch and `--help`, so advertised controls cannot drift from behavior.
 
 ## Status, errors, and modality
 
-- Transient notifications (created/updated/deleted region, cancelled drag,
-  focus changed, pan reset) are info-level and clear on the next non-motion
-  input. Save confirmations are success-level and persist in the last-result
-  slot.
-- Errors and quit prompts use a warning/error color and a clear recovery path
-  (`Esc` stay, `d` discard & quit, `s` save all & quit).
-- The queue overlay uses the same pane/cell rendering and supports filters,
-  search, numeric jump, and `Esc` close.
-- Modals are centered, width-clamped, and never draw outside the terminal.
+- The status row surfaces the most actionable feedback in a fixed priority
+  order (current notification, selected-region detail, persistent save result,
+  legend). Save confirmation persists so it cannot flash away, while
+  warnings/errors stay visible until replaced; exact clearing/priority rules:
+  [§5.5](SNAPSHOT_REVIEW.md#55-notifications).
+- Feedback uses wording plus color, with distinct success/warning/error
+  styling rather than color alone.
+- Quit/discard flows use the modal box with explicit choices and an escape
+  path. Queue browsing reuses the same modal box with the same explicit close
+  behavior. Modals are centered, width-clamped, and never draw outside the
+  terminal.
 
 ## Color and glyphs
 
-- Title/header backgrounds: deep indigo title, focus-colored controls heading,
-  dark context/editor surfaces, high-contrast text.
+- Title/header backgrounds: deep indigo title, focus-colored first controls
+  line, dark context/editor surfaces, high-contrast text.
 - Region overlays: red tint for bad, green tint for good, cyan for active drag,
-  yellow for selected. The legend line states these meanings.
-- Inactive panes are blended strongly toward the dark surface (`dim_glyph`)
-  rather than merely losing a border highlight, so focus remains obvious even
-  when the terminal palette is limited.
-- Overlay tints, diff classifications, and document wrapping are computed from
+  yellow for selected; labels carry the region number/kind so meaning does not
+  depend on tint alone. The legend states these meanings.
+- Inactive panes are blended strongly toward the dark surface rather than
+  merely losing a border highlight, so focus stays obvious even on limited
+  palettes.
+- Overlay tints, diff classifications, and document wrapping are derived from
   the same model the screen displays; the renderer never invents geometry.
 
 ## QA artifacts
 
-Named UI state snapshots live under `crates/game/tests/ui_states/` and are
-managed by `snapshot_review ui-states` (`list`, `show`, `verify`, `bless`).
-They lock layout, copy, focus labels, controls block, and modal content for the
-states reviewers care about (clean image focus, dirty note editor, numbered
-regions, good-drag preview, save confirmation, queue modal, quit prompt,
-narrow 80-column layout). A human reviews a state in a terminal with
-`ui-states show <name>` (truecolor) or reviews its plain-text diff, then records
-approval with `ui-states bless ... --reviewer <name> --note <what was checked>`.
+Named UI state snapshots under `crates/game/tests/ui_states/` are deterministic
+synthetic states rendered through the normal draw path. They lock layout, copy,
+focus labels, controls block, and modal content for the states reviewers care
+about, but remain human-approved artifacts: `verify` detects drift, while
+approval records explicit review. See
+[`SNAPSHOT_REVIEW.md` §9](SNAPSHOT_REVIEW.md#9-verification) for the commands,
+state coverage, and fixture-update review rules.

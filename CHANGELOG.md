@@ -11,6 +11,26 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Refocus snapshot review UI doc on design rationale
+
+### docs(tooling): refocus snapshot review UI doc on design rationale
+
+- Rewrote `docs/SNAPSHOT_REVIEW_UI.md` around user needs, information hierarchy, focus/safety principles, layout intent, gesture rationale, controls/status visual language, and QA rationale, replacing exact bindings/thresholds/persistence lists with cross-links to `docs/SNAPSHOT_REVIEW.md`.
+- Moved the UI-only behavior details into `docs/SNAPSHOT_REVIEW.md`: context-column/editor-height layout conditions, controls-line `new:bad`/`new:good` state, label-overlap hit precedence (and fixed the `always moves` label wording), and the UI-state fixture warning about diff-reviewing control-copy changes instead of blind `bless --all`.
+- No code changes; docs-only.
+
+---
+
+## 2026-12-30 — Tighten snapshot review UI design doc accuracy
+
+### docs(tooling): tighten snapshot review UI design doc accuracy
+
+- Corrected stale/inaccurate details in `docs/SNAPSHOT_REVIEW_UI.md`: focus title value is `focus:note` (also fixed in `SNAPSHOT_REVIEW.md`), image-only letter list includes `g`, focus-click wording no longer claims context-pane clicks focus, and the layout notes stacked pane labels and context-column height condition.
+- Clarified semantics: good regions cut bad areas back to the gated/golden plane rather than marking differences acceptable; middle-click deletion is immediate while left-drag edits wait for the movement threshold; label drag yields to another region's click target when labels overlap.
+- Updated UI doc for current UI: controls block shows focus plus `new:bad`/`new:good`, success/info/warning notification persistence wording matches behavior, queue overlay uses the modal box, and QA artifacts section warns that control-copy changes touch all UI state fixtures and should be diff-reviewed rather than blindly re-blessed.
+
+---
+
 ## 2026-12-30 — Move regions by label drag and toggle new-region kind with g
 
 ### tooling: move regions by label drag and toggle new-region kind with g
