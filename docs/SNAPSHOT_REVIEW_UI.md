@@ -97,11 +97,13 @@ leaves the starting square (a click does not create or edit geometry):
   thin regions (1-wide/1-high). When both edges of an axis coincide, dragging
   expands toward the pointer (so a 1x1 region expands in the drag direction).
 - **Interior**: move.
-- **Ctrl-drag on a region**: force move regardless of corner/edge; this is how
-  thin/no-interior and 1x1 regions move.
-- **Ctrl-drag on empty space**: create a good region. Plain drag on empty
-  creates a bad region. (`Ctrl` replaces `Shift` because tmux captures
-  Shift-drag.)
+- **Region label**: dragging the drawn `N:B`/`N:G` label always moves the
+  region, giving thin/no-interior and 1x1 regions a reliable drag handle
+  without mouse modifiers.
+- **Empty space**: plain drag creates a region of the selected kind. `g`
+  toggles the kind between bad and good; the controls block shows the active
+  `new:bad`/`new:good` state. No modifier-drag gestures are required, avoiding
+  tmux capture.
 - **Middle-click**: delete the effective region under the pointer.
 - **Right-drag**: pan the shared crop; `Esc` resets pan.
 - **Pointer capture**: motion outside the pane clamps to the nearest in-pane

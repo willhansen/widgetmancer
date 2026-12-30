@@ -18,6 +18,7 @@ pub(crate) enum Command {
     Focus,
     ToggleApproved,
     ToggleOverlay,
+    ToggleCreateKind,
     DeleteRegion,
     CyclePrev,
     CycleNext,
@@ -41,6 +42,7 @@ pub(crate) const ALL_COMMANDS: &[Command] = &[
     Command::Focus,
     Command::ToggleApproved,
     Command::ToggleOverlay,
+    Command::ToggleCreateKind,
     Command::DeleteRegion,
     Command::CyclePrev,
     Command::CycleNext,
@@ -77,8 +79,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "Esc", action: "cancel drag/modal/search, reset pan, or quit", label: "Esc:cancel/reset/quit", commands: &[Command::Quit], group: "Navigate & save" },
     KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
     KeyHint { key: "Ctrl+D", action: "clear current in-memory draft", label: "Ctrl+D:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
-    KeyHint { key: "drag", action: "drag empty area to create a bad region; interior moves; corners/edges resize", label: "L-drag:bad/move/resize", commands: &[], group: "Mouse" },
-    KeyHint { key: "Ctrl-drag", action: "empty area: create good region; on region: force move", label: "Ctrl-drag:good/force-move", commands: &[], group: "Mouse" },
+    KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", label: "L-drag:new/move/resize", commands: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", label: "R-drag:pan", commands: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", label: "M-click:delete", commands: &[], group: "Mouse" },
     KeyHint { key: "type", action: "edit the snapshot note (note-editor focus only)", label: "type:note (editor)", commands: &[], group: "Note editor" },
@@ -87,6 +88,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "[/]", action: "cycle regions (bad and good)", label: "[/]:select", commands: &[Command::CyclePrev, Command::CycleNext], group: "Image & regions" },
     KeyHint { key: "a", action: "toggle approved lifecycle flag", label: "a:approved flag", commands: &[Command::ToggleApproved], group: "Image & regions" },
     KeyHint { key: "m", action: "toggle region overlays", label: "m:overlay", commands: &[Command::ToggleOverlay], group: "Image & regions" },
+    KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", label: "g:new=bad/good", commands: &[Command::ToggleCreateKind], group: "Image & regions" },
     KeyHint { key: "Ctrl+R", action: "toggle alternate reference when it differs", label: "Ctrl+R:alt ref", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
     KeyHint { key: "Ctrl+K", action: "create in-memory game snapshot from current render", label: "Ctrl+K:new game", commands: &[Command::NewGame], group: "Extra / advanced" },
     KeyHint { key: "Ctrl+T", action: "create reviewer terminal self-snapshot", label: "Ctrl+T:self snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
@@ -113,6 +115,7 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
         Key::PageDown => Some(Command::PageDown),
         Key::Char('a') if image_focus => Some(Command::ToggleApproved),
         Key::Char('m') if image_focus => Some(Command::ToggleOverlay),
+        Key::Char('g') if image_focus => Some(Command::ToggleCreateKind),
         Key::Char('x') | Key::Delete | Key::Backspace if image_focus => Some(Command::DeleteRegion),
         Key::Char('[') if image_focus => Some(Command::CyclePrev),
         Key::Char(']') if image_focus => Some(Command::CycleNext),
@@ -124,15 +127,20 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
 /// Always-visible compact control block: every non-modal control, wrapped to
 /// the terminal width. Nothing is hidden behind a help overlay or silently
 /// truncated with "more" counters.
-pub(crate) fn controls_lines(term_width: u16, image: bool) -> Vec<String> {
+pub(crate) fn controls_lines(term_width: u16, image: bool, create_good: bool) -> Vec<String> {
     let available = term_width.saturating_sub(1).max(10) as usize;
     let mut lines = Vec::new();
-    let mut line = if image { "IMAGE FOCUS".to_string() } else { "NOTE EDITOR FOCUS".to_string() };
+    let mut line = if image {
+        format!("IMAGE FOCUS  new:{}", if create_good { "good" } else { "bad" })
+    } else {
+        "NOTE EDITOR FOCUS".to_string()
+    };
+    let mut heading_only = true;
     for hint in KEY_HINTS {
         let token = hint.label;
-        let sep = if line.contains("FOCUS") { "  " } else { "   " };
+        let sep = if heading_only { "  " } else { "   " };
         if line.chars().count() + sep.chars().count() + token.chars().count() > available
-            && !line.ends_with("FOCUS")
+            && !heading_only
         {
             lines.push(line);
             line = token.to_string();
@@ -140,6 +148,7 @@ pub(crate) fn controls_lines(term_width: u16, image: bool) -> Vec<String> {
             line.push_str(sep);
             line.push_str(token);
         }
+        heading_only = false;
     }
     lines.push(line);
     lines
@@ -199,6 +208,7 @@ mod tests {
             ],
             "a" => vec![(key('a'), Command::ToggleApproved)],
             "m" => vec![(key('m'), Command::ToggleOverlay)],
+            "g" => vec![(key('g'), Command::ToggleCreateKind)],
             "PgUp/Dn" => vec![
                 (InputEvent::Key(Key::PageUp), Command::PageUp),
                 (InputEvent::Key(Key::PageDown), Command::PageDown),
@@ -232,7 +242,7 @@ mod tests {
 
     #[test]
     fn image_only_letter_commands_do_not_fire_in_editor_focus() {
-        for ch in ['a', 'm', 'x', 'u', '[', ']'] {
+        for ch in ['a', 'm', 'g', 'x', 'u', '[', ']'] {
             let event = InputEvent::Key(Key::Char(ch));
             assert!(command_for_event(&event, false).is_none());
             assert!(command_for_event(&event, true).is_some());
@@ -252,7 +262,7 @@ mod tests {
     #[test]
     fn controls_block_lists_every_control_without_hiding_behind_help() {
         for width in [80u16, 120, 200] {
-            let lines = controls_lines(width, true);
+            let lines = controls_lines(width, true, false);
             let joined = lines.join("\n");
             for hint in KEY_HINTS {
                 assert!(
@@ -261,13 +271,15 @@ mod tests {
                     hint.label
                 );
             }
-            assert!(joined.contains("IMAGE FOCUS"));
+            assert!(joined.contains("IMAGE FOCUS  new:bad"));
             assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
             assert!(!joined.contains("F1"));
         }
-        let editor = controls_lines(120, false).join("\n");
+        let good = controls_lines(120, true, true).join("\n");
+        assert!(good.contains("IMAGE FOCUS  new:good"));
+        let editor = controls_lines(120, false, false).join("\n");
         assert!(editor.contains("NOTE EDITOR FOCUS"));
-        assert!(editor.contains("Ctrl-drag:good/force-move"));
+        assert!(editor.contains("g:new=bad/good"));
     }
 
     #[test]

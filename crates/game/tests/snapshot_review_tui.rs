@@ -280,10 +280,11 @@ fn golden_review_shared_region_numbers_and_approve_stay() {
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
     assert!(pty.wait_for_screen("1:B", TIMEOUT), "bad region label missing:\n{}", pty.screen_text());
-    // Ctrl-drag on empty space creates good region #2 in the same counter.
-    pty.send(b"\x1b[<16;55;18M").unwrap();
-    pty.send(b"\x1b[<48;70;22M").unwrap();
-    pty.send(b"\x1b[<16;70;22m").unwrap();
+    // `g` switches new-region kind to good; plain drag creates #2 in the same counter.
+    pty.send(b"g").unwrap();
+    pty.send(b"\x1b[<0;55;18M").unwrap();
+    pty.send(b"\x1b[<32;70;22M").unwrap();
+    pty.send(b"\x1b[<0;70;22m").unwrap();
     assert!(
         pty.wait_for_screen("2:G", TIMEOUT),
         "good region label missing:\n{}",
@@ -486,8 +487,8 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
         "Ctrl+N:next",
         "Ctrl+P:prev",
         "Ctrl+C:quit",
-        "L-drag:bad/move/resize",
-        "Ctrl-drag:good/force-move",
+        "L-drag:new/move/resize",
+        "g:new=bad/good",
         "R-drag:pan",
         "F2:analysis",
     ] {
@@ -526,7 +527,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
     for label in [
         "IMAGE FOCUS",
         "Ctrl+S:save & next",
-        "Ctrl-drag:good/force-move",
+        "g:new=bad/good",
         "R-drag:pan",
         "F2:analysis",
     ] {
@@ -575,7 +576,7 @@ fn queue_overlay_keys_filter_search_and_close_through_pty() {
 }
 
 #[test]
-fn ctrl_drag_good_region_and_right_drag_pan_via_sgr_pty() {
+fn g_toggle_good_region_and_right_drag_pan_via_sgr_pty() {
     let snapshots = fixture("pty_regions_pan", &["solved/0004"]);
     let approval_path = snapshots.join("solved/0004/snapshot/approval.json");
     let mut pty = spawn_goldens(&snapshots);
@@ -587,10 +588,11 @@ fn ctrl_drag_good_region_and_right_drag_pan_via_sgr_pty() {
     pty.send(b"\x1b[<0;20;12m").unwrap();
     assert!(pty.wait_for_screen("1:B", TIMEOUT));
 
-    // Ctrl-drag on empty area: cb=16 press, cb=48 (ctrl+motion) hold.
-    pty.send(b"\x1b[<16;55;18M").unwrap();
-    pty.send(b"\x1b[<48;70;22M").unwrap();
-    pty.send(b"\x1b[<16;70;22m").unwrap();
+    // `g` toggles the new-region kind; plain drag on empty area creates good.
+    pty.send(b"g").unwrap();
+    pty.send(b"\x1b[<0;55;18M").unwrap();
+    pty.send(b"\x1b[<32;70;22M").unwrap();
+    pty.send(b"\x1b[<0;70;22m").unwrap();
     assert!(pty.wait_for_screen("2:G", TIMEOUT), "{}", pty.screen_text());
 
     // Right-drag motion (cb=34) pans the shared crop; Esc resets the pan.

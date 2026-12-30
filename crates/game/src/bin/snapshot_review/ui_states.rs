@@ -51,7 +51,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "good-drag-preview",
         width: 120,
         height: 34,
-        description: "active Ctrl-drag creating a good region with live preview",
+        description: "active drag creating a good region with live preview (g toggled)",
     },
     UiStateDef {
         name: "save-confirmation",
@@ -232,6 +232,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         }
         "good-drag-preview" => {
             let mut app = base_app(def.width, def.height, false);
+            app.create_good = true;
             app.gesture = Some(Gesture::Create {
                 anchor: (18, 7),
                 current: (24, 11),
@@ -715,6 +716,7 @@ mod tests {
 
         let drag = render_plain("good-drag-preview").unwrap();
         assert!(drag.contains("1:G"), "good drag preview label missing:\n{drag}");
+        assert!(drag.contains("IMAGE FOCUS  new:good"), "{drag}");
 
         let saved = render_plain("save-confirmation").unwrap();
         assert!(saved.contains("saved #9001: 18-char note"));
@@ -729,7 +731,8 @@ mod tests {
 
         let narrow = render_plain("narrow-80-controls").unwrap();
         assert!(narrow.lines().all(|line| line.chars().count() <= 80));
-        assert!(narrow.contains("Ctrl-drag:good/force-move"));
+        assert!(narrow.contains("IMAGE FOCUS  new:bad"));
+        assert!(narrow.contains("g:new=bad/good"));
         assert!(narrow.contains("R-drag:pan"));
     }
 

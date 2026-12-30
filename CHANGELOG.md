@@ -11,6 +11,18 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Move regions by label drag and toggle new-region kind with g
+
+### tooling: move regions by label drag and toggle new-region kind with g
+
+- Replaced modifier-drag gestures (`Shift`/`Ctrl`) because tmux did not reliably deliver them: dragging a region's drawn `N:B`/`N:G` label now always moves that region (handy for thin/1x1/no-interior regions), while plain edge/corner drag still resizes.
+- Added image-focus `g` to toggle the empty-area creation kind between bad and good regions. The always-visible controls block now shows the active mode as `IMAGE FOCUS  new:bad`/`new:good` and advertises `g:new=bad/good`.
+- Label hit-testing respects visual draw order but does not steal clicks when a label overlaps a different region; labels drawn over their own top row still move the region.
+- Updated keymap/controls, README/docs, SGR PTY tests (`g` + plain drag for good regions), and regenerated named UI state snapshots; reviewed fixture diffs are limited to the controls block text/wrapping.
+- Tests: workspace tests pass (`cargo test --workspace --features game/debug-tools`), `snapshot_review ui-states verify` passes, and `./snapshot-tool verify-issues` reports all 44 fixtures OK.
+
+---
+
 ## 2026-12-30 — Switch cutout drag to Ctrl and enable thin region resizing
 
 ### tooling: switch cutout drag to Ctrl and enable thin region resizing

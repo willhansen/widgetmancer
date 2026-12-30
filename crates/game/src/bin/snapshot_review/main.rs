@@ -282,6 +282,8 @@ struct ReviewApp {
     gesture: Option<Gesture>,
     after_pane: Option<PaneGeometry>,
     overlay_on: bool,
+    /// Kind used by the next empty-area creation drag (`g` toggles).
+    create_good: bool,
     pan: (i32, i32),
     quit_prompt: bool,
     queue_overlay: Option<QueueModal>,
@@ -349,6 +351,7 @@ impl ReviewApp {
             gesture: None,
             after_pane: None,
             overlay_on: true,
+            create_good: false,
             pan: (0, 0),
             quit_prompt: false,
             queue_overlay: None,
@@ -922,6 +925,49 @@ impl ReviewApp {
         Ok(())
     }
 
+    /// Pane-local character cell for a terminal coordinate inside the pane.
+    fn pane_cell(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
+        let pane = self.after_pane.as_ref()?;
+        let local_x = (term_x.saturating_sub(1)).checked_sub(pane.origin.0)? as usize;
+        let local_y = (term_y.saturating_sub(1)).checked_sub(pane.origin.1)? as usize;
+        if local_x >= pane.width || local_y >= pane.height {
+            return None;
+        }
+        Some((local_x as i32, local_y as i32))
+    }
+
+    /// Region whose drawn `N:B`/`N:G` label covers the terminal cell, if any.
+    /// Later-drawn labels win, matching render order.
+    fn region_label_at(&self, term_x: u16, term_y: u16) -> Option<usize> {
+        if !self.overlay_on {
+            return None;
+        }
+        let (cell_x, cell_y) = self.pane_cell(term_x, term_y)?;
+        let pane = self.after_pane.as_ref()?;
+        for (index, region) in self.current().golden_regions.iter().enumerate().rev() {
+            if region.status != "bad" && region.status != "good" {
+                continue;
+            }
+            let label = format!("{}:{}", region.number, golden_status_marker(&region.status));
+            let px = 2 * region.bounds[0] - pane.crop.x0 as i32;
+            let mut py = region.bounds[1] - pane.crop.y0 as i32;
+            if px < 0 || py < 0 {
+                continue;
+            }
+            if py > 0 {
+                py -= 1;
+            }
+            if py >= pane.height as i32 {
+                continue;
+            }
+            let len = label.chars().count() as i32;
+            if cell_y == py && cell_x >= px && cell_x < px + len && cell_x < pane.width as i32 {
+                return Some(index);
+            }
+        }
+        None
+    }
+
     fn pane_screen_square(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
         let pane = self.after_pane.as_ref()?;
         let local_x = (term_x.saturating_sub(1)).checked_sub(pane.origin.0)? as usize;
@@ -1118,13 +1164,7 @@ impl ReviewApp {
         Action::Redraw
     }
 
-    fn classify_region_drag(
-        &self,
-        index: usize,
-        sx: i32,
-        sy: i32,
-        force_move: bool,
-    ) -> RegionDrag {
+    fn classify_region_drag(&self, index: usize, sx: i32, sy: i32) -> RegionDrag {
         let bounds = self.current().golden_regions[index].bounds;
         let make_move = || RegionDrag::Move {
             index,
@@ -1133,9 +1173,6 @@ impl ReviewApp {
             original: bounds,
             pushed: false,
         };
-        if force_move {
-            return make_move();
-        }
         let on_left = sx == bounds[0];
         let on_right = sx == bounds[2];
         let on_top = sy == bounds[1];
@@ -1167,15 +1204,33 @@ impl ReviewApp {
                     let Some((sx, sy)) = self.pane_pointer(x, y) else {
                         return Action::None;
                     };
-                    if let Some(index) = self.region_at_click(sx, sy) {
+                    let label_index = self.region_label_at(x, y);
+                    let region_index = self.region_at_click(sx, sy);
+                    // Dragging a label moves its region. A label overlapping a
+                    // different region must not steal that region's own click
+                    // target, but a label drawn over its own top row still moves.
+                    let (by_label, hit_index) = match (label_index, region_index) {
+                        (Some(label), Some(region)) if label == region => (true, Some(region)),
+                        (Some(_), Some(region)) => (false, Some(region)),
+                        (Some(label), None) => (true, Some(label)),
+                        (None, Some(region)) => (false, Some(region)),
+                        (None, None) => (false, None),
+                    };
+                    if let Some(index) = hit_index {
                         self.selected_golden_region = Some(index);
-                        self.gesture = Some(Gesture::Region(self.classify_region_drag(
-                            index,
-                            sx,
-                            sy,
-                            mouse.modifiers.ctrl,
-                        )));
                         let bounds = self.current().golden_regions[index].bounds;
+                        let drag = if by_label {
+                            RegionDrag::Move {
+                                index,
+                                grab: (sx, sy),
+                                start_square: (sx, sy),
+                                original: bounds,
+                                pushed: false,
+                            }
+                        } else {
+                            self.classify_region_drag(index, sx, sy)
+                        };
+                        self.gesture = Some(Gesture::Region(drag));
                         self.notify(
                             format!(
                                 "#{} {} [{},{},{},{}]",
@@ -1187,7 +1242,7 @@ impl ReviewApp {
                         );
                     } else {
                         self.selected_golden_region = None;
-                        let good = mouse.modifiers.ctrl;
+                        let good = self.create_good;
                         self.gesture = Some(Gesture::Create {
                             anchor: (sx, sy),
                             current: (sx, sy),
@@ -1567,7 +1622,11 @@ impl ReviewApp {
     }
 
     fn controls_lines(&self) -> Vec<String> {
-        keymap::controls_lines(self.term_width, self.focus == Focus::Image)
+        keymap::controls_lines(
+            self.term_width,
+            self.focus == Focus::Image,
+            self.create_good,
+        )
     }
 
     fn editor_rect(&self) -> Rect {
@@ -1918,6 +1977,17 @@ impl ReviewApp {
                 self.overlay_on = !self.overlay_on;
                 self.notify(
                     format!("overlay {}", if self.overlay_on { "on" } else { "off" }),
+                    MessageLevel::Info,
+                );
+                Action::Redraw
+            }
+            Command::ToggleCreateKind => {
+                self.create_good = !self.create_good;
+                self.notify(
+                    format!(
+                        "new region kind: {} (drag empty area)",
+                        if self.create_good { "good" } else { "bad" }
+                    ),
                     MessageLevel::Info,
                 );
                 Action::Redraw
@@ -3641,9 +3711,9 @@ mod tests {
             let lines = app.controls_lines();
             let joined = lines.join("\n");
             for label in [
-                "IMAGE FOCUS",
-                "L-drag:bad/move/resize",
-                "Ctrl-drag:good/force-move",
+                "IMAGE FOCUS  new:bad",
+                "L-drag:new/move/resize",
+                "g:new=bad/good",
                 "R-drag:pan",
                 "Ctrl+S:save & next",
                 "Ctrl+N:next",
@@ -3758,48 +3828,46 @@ mod tests {
             width: 20,
             height: 10,
         });
-        let drag = |app: &mut ReviewApp, ctrl: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
+        let drag = |app: &mut ReviewApp, x0: i32, y0: i32, x1: i32, y1: i32| {
             let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
             let (tx0, ty0) = t(x0, y0);
             let (tx1, ty1) = t(x1, y1);
-            let modifiers = input_decode::Modifiers {
-                ctrl,
-                ..Default::default()
-            };
             app.handle_event(InputEvent::Mouse(MouseInput {
                 kind: MouseKind::Press,
                 button: Some(MouseButton::Left),
                 x: tx0,
                 y: ty0,
-                modifiers,
+                modifiers: Default::default(),
             }));
             app.handle_event(InputEvent::Mouse(MouseInput {
                 kind: MouseKind::Hold,
                 button: Some(MouseButton::Left),
                 x: tx1,
                 y: ty1,
-                modifiers,
+                modifiers: Default::default(),
             }));
             app.handle_event(InputEvent::Mouse(MouseInput {
                 kind: MouseKind::Release,
                 button: Some(MouseButton::Left),
                 x: tx1,
                 y: ty1,
-                modifiers,
+                modifiers: Default::default(),
             }));
         };
-        // Ctrl-drag on empty space creates a numbered good region anywhere.
-        drag(&mut app, true, 6, 6, 7, 7);
+        // `g` arms good-region creation; plain drag on empty space creates it.
+        app.handle_event(InputEvent::Key(Key::Char('g')));
+        drag(&mut app, 6, 6, 7, 7);
         assert_eq!(app.views[0].golden_regions.len(), 1);
         assert_eq!(app.views[0].golden_regions[0].number, 1);
         assert_eq!(app.views[0].golden_regions[0].status, "good");
-        // Bad region shares the same counter.
-        drag(&mut app, false, 1, 1, 3, 3);
+        // `g` toggles back to bad; both share the same counter.
+        app.handle_event(InputEvent::Key(Key::Char('g')));
+        drag(&mut app, 1, 1, 3, 3);
         assert_eq!(app.views[0].golden_regions[1].number, 2);
         assert_eq!(app.views[0].golden_regions[1].status, "bad");
-        // Ctrl-drag starting on empty space can overlap a bad region; both
-        // stay numbered and the bad region is not removed.
-        drag(&mut app, true, 4, 4, 2, 2);
+        // A good region can overlap a bad one; both stay numbered.
+        app.handle_event(InputEvent::Key(Key::Char('g')));
+        drag(&mut app, 4, 4, 2, 2);
         assert_eq!(app.views[0].golden_regions.len(), 3);
         assert!(app.views[0]
             .golden_regions
@@ -3921,17 +3989,17 @@ mod tests {
             width: 20,
             height: 10,
         });
-        let drag = |app: &mut ReviewApp, ctrl: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
+        let drag = |app: &mut ReviewApp, x0: i32, y0: i32, x1: i32, y1: i32| {
             let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
             let (tx0, ty0) = t(x0, y0);
             let (tx1, ty1) = t(x1, y1);
-            let modifiers = input_decode::Modifiers { ctrl, ..Default::default() };
-            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Press, button: Some(MouseButton::Left), x: tx0, y: ty0, modifiers }));
-            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Hold, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers }));
-            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Release, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers }));
+            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Press, button: Some(MouseButton::Left), x: tx0, y: ty0, modifiers: Default::default() }));
+            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Hold, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers: Default::default() }));
+            app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Release, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers: Default::default() }));
         };
-        drag(&mut app, false, 1, 1, 3, 3);
-        drag(&mut app, true, 4, 4, 2, 2);
+        drag(&mut app, 1, 1, 3, 3);
+        app.handle_event(InputEvent::Key(Key::Char('g')));
+        drag(&mut app, 4, 4, 2, 2);
         assert_eq!(app.views[0].golden_regions.len(), 2);
         // Middle click inside the masked area removes the cutout only.
         let tx = 2 * 2 + 1;
@@ -4347,7 +4415,7 @@ mod tests {
     }
 
     #[test]
-    fn single_cell_region_resizes_and_ctrl_drag_moves_with_frame_clamp() {
+    fn single_cell_region_resizes_and_label_drag_moves_with_frame_clamp() {
         use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("single_cell_move");
         let mut view = dummy_view(&dir, true);
@@ -4378,16 +4446,9 @@ mod tests {
         app.handle_event(Event::Mouse(MouseEvent::Hold(hx, hy)));
         app.handle_event(Event::Mouse(MouseEvent::Release(hx, hy)));
         assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 2, 2]);
-        // Ctrl-drag force-moves a 1x1/no-interior region.
-        let ctrl = input_decode::Modifiers { ctrl: true, ..Default::default() };
-        let (px, py) = ((2 * 1 + 1) as u16, (1 + 3) as u16);
-        app.handle_event(InputEvent::Mouse(MouseInput {
-            kind: MouseKind::Press,
-            button: Some(MouseButton::Left),
-            x: px,
-            y: py,
-            modifiers: ctrl,
-        }));
+        // Dragging the numbered label force-moves a 1x1/no-interior region.
+        let (px, py) = region_label_term(&app, [1, 1, 2, 2]);
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, px, py)));
         assert!(matches!(app.gesture, Some(Gesture::Region(RegionDrag::Move { .. }))));
         app.update_region_drag(100, 100);
         let bounds = app.views[0].golden_regions[0].bounds;
@@ -4550,6 +4611,19 @@ mod tests {
         )
     }
 
+    fn region_label_term(app: &ReviewApp, bounds: [i32; 4]) -> (u16, u16) {
+        let pane = app.after_pane.as_ref().expect("pane geometry after draw");
+        let local_x = 2 * bounds[0] - pane.crop.x0 as i32;
+        let mut local_y = bounds[1] - pane.crop.y0 as i32;
+        if local_y > 0 {
+            local_y -= 1;
+        }
+        (
+            pane.origin.0 + local_x as u16 + 1,
+            pane.origin.1 + local_y.max(0) as u16 + 1,
+        )
+    }
+
     #[test]
     fn harness_ctrl_s_redraws_confirms_and_advances() {
         let base = temp_dir("harness_save_next");
@@ -4616,7 +4690,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_drag_creates_numbered_good_region_and_right_drag_pans() {
+    fn g_toggle_drag_creates_numbered_good_region_and_right_drag_pans() {
         let dir = temp_dir("harness_gesture");
         let mut view = dummy_view(&dir, true);
         let frame = vec![vec![blank_glyph(); 20]; 20];
@@ -4624,26 +4698,27 @@ mod tests {
         view.after = frame;
         let app = ReviewApp::new_golden(vec![view]);
         let mut session = TestSession::new(app, 120, 30);
+        session.key_char('g');
+        assert!(session.screen_contains("new:good"), "{}", session.screen_text());
         let from = square_term(&session.app, 2, 5);
         let to = square_term(&session.app, 4, 6);
-        session.drag_with_modifiers(
-            MouseButton::Left,
-            from,
-            to,
-            input_decode::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
-        );
+        session.drag(MouseButton::Left, from, to);
         let regions = &session.app.current().golden_regions;
         assert_eq!(regions.len(), 1);
         assert_eq!(regions[0].status, "good");
         assert_eq!(regions[0].number, 1);
+        // Toggling `g` back makes the next empty drag a bad region.
+        session.key_char('g');
+        let from = square_term(&session.app, 6, 5);
+        let to = square_term(&session.app, 7, 6);
+        session.drag(MouseButton::Left, from, to);
+        assert_eq!(session.app.current().golden_regions[1].status, "bad");
+        assert_eq!(session.app.current().golden_regions[1].number, 2);
 
         // Plain click on empty space does not create a region.
         let empty = square_term(&session.app, 8, 9);
         session.click(empty.0, empty.1);
-        assert_eq!(session.app.current().golden_regions.len(), 1);
+        assert_eq!(session.app.current().golden_regions.len(), 2);
 
         // Right-drag pans the shared viewport; Esc resets it.
         let crop_before = session.app.after_pane.as_ref().unwrap().crop;
@@ -4662,7 +4737,7 @@ mod tests {
     }
 
     #[test]
-    fn corner_edge_interior_and_ctrl_force_move_rules() {
+    fn corner_edge_interior_and_label_drag_rules() {
         let dir = temp_dir("harness_hit_rules");
         let mut view = dummy_view(&dir, true);
         let frame = vec![vec![blank_glyph(); 10]; 20];
@@ -4693,18 +4768,11 @@ mod tests {
         let edge_to = square_term(&session.app, 7, 3);
         session.drag(MouseButton::Left, edge, edge_to);
         assert_eq!(session.app.current().golden_regions[0].bounds, [1, 0, 7, 5]);
-        // Ctrl-drag on a corner force-moves instead of resizing.
-        let corner2 = square_term(&session.app, 1, 0);
-        let move_to = square_term(&session.app, 2, 1);
-        session.drag_with_modifiers(
-            MouseButton::Left,
-            corner2,
-            move_to,
-            input_decode::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
-        );
+        // Dragging the region label moves instead of resizing, even over a
+        // corner or when the region has no interior.
+        let label = region_label_term(&session.app, [1, 0, 7, 5]);
+        let move_to = (label.0 + 2, label.1 + 1);
+        session.drag(MouseButton::Left, label, move_to);
         assert_eq!(session.app.current().golden_regions[0].bounds, [2, 1, 8, 6]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4850,7 +4918,7 @@ mod tests {
     }
 
     #[test]
-    fn thin_and_single_cell_regions_resize_and_ctrl_drag_moves_them() {
+    fn thin_and_single_cell_regions_resize_and_label_drag_moves_them() {
         let dir = temp_dir("harness_thin_regions");
         let mut view = dummy_view(&dir, true);
         let frame = vec![vec![blank_glyph(); 10]; 40];
@@ -4907,15 +4975,10 @@ mod tests {
         let h_edge_to = square_term(&session.app, 10, 9);
         session.drag(MouseButton::Left, h_edge, h_edge_to);
         assert_eq!(session.app.current().golden_regions[3].bounds, [8, 7, 12, 9]);
-        // Thin regions have no interior, so Ctrl-drag force-moves them.
-        let move_from = square_term(&session.app, 9, 3);
-        let move_to = square_term(&session.app, 10, 3);
-        session.drag_with_modifiers(
-            MouseButton::Left,
-            move_from,
-            move_to,
-            input_decode::Modifiers { ctrl: true, ..Default::default() },
-        );
+        // Thin regions have no interior, so dragging their label moves them.
+        let label = region_label_term(&session.app, [9, 1, 9, 5]);
+        let move_to = (label.0 + 2, label.1);
+        session.drag(MouseButton::Left, label, move_to);
         assert_eq!(session.app.current().golden_regions[2].bounds, [10, 1, 10, 5]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5034,6 +5097,7 @@ mod tests {
             Command::Focus => Key::Char('\t'),
             Command::ToggleApproved => Key::Char('a'),
             Command::ToggleOverlay => Key::Char('m'),
+            Command::ToggleCreateKind => Key::Char('g'),
             Command::DeleteRegion => Key::Char('x'),
             Command::CyclePrev => Key::Char('['),
             Command::CycleNext => Key::Char(']'),
@@ -5154,6 +5218,14 @@ mod tests {
                 assert!(session.app.overlay_on);
                 session.key(key);
                 assert!(!session.app.overlay_on);
+            }
+            Command::ToggleCreateKind => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                assert!(!session.app.create_good);
+                session.key(key);
+                assert!(session.app.create_good);
+                assert!(session.screen_contains("new region kind: good"));
             }
             Command::DeleteRegion => {
                 let mut view = dummy_view(&dir, true);

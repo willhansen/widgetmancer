@@ -240,12 +240,12 @@ tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
 
 | Key / gesture | Action |
 |---|---|
-| left-drag empty area | create numbered bad region |
-| `Ctrl`-drag empty area | create numbered good region anywhere |
+| left-drag empty area | create numbered region of selected kind (`bad`/`good`) |
+| `g` | toggle new-region kind between `bad` and `good` (controls show `new:bad`/`new:good`) |
 | left-drag region interior | move selected region |
+| left-drag region label (`N:B`/`N:G`) | move selected region (works for thin/1×1/no-interior regions too) |
 | left-drag region corner | resize both axes |
 | left-drag region edge | resize that axis (including 1-wide/1-high edges; when both edges coincide, drag expands toward the pointer) |
-| `Ctrl`-drag on a region | force move instead of resize (also moves thin/no-interior and 1×1 regions) |
 | right-drag | pan the shared crop (clamped); `Esc` resets |
 | middle-click | remove effective region under pointer |
 | `x` / `Backspace` / `Delete` | remove selected region |
@@ -256,10 +256,11 @@ tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
 
 Gesture behavior is chosen at mousedown and starts only after the pointer leaves
 the starting cell (a click does not create/edit geometry). Thin regions resize
-from any edge; a 1×1 region expands toward the drag, and `Ctrl`-drag force-moves
-regions without an interior (including 1×1 and 2-wide/2-high). Pointer capture maps
-motion outside the pane to the nearest in-pane square; release commits the
-clamped rectangle shown by the preview. `Esc` cancels an active
+from any edge; a 1×1 region expands toward the drag. Dragging a region's drawn
+label always moves it, so thin/no-interior regions (1×1, 1×N, N×1, 2-wide/2-high)
+remain easy to move without mouse modifiers. Pointer capture maps motion outside
+the pane to the nearest in-pane square; release commits the clamped rectangle
+shown by the preview. `Esc` cancels an active
 creation/move/resize/pan gesture without quitting, restores the original
 geometry/start state, and clears transient pan/undo as appropriate. Selection
 clicks and zero-movement drags do not create undo entries.
@@ -368,15 +369,15 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   document/title/controls formatting, keymap/dispatch contract, in-process
   event-loop save redraw and focus behavior, region masking/normalization/
   clamping/undo and live drag previews, shared good/bad numbering, corner/edge/
-  interior/1×1/thin-resize/Ctrl force-move hit rules, pointer-capture clamping, Esc cancel
+  interior/1×1/thin-resize/label-drag-move hit rules, pointer-capture clamping, Esc cancel
   restoring geometry/pan, focus dimming, metrics-cache reuse, mouse coalescing,
-  raw SGR decoding (right-button motion, Ctrl modifiers, keys), dirty guards,
+  raw SGR decoding (right-button motion, modifiers, keys), dirty guards,
   save-all quit, rollback, duplicate detection, lock stale/recycled handling,
   modal wrapping, parallel load ordering, persisted region-number history, and
   UI state snapshot rendering/verify/approval flow.
 - PTY tests (`crates/game/tests/snapshot_review_tui.rs`): note typing/save,
   immediate Ctrl+S redraw/confirmation, focus-dependent hotkeys, raw SGR
-  left/Ctrl/right-button mouse gestures (region persistence and pan reset),
+  left/right-button mouse gestures and `g`-toggle good creation (region persistence and pan reset),
   compact always-visible controls block/F2 analysis, last-golden save, previous
   navigation, queue overlay, clean resize/exit; the shared PTY harness parses
   output into a semantic screen grid.
