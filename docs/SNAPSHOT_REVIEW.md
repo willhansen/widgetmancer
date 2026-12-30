@@ -1312,17 +1312,21 @@ Implemented:
   quitting with dirty visible/hidden work opens a prompt (`s` save current &
   quit, `d` discard all & quit, `Esc` stay); `Ctrl+D` clears the current
   in-memory draft.
-- **Cutout editing:** right-drag adds good overlays; middle-click on a masked
-  area removes that cutout; middle-click/x/Delete removes bad regions; `u`
-  undoes region geometry edits; full-cover normalization cleans up bad regions
-  and redundant cutouts.
+- **Cutout editing:** right-drag adds good overlays; left-drag interior moves
+  a selected bad region/cutout, left-drag border resizes it; middle-click on a
+  masked area removes that cutout; middle-click/x/Delete removes the selected
+  region/cutout; `u` undoes region geometry edits; full-cover normalization
+  cleans up bad regions and redundant cutouts.
 - **Self-snapshots:** terminal screenshot saved as `screen.txt` with
   `review.json.kind = "self_snapshot"` and no `game_state.json`;
   solved self-snapshots are discoverable in `snapshots/solved/`; region mapping
   remains best-effort using the shared two-column square convention.
 - **Save/move robustness:** new snapshot directories are staged in a temp dir
   with atomic file writes/sync before rename; existing file writes use
-  temp+sync+rename; moves check destinations; saves hold a simple lock file.
+  temp+sync+rename; moves check destinations; saves hold a PID lock file.
+  Stale lock recovery checks whether the recorded PID is still alive (a dead
+  PID or aged corrupt/empty lock is removed); a live holder blocks concurrent
+  saves.
 - **Unified storage/migration:** in-game report filing writes
   `snapshot/review.json` with unified bad regions + approved flag alongside
   legacy `flags.json`; loaders prefer review/approval regions and migrate
@@ -1335,8 +1339,8 @@ Remaining polish:
   no callers depend on it.
 - Self-snapshot coordinate mapping is best-effort two-column squares rather
   than dedicated terminal-cell geometry; preview/scaling polish remains.
-- Cutout geometry editing is add/delete/undo; no resize/move/merge handles yet.
-- Concurrency lock is a simple lockfile (no stale-lock recovery).
+- Cutout geometry editing supports add/move/resize/delete/undo; merging
+  overlapping cutouts into one rectangle is not optimized.
 
 ## 11. Verification
 

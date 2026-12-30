@@ -9,6 +9,19 @@ Newest first.
 
 ---
 
+## 2026-12-29 — Make cutouts movable/resizable and recover stale save locks
+
+### tooling: add cutout move/resize handles and PID-based stale lock recovery
+
+- Left-drag on a selected bad region/cutout moves it; dragging a border resizes
+  it; selection includes good overlays (click masked area); middle-click/x/Delete
+  removes selected region/cutout; `u` still undoes geometry edits.
+- Save lockfiles now record the holder PID and recover stale locks when the PID
+  is dead (or corrupt/empty lock is old); live locks reject concurrent saves.
+- Added tests for cutout move/resize/delete and stale/live lock behavior.
+
+---
+
 ## 2026-12-29 — Finish snapshot review polish: prompt, cutouts, atomic saves, unified storage
 
 ### tooling: add quit prompt, cutout undo/delete, atomic saves, unified review metadata

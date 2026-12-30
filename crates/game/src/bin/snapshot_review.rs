@@ -1489,8 +1489,21 @@ fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
     result
 }
 
+fn process_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if result == 0 {
+        return true;
+    }
+    // EPERM means the process exists but belongs to another user.
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 struct SnapshotLock {
     path: PathBuf,
+    pid: u32,
 }
 
 impl SnapshotLock {
@@ -1498,24 +1511,56 @@ impl SnapshotLock {
         std::fs::create_dir_all(base)
             .map_err(|e| format!("could not create {}: {e}", base.display()))?;
         let path = base.join(".snapshot_review.lock");
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => Ok(SnapshotLock { path }),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
-                "another snapshot_review save is in progress ({})",
-                path.display()
-            )),
-            Err(error) => Err(format!("could not lock {}: {error}", path.display())),
+        let pid = std::process::id();
+        for attempt in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    let _ = write!(file, "{pid}\n");
+                    let _ = file.sync_all();
+                    return Ok(SnapshotLock { path, pid });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let contents = std::fs::read_to_string(&path).unwrap_or_default();
+                    let holder = contents.trim().parse::<u32>().ok();
+                    let stale = match holder {
+                        Some(holder_pid) => !process_is_alive(holder_pid),
+                        None => {
+                            // Corrupt/empty lock: only treat as stale if old.
+                            std::fs::metadata(&path)
+                                .and_then(|m| m.modified())
+                                .ok()
+                                .and_then(|t| t.elapsed().ok())
+                                .is_some_and(|age| age > std::time::Duration::from_secs(5))
+                        }
+                    };
+                    if stale && attempt == 0 {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    return Err(format!(
+                        "another snapshot_review save is in progress ({})",
+                        path.display()
+                    ));
+                }
+                Err(error) => return Err(format!("could not lock {}: {error}", path.display())),
+            }
         }
+        Err(format!("could not acquire lock {}", path.display()))
     }
 }
 
 impl Drop for SnapshotLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Only remove our own lock in case a stale lock was replaced.
+        let contents = std::fs::read_to_string(&self.path).unwrap_or_default();
+        if contents.trim().parse::<u32>().ok() == Some(self.pid) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -1666,6 +1711,23 @@ enum ArmedAction {
     Quit,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum RegionDrag {
+    Move {
+        index: usize,
+        grab: (i32, i32),
+        original: [i32; 4],
+    },
+    Resize {
+        index: usize,
+        min_x: bool,
+        max_x: bool,
+        min_y: bool,
+        max_y: bool,
+        original: [i32; 4],
+    },
+}
+
 #[derive(Clone)]
 struct ApprovePrompt {
     approval_note: TextBuffer,
@@ -1768,6 +1830,8 @@ struct ReviewApp {
     drag_current: Option<(i32, i32)>,
     /// True while dragging a good overlay cutout (right mouse button).
     drag_good: bool,
+    /// Active move/resize drag of an existing region/cutout.
+    region_drag: Option<RegionDrag>,
     after_pane: Option<PaneGeometry>,
     overlay_on: bool,
     armed_action: Option<ArmedAction>,
@@ -1828,6 +1892,7 @@ impl ReviewApp {
             drag_anchor: None,
             drag_current: None,
             drag_good: false,
+            region_drag: None,
             after_pane: None,
             overlay_on: true,
             armed_action: None,
@@ -2425,6 +2490,7 @@ impl ReviewApp {
         self.drag_anchor = None;
         self.drag_current = None;
         self.drag_good = false;
+        self.region_drag = None;
         self.after_pane = None;
         self.armed_action = None;
         self.quit_prompt = false;
@@ -2568,6 +2634,49 @@ impl ReviewApp {
         effective_golden_region_index(&self.current().golden_regions, sx, sy)
     }
 
+    fn region_at_click(&self, sx: i32, sy: i32) -> Option<usize> {
+        if let Some(index) = effective_golden_region_index(&self.current().golden_regions, sx, sy) {
+            return Some(index);
+        }
+        self.current()
+            .golden_regions
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, region)| {
+                region.status == "good"
+                    && sx >= region.bounds[0]
+                    && sx <= region.bounds[2]
+                    && sy >= region.bounds[1]
+                    && sy <= region.bounds[3]
+            })
+            .map(|(index, _)| index)
+    }
+
+    fn update_region_drag(&mut self, sx: i32, sy: i32) {
+        let Some(drag) = self.region_drag else { return; };
+        match drag {
+            RegionDrag::Move { index, grab, original } => {
+                let dx = sx - grab.0;
+                let dy = sy - grab.1;
+                if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
+                    region.bounds = [original[0] + dx, original[1] + dy, original[2] + dx, original[3] + dy];
+                }
+            }
+            RegionDrag::Resize { index, min_x, max_x, min_y, max_y, original } => {
+                let mut bounds = original;
+                if min_x { bounds[0] = sx.min(original[2]); }
+                if max_x { bounds[2] = sx.max(original[0]); }
+                if min_y { bounds[1] = sy.min(original[3]); }
+                if max_y { bounds[3] = sy.max(original[1]); }
+                if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
+                    region.bounds = bounds;
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
     fn push_region_undo(&mut self) {
         let snapshot = self.current().golden_regions.clone();
         let stack = &mut self.current_mut().undo_stack;
@@ -2596,26 +2705,49 @@ impl ReviewApp {
                 let Some((sx, sy)) = self.pane_screen_square(x, y) else {
                     return Action::None;
                 };
-                if let Some(index) = self.golden_region_at(sx, sy) {
+                if let Some(index) = self.region_at_click(sx, sy) {
                     self.selected_golden_region = Some(index);
                     self.drag_anchor = None;
                     self.drag_good = false;
+                    self.region_drag = None;
                     let region = &self.current().golden_regions[index];
-                    self.notify(
-                        format!(
-                            "selected bad region #{} [{},{},{},{}]",
-                            region.number,
-                            region.bounds[0],
-                            region.bounds[1],
-                            region.bounds[2],
-                            region.bounds[3]
-                        ),
-                        MessageLevel::Info,
-                    );
+                    let bounds = region.bounds;
+                    let is_good = region.status == "good";
+                    let width = bounds[2] - bounds[0] + 1;
+                    let height = bounds[3] - bounds[1] + 1;
+                    let (min_x, max_x, min_y, max_y) = if width == 1 && height == 1 {
+                        (false, true, false, true)
+                    } else {
+                        (
+                            sx == bounds[0] && width >= 2,
+                            sx == bounds[2] && width >= 2,
+                            sy == bounds[1] && height >= 2,
+                            sy == bounds[3] && height >= 2,
+                        )
+                    };
+                    self.push_region_undo();
+                    if min_x || max_x || min_y || max_y {
+                        self.region_drag = Some(RegionDrag::Resize {
+                            index, min_x, max_x, min_y, max_y, original: bounds,
+                        });
+                        self.notify(
+                            format!("resizing {} [{},{},{},{}]", if is_good { "good overlay" } else { "bad region" }, bounds[0], bounds[1], bounds[2], bounds[3]),
+                            MessageLevel::Info,
+                        );
+                    } else {
+                        self.region_drag = Some(RegionDrag::Move {
+                            index, grab: (sx, sy), original: bounds,
+                        });
+                        self.notify(
+                            format!("moving {} [{},{},{},{}]", if is_good { "good overlay" } else { "bad region" }, bounds[0], bounds[1], bounds[2], bounds[3]),
+                            MessageLevel::Info,
+                        );
+                    }
                 } else {
                     self.drag_anchor = Some((sx, sy));
                     self.drag_current = Some((sx, sy));
                     self.drag_good = false;
+                    self.region_drag = None;
                     self.selected_golden_region = None;
                 }
                 Action::Redraw
@@ -2632,37 +2764,37 @@ impl ReviewApp {
             }
             MouseEvent::Press(MouseButton::Middle, x, y) => {
                 if let Some((sx, sy)) = self.pane_screen_square(x, y) {
-                    if let Some(index) = self.golden_region_at(sx, sy) {
-                        self.push_region_undo();
-                        let number = self.current_mut().golden_regions.remove(index).number;
-                        normalize_regions(&mut self.current_mut().golden_regions);
-                        self.selected_golden_region = None;
-                        self.refresh_current_document();
-                        self.notify(format!("removed bad region #{number}"), MessageLevel::Info);
-                        return Action::Redraw;
-                    }
-                    // A masked (good overlay) area: middle-click removes the
-                    // topmost cutout covering the point.
-                    let cutout = self.current().golden_regions.iter().rposition(|r| {
-                        r.status == "good"
-                            && sx >= r.bounds[0]
-                            && sx <= r.bounds[2]
-                            && sy >= r.bounds[1]
-                            && sy <= r.bounds[3]
+                    let target = self.golden_region_at(sx, sy).or_else(|| {
+                        self.current().golden_regions.iter().rposition(|r| {
+                            r.status == "good"
+                                && sx >= r.bounds[0] && sx <= r.bounds[2]
+                                && sy >= r.bounds[1] && sy <= r.bounds[3]
+                        })
                     });
-                    if let Some(index) = cutout {
+                    if let Some(index) = target {
+                        let was_good = self.current().golden_regions[index].status == "good";
+                        let number = self.current().golden_regions[index].number;
                         self.push_region_undo();
                         self.current_mut().golden_regions.remove(index);
                         normalize_regions(&mut self.current_mut().golden_regions);
                         self.selected_golden_region = None;
                         self.refresh_current_document();
-                        self.notify("removed good overlay cutout", MessageLevel::Info);
+                        self.notify(
+                            if was_good { "removed good overlay cutout".to_string() } else { format!("removed bad region #{number}") },
+                            MessageLevel::Info,
+                        );
                         return Action::Redraw;
                     }
                 }
                 Action::None
             }
             MouseEvent::Hold(x, y) => {
+                if self.region_drag.is_some() {
+                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
+                        self.update_region_drag(sx, sy);
+                        return Action::Redraw;
+                    }
+                }
                 if self.drag_anchor.is_some() {
                     if let Some((sx, sy)) = self.pane_screen_square(x, y) {
                         self.drag_current = Some((sx, sy));
@@ -2672,6 +2804,29 @@ impl ReviewApp {
                 Action::None
             }
             MouseEvent::Release(x, y) => {
+                if self.region_drag.take().is_some() {
+                    if let Some((sx, sy)) = self.pane_screen_square(x, y) {
+                        self.update_region_drag(sx, sy);
+                    }
+                    if let Some(index) = self.selected_golden_region {
+                        if let Some(region) = self.current().golden_regions.get(index) {
+                            let kind = if region.status == "good" { "good overlay" } else { "bad region" };
+                            let bounds = region.bounds;
+                            self.notify(
+                                format!("updated {kind} [{},{},{},{}]", bounds[0], bounds[1], bounds[2], bounds[3]),
+                                MessageLevel::Info,
+                            );
+                        }
+                    }
+                    normalize_regions(&mut self.current_mut().golden_regions);
+                    if let Some(index) = self.selected_golden_region {
+                        if index >= self.current().golden_regions.len() {
+                            self.selected_golden_region = None;
+                        }
+                    }
+                    self.refresh_current_document();
+                    return Action::Redraw;
+                }
                 let Some(anchor) = self.drag_anchor.take() else {
                     return Action::None;
                 };
@@ -2756,14 +2911,7 @@ impl ReviewApp {
     }
 
     fn cycle_region_selection(&mut self, delta: i32) {
-        let bad_indices: Vec<usize> = self
-            .current()
-            .golden_regions
-            .iter()
-            .enumerate()
-            .filter(|(_, region)| region.status == "bad")
-            .map(|(index, _)| index)
-            .collect();
+        let bad_indices: Vec<usize> = (0..self.current().golden_regions.len()).collect();
         let count = bad_indices.len();
         if count == 0 {
             self.notify("no bad regions to select", MessageLevel::Info);
@@ -2782,7 +2930,8 @@ impl ReviewApp {
         let region = &self.current().golden_regions[next];
         self.notify(
             format!(
-                "bad region #{}/{} [{},{},{},{}]",
+                "{} #{}/{} [{},{},{},{}]",
+                if region.status == "good" { "good overlay" } else { "bad region" },
                 region.number,
                 count,
                 region.bounds[0],
@@ -2831,6 +2980,7 @@ impl ReviewApp {
         self.drag_anchor = None;
         self.drag_current = None;
         self.drag_good = false;
+        self.region_drag = None;
         self.after_pane = None;
         self.message = None;
         self.message_level = MessageLevel::Info;
@@ -3316,11 +3466,16 @@ impl ReviewApp {
             {
                 if let Some(index) = self.selected_golden_region.take() {
                     if index < self.current().golden_regions.len() {
+                        let was_good = self.current().golden_regions[index].status == "good";
+                        let number = self.current().golden_regions[index].number;
                         self.push_region_undo();
-                        let number = self.current_mut().golden_regions.remove(index).number;
+                        self.current_mut().golden_regions.remove(index);
                         normalize_regions(&mut self.current_mut().golden_regions);
                         self.refresh_current_document();
-                        self.notify(format!("removed bad region #{number}"), MessageLevel::Info);
+                        self.notify(
+                            if was_good { "removed good overlay cutout".to_string() } else { format!("removed bad region #{number}") },
+                            MessageLevel::Info,
+                        );
                     }
                 } else {
                     self.notify("no region selected", MessageLevel::Warning);
@@ -3352,6 +3507,10 @@ impl ReviewApp {
                 let Some(region) = self.current().golden_regions.get(index) else {
                     return Action::Redraw;
                 };
+                if region.status != "bad" {
+                    self.notify("good overlays have no note; select a bad region", MessageLevel::Warning);
+                    return Action::Redraw;
+                }
                 let note = TextBuffer::from_text(region.note.as_deref().unwrap_or(""));
                 let link = TextBuffer::from_text(region.linked_snapshot.as_deref().unwrap_or(""));
                 self.region_edit = Some(RegionEditModal {
@@ -3662,28 +3821,34 @@ impl ReviewApp {
         );
         let selected_detail = self.selected_golden_region.and_then(|index| {
             self.current().golden_regions.get(index).map(|region| {
-                format!(
-                    "region #{} {} [{}:{}:{}:{}]{} note={}",
-                    region.number,
-                    region.status,
-                    region.bounds[0],
-                    region.bounds[1],
-                    region.bounds[2],
-                    region.bounds[3],
-                    region
-                        .linked_snapshot
-                        .as_ref()
-                        .map(|issue| format!(" issue={issue}"))
-                        .unwrap_or_else(|| " issue=unlinked".to_string()),
-                    region.note.as_deref().unwrap_or(""),
-                )
+                if region.status == "good" {
+                    format!(
+                        "good overlay [{}:{}:{}:{}] (drag move, border resize, mid/x delete)",
+                        region.bounds[0], region.bounds[1], region.bounds[2], region.bounds[3]
+                    )
+                } else {
+                    format!(
+                        "bad region #{} [{}:{}:{}:{}]{} note={}",
+                        region.number,
+                        region.bounds[0],
+                        region.bounds[1],
+                        region.bounds[2],
+                        region.bounds[3],
+                        region
+                            .linked_snapshot
+                            .as_ref()
+                            .map(|issue| format!(" issue={issue}"))
+                            .unwrap_or_else(|| " issue=unlinked".to_string()),
+                        region.note.as_deref().unwrap_or(""),
+                    )
+                }
             })
         });
         let warnings = snapshot_link_warnings(&self.current().snapshot_root, &self.current().golden_regions);
         let default_line = if !warnings.is_empty() {
             format!("warnings: {}", warnings.join("; "))
         } else if self.current().solved && self.overlay_on {
-            "legend: G good (gated)  B bad (known-bad allowed)  I ignore (excluded)  magenta: issue flags  cyan: drag".to_string()
+            "legend: B bad (known-bad allowed)  green: good overlay mask  cyan: drag".to_string()
         } else {
             String::new()
         };
@@ -5454,6 +5619,81 @@ mod tests {
         app.handle_event(Event::Key(Key::Ctrl('d')));
         assert_eq!(app.editor.text(), "");
         assert!(!app.note_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cutout_can_be_moved_resized_and_deleted() {
+        use termion::event::{MouseButton, MouseEvent};
+        let dir = temp_dir("cutout_drag");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.views[0].golden_regions = vec![
+            debug::GoldenRegion {
+                number: 1,
+                bounds: [1, 1, 7, 7],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            },
+            debug::GoldenRegion {
+                number: 0,
+                bounds: [2, 2, 4, 4],
+                status: "good".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            },
+        ];
+        app.term_width = 80;
+        app.term_height = 24;
+        app.after_pane = Some(PaneGeometry {
+            origin: (0, 2),
+            crop: Crop { x0: 0, x1: 20, y0: 0, y1: 10 },
+            width: 20,
+            height: 10,
+        });
+        let term = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
+        // Click center of cutout (3,3) and drag +1 right -> move to [3,2,5,4].
+        let (x, y) = term(3, 3);
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, x, y)));
+        let (hx, hy) = term(4, 3);
+        app.handle_event(Event::Mouse(MouseEvent::Hold(hx, hy)));
+        app.handle_event(Event::Mouse(MouseEvent::Release(hx, hy)));
+        let cutout = app.views[0]
+            .golden_regions
+            .iter()
+            .find(|r| r.status == "good")
+            .unwrap();
+        assert_eq!(cutout.bounds, [3, 2, 5, 4], "interior drag moves cutout");
+        // Drag right border x=5 at y=3 out to x=6 -> resize to [3,2,6,4].
+        let (bx, by) = term(5, 3);
+        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, bx, by)));
+        let (rx, ry) = term(6, 3);
+        app.handle_event(Event::Mouse(MouseEvent::Hold(rx, ry)));
+        app.handle_event(Event::Mouse(MouseEvent::Release(rx, ry)));
+        let cutout = app.views[0]
+            .golden_regions
+            .iter()
+            .find(|r| r.status == "good")
+            .unwrap();
+        assert_eq!(cutout.bounds, [3, 2, 6, 4], "border drag resizes cutout");
+        // x deletes the selected cutout.
+        app.handle_event(Event::Key(Key::Char('x')));
+        assert!(!app.views[0].golden_regions.iter().any(|r| r.status == "good"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_lock_file_is_recovered_but_live_lock_blocks() {
+        let dir = temp_dir("lock");
+        // Stale PID far above pid_max.
+        std::fs::write(dir.join(".snapshot_review.lock"), "999999999\n").unwrap();
+        let lock = SnapshotLock::acquire(&dir).expect("stale lock should be recovered");
+        // While held, another acquire must fail.
+        assert!(SnapshotLock::acquire(&dir).is_err());
+        drop(lock);
+        assert!(!dir.join(".snapshot_review.lock").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
