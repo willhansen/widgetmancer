@@ -11,6 +11,17 @@ Newest first.
 
 ---
 
+## 2026-12-30 — Switch cutout drag to Ctrl and enable thin region resizing
+
+### tooling: switch cutout drag to Ctrl and enable thin region resizing
+
+- Replaced `Shift`-drag with `Ctrl`-drag for good-region creation on empty space and force-move on existing regions, because tmux captures `Shift`-drag. Updated the keymap/controls block, `--help`, README/docs, SGR PTY tests, and regenerated named UI state snapshots. Good regions remain available alongside plain-drag multiple bad regions.
+- Region gestures now resize from every edge/corner, including 1-wide and 1-high regions. When both edges of an axis coincide, both resize flags are set so dragging expands toward the pointer; a 1x1 region expands in the drag direction. `Ctrl`-drag force-moves no-interior/1x1 regions.
+- Anchored the shared crop to the drag-start geometry during an active region move/resize so live bounds changes cannot re-center the view and shift pointer-to-square mapping mid-drag.
+- Tests: added harness coverage for thin/1x1 resizing, `Ctrl` force-move, and crop anchoring during drags; updated keymap and PTY tests for raw `Ctrl` SGR sequences. Workspace tests pass (`cargo test --workspace --features game/debug-tools`), `snapshot_review ui-states verify` passes, and `./snapshot-tool verify-issues` reports all 44 fixtures OK.
+
+---
+
 ## 2026-12-30 — Remove redundant quit chord and resolve tmux key conflict
 
 ### tooling: remove redundant quit chord and resolve tmux key conflict

@@ -280,10 +280,10 @@ fn golden_review_shared_region_numbers_and_approve_stay() {
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
     assert!(pty.wait_for_screen("1:B", TIMEOUT), "bad region label missing:\n{}", pty.screen_text());
-    // Shift-drag on empty space creates good region #2 in the same counter.
-    pty.send(b"\x1b[<4;55;18M").unwrap();
-    pty.send(b"\x1b[<36;70;22M").unwrap();
-    pty.send(b"\x1b[<4;70;22m").unwrap();
+    // Ctrl-drag on empty space creates good region #2 in the same counter.
+    pty.send(b"\x1b[<16;55;18M").unwrap();
+    pty.send(b"\x1b[<48;70;22M").unwrap();
+    pty.send(b"\x1b[<16;70;22m").unwrap();
     assert!(
         pty.wait_for_screen("2:G", TIMEOUT),
         "good region label missing:\n{}",
@@ -487,7 +487,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
         "Ctrl+P:prev",
         "Ctrl+C:quit",
         "L-drag:bad/move/resize",
-        "Shift-drag:good/force-move",
+        "Ctrl-drag:good/force-move",
         "R-drag:pan",
         "F2:analysis",
     ] {
@@ -526,7 +526,7 @@ fn controls_block_is_always_visible_and_f2_toggles_analysis() {
     for label in [
         "IMAGE FOCUS",
         "Ctrl+S:save & next",
-        "Shift-drag:good/force-move",
+        "Ctrl-drag:good/force-move",
         "R-drag:pan",
         "F2:analysis",
     ] {
@@ -575,7 +575,7 @@ fn queue_overlay_keys_filter_search_and_close_through_pty() {
 }
 
 #[test]
-fn shift_drag_good_region_and_right_drag_pan_via_sgr_pty() {
+fn ctrl_drag_good_region_and_right_drag_pan_via_sgr_pty() {
     let snapshots = fixture("pty_regions_pan", &["solved/0004"]);
     let approval_path = snapshots.join("solved/0004/snapshot/approval.json");
     let mut pty = spawn_goldens(&snapshots);
@@ -587,10 +587,10 @@ fn shift_drag_good_region_and_right_drag_pan_via_sgr_pty() {
     pty.send(b"\x1b[<0;20;12m").unwrap();
     assert!(pty.wait_for_screen("1:B", TIMEOUT));
 
-    // Shift-drag on empty area: cb=4 press, cb=36 (shift+motion) hold.
-    pty.send(b"\x1b[<4;55;18M").unwrap();
-    pty.send(b"\x1b[<36;70;22M").unwrap();
-    pty.send(b"\x1b[<4;70;22m").unwrap();
+    // Ctrl-drag on empty area: cb=16 press, cb=48 (ctrl+motion) hold.
+    pty.send(b"\x1b[<16;55;18M").unwrap();
+    pty.send(b"\x1b[<48;70;22M").unwrap();
+    pty.send(b"\x1b[<16;70;22m").unwrap();
     assert!(pty.wait_for_screen("2:G", TIMEOUT), "{}", pty.screen_text());
 
     // Right-drag motion (cb=34) pans the shared crop; Esc resets the pan.

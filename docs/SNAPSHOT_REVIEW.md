@@ -187,6 +187,8 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
   clamped to the frame; layout picks side-by-side vs stacked by visible frame
   area. Right-dragging pans the shared crop, clamped to the frame; `Esc` resets
   the pan. `Esc` during a drag cancels it and restores the original geometry/pan.
+  During an active region move/resize the crop stays anchored to the drag-start
+  geometry so the pointer keeps mapping to the same screen squares.
 - Identical reference/current collapse to one `<ref> = current` pane (plus a
   candidate pane when the committed candidate also differs). Otherwise show
   reference, optional candidate, current, and a diff pane. The candidate pane
@@ -239,11 +241,11 @@ tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
 | Key / gesture | Action |
 |---|---|
 | left-drag empty area | create numbered bad region |
-| `Shift`-drag empty area | create numbered good region anywhere |
+| `Ctrl`-drag empty area | create numbered good region anywhere |
 | left-drag region interior | move selected region |
-| left-drag region corner | resize both axes (always; 1×1 moves by default) |
-| left-drag region edge | resize that axis when the region has interior room in that dimension, otherwise drag/move |
-| `Shift`-drag on a region | force move instead of resize |
+| left-drag region corner | resize both axes |
+| left-drag region edge | resize that axis (including 1-wide/1-high edges; when both edges coincide, drag expands toward the pointer) |
+| `Ctrl`-drag on a region | force move instead of resize (also moves thin/no-interior and 1×1 regions) |
 | right-drag | pan the shared crop (clamped); `Esc` resets |
 | middle-click | remove effective region under pointer |
 | `x` / `Backspace` / `Delete` | remove selected region |
@@ -253,12 +255,14 @@ tmux's default prefix does not collide; quit uses only `Ctrl+C` and contextual
 | `m` | toggle overlays |
 
 Gesture behavior is chosen at mousedown and starts only after the pointer leaves
-the starting cell (a click does not create/edit geometry). 1×1 regions move by
-default. Pointer capture maps motion outside the pane to the nearest in-pane
-square; release commits the clamped rectangle shown by the preview. `Esc`
-cancels an active creation/move/resize/pan gesture without quitting, restores
-the original geometry/start state, and clears transient pan/undo as appropriate.
-Selection clicks and zero-movement drags do not create undo entries.
+the starting cell (a click does not create/edit geometry). Thin regions resize
+from any edge; a 1×1 region expands toward the drag, and `Ctrl`-drag force-moves
+regions without an interior (including 1×1 and 2-wide/2-high). Pointer capture maps
+motion outside the pane to the nearest in-pane square; release commits the
+clamped rectangle shown by the preview. `Esc` cancels an active
+creation/move/resize/pan gesture without quitting, restores the original
+geometry/start state, and clears transient pan/undo as appropriate. Selection
+clicks and zero-movement drags do not create undo entries.
 
 ### 5.3 Note editor focus
 
@@ -364,15 +368,15 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   document/title/controls formatting, keymap/dispatch contract, in-process
   event-loop save redraw and focus behavior, region masking/normalization/
   clamping/undo and live drag previews, shared good/bad numbering, corner/edge/
-  interior/1×1/Shift force-move hit rules, pointer-capture clamping, Esc cancel
+  interior/1×1/thin-resize/Ctrl force-move hit rules, pointer-capture clamping, Esc cancel
   restoring geometry/pan, focus dimming, metrics-cache reuse, mouse coalescing,
-  raw SGR decoding (right-button motion, Shift modifiers, keys), dirty guards,
+  raw SGR decoding (right-button motion, Ctrl modifiers, keys), dirty guards,
   save-all quit, rollback, duplicate detection, lock stale/recycled handling,
   modal wrapping, parallel load ordering, persisted region-number history, and
   UI state snapshot rendering/verify/approval flow.
 - PTY tests (`crates/game/tests/snapshot_review_tui.rs`): note typing/save,
   immediate Ctrl+S redraw/confirmation, focus-dependent hotkeys, raw SGR
-  left/Shift/right-button mouse gestures (region persistence and pan reset),
+  left/Ctrl/right-button mouse gestures (region persistence and pan reset),
   compact always-visible controls block/F2 analysis, last-golden save, previous
   navigation, queue overlay, clean resize/exit; the shared PTY harness parses
   output into a semantic screen grid.

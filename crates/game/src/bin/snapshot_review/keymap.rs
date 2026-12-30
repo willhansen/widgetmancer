@@ -78,7 +78,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
     KeyHint { key: "Ctrl+D", action: "clear current in-memory draft", label: "Ctrl+D:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
     KeyHint { key: "drag", action: "drag empty area to create a bad region; interior moves; corners/edges resize", label: "L-drag:bad/move/resize", commands: &[], group: "Mouse" },
-    KeyHint { key: "Shift-drag", action: "empty area: create good region; on region: force move", label: "Shift-drag:good/force-move", commands: &[], group: "Mouse" },
+    KeyHint { key: "Ctrl-drag", action: "empty area: create good region; on region: force move", label: "Ctrl-drag:good/force-move", commands: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", label: "R-drag:pan", commands: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", label: "M-click:delete", commands: &[], group: "Mouse" },
     KeyHint { key: "type", action: "edit the snapshot note (note-editor focus only)", label: "type:note (editor)", commands: &[], group: "Note editor" },
@@ -267,7 +267,7 @@ mod tests {
         }
         let editor = controls_lines(120, false).join("\n");
         assert!(editor.contains("NOTE EDITOR FOCUS"));
-        assert!(editor.contains("Shift-drag:good/force-move"));
+        assert!(editor.contains("Ctrl-drag:good/force-move"));
     }
 
     #[test]

@@ -934,7 +934,7 @@ impl ReviewApp {
         Some(((char_x / 2) as i32, row as i32))
     }
 
-    fn pane_pointer(&self, term_x: u16, term_y: u16) -> Option<(i32, i32, bool)> {
+    fn pane_pointer(&self, term_x: u16, term_y: u16) -> Option<(i32, i32)> {
         let pane = self.after_pane.as_ref()?;
         let local_x = (term_x.saturating_sub(1)).checked_sub(pane.origin.0)? as usize;
         let local_y = (term_y.saturating_sub(1)).checked_sub(pane.origin.1)? as usize;
@@ -943,7 +943,7 @@ impl ReviewApp {
         }
         let char_x = pane.crop.x0 + local_x;
         let row = pane.crop.y0 + local_y;
-        Some(((char_x / 2) as i32, row as i32, char_x % 2 == 1))
+        Some(((char_x / 2) as i32, row as i32))
     }
 
     /// Map any terminal coordinate (including outside the pane) to the nearest
@@ -1123,12 +1123,9 @@ impl ReviewApp {
         index: usize,
         sx: i32,
         sy: i32,
-        right_half: bool,
-        shift: bool,
+        force_move: bool,
     ) -> RegionDrag {
         let bounds = self.current().golden_regions[index].bounds;
-        let width = bounds[2] - bounds[0] + 1;
-        let height = bounds[3] - bounds[1] + 1;
         let make_move = || RegionDrag::Move {
             index,
             grab: (sx, sy),
@@ -1136,59 +1133,28 @@ impl ReviewApp {
             original: bounds,
             pushed: false,
         };
-        if shift || (width == 1 && height == 1) {
+        if force_move {
             return make_move();
         }
         let on_left = sx == bounds[0];
         let on_right = sx == bounds[2];
         let on_top = sy == bounds[1];
         let on_bottom = sy == bounds[3];
-        let corner = (on_left || on_right) && (on_top || on_bottom);
-        let edge_x = (on_left || on_right) && !(on_top || on_bottom);
-        let edge_y = (on_top || on_bottom) && !(on_left || on_right);
-        let interior = !on_left && !on_right && !on_top && !on_bottom;
-        if interior {
+        // Interior drags move. Any edge drag resizes, including thin regions:
+        // when both edges of an axis coincide (width/height == 1) both flags
+        // are set, so dragging expands toward the pointer from the 1-cell base.
+        if !on_left && !on_right && !on_top && !on_bottom {
             return make_move();
         }
-        let mut min_x = on_left;
-        let mut max_x = on_right;
-        let mut min_y = on_top;
-        let mut max_y = on_bottom;
-        if width == 1 {
-            min_x = !right_half;
-            max_x = right_half;
-        }
-        if height == 1 {
-            min_y = false;
-            max_y = false;
-        }
-        if edge_x && width < 3 {
-            min_x = false;
-            max_x = false;
-        }
-        if edge_y && height < 3 {
-            min_y = false;
-            max_y = false;
-        }
-        if corner {
-            // Corners always resize (except the 1x1 case handled above).
-        } else if min_x || max_x || min_y || max_y {
-            // Edges resize when the region has interior room; otherwise the
-            // checks above clear the flags and this becomes a move.
-        }
-        if min_x || max_x || min_y || max_y {
-            RegionDrag::Resize {
-                index,
-                start_square: (sx, sy),
-                min_x,
-                max_x,
-                min_y,
-                max_y,
-                original: bounds,
-                pushed: false,
-            }
-        } else {
-            make_move()
+        RegionDrag::Resize {
+            index,
+            start_square: (sx, sy),
+            min_x: on_left,
+            max_x: on_right,
+            min_y: on_top,
+            max_y: on_bottom,
+            original: bounds,
+            pushed: false,
         }
     }
 
@@ -1198,7 +1164,7 @@ impl ReviewApp {
         match mouse.kind {
             MouseKind::Press => match mouse.button {
                 Some(MouseButton::Left) => {
-                    let Some((sx, sy, right_half)) = self.pane_pointer(x, y) else {
+                    let Some((sx, sy)) = self.pane_pointer(x, y) else {
                         return Action::None;
                     };
                     if let Some(index) = self.region_at_click(sx, sy) {
@@ -1207,8 +1173,7 @@ impl ReviewApp {
                             index,
                             sx,
                             sy,
-                            right_half,
-                            mouse.modifiers.shift,
+                            mouse.modifiers.ctrl,
                         )));
                         let bounds = self.current().golden_regions[index].bounds;
                         self.notify(
@@ -1222,7 +1187,7 @@ impl ReviewApp {
                         );
                     } else {
                         self.selected_golden_region = None;
-                        let good = mouse.modifiers.shift;
+                        let good = mouse.modifiers.ctrl;
                         self.gesture = Some(Gesture::Create {
                             anchor: (sx, sy),
                             current: (sx, sy),
@@ -2141,6 +2106,13 @@ impl ReviewApp {
             _ => (None, false),
         };
         let _ = drag_good;
+        let drag_focus_override = match self.gesture {
+            Some(Gesture::Region(RegionDrag::Move { index, original, .. }))
+            | Some(Gesture::Region(RegionDrag::Resize { index, original, .. })) => {
+                Some((index, original))
+            }
+            _ => None,
+        };
         let (panes, origins, current_pane_index, crop, pane_width, pane_height, applied_pan) = {
             let view = self.current();
             let reference = view.active_reference(self.alternate_reference);
@@ -2173,12 +2145,26 @@ impl ReviewApp {
                 frame_height,
                 pane_count,
             );
+            // Keep the crop anchored during an active region drag so the
+            // pointer keeps mapping to the same screen squares as the region
+            // resizes/moves; recomputing focus from live bounds shifts the view
+            // under the cursor mid-drag.
+            let focus = match drag_focus_override {
+                Some((index, original)) => {
+                    let mut regions = view.golden_regions.clone();
+                    if let Some(region) = regions.get_mut(index) {
+                        region.bounds = original;
+                    }
+                    golden_focus_rect(&regions)
+                }
+                None => golden_focus_rect(&view.golden_regions),
+            };
             let base_crop = window_crop(
                 frame_width,
                 frame_height,
                 pane_width,
                 pane_height,
-                golden_focus_rect(&view.golden_regions),
+                focus,
             );
             let (crop, applied_pan) = pan_crop(base_crop, frame_width, frame_height, self.pan);
             let pane_width = crop.width();
@@ -3657,7 +3643,7 @@ mod tests {
             for label in [
                 "IMAGE FOCUS",
                 "L-drag:bad/move/resize",
-                "Shift-drag:good/force-move",
+                "Ctrl-drag:good/force-move",
                 "R-drag:pan",
                 "Ctrl+S:save & next",
                 "Ctrl+N:next",
@@ -3756,7 +3742,7 @@ mod tests {
 
     #[test]
     fn good_regions_are_numbered_anywhere_and_do_not_delete_bad_regions() {
-        use termion::event::{Event, MouseButton, MouseEvent};
+        use termion::event::MouseButton;
         let dir = temp_dir("good_overlay");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         app.term_width = 80;
@@ -3772,12 +3758,12 @@ mod tests {
             width: 20,
             height: 10,
         });
-        let drag = |app: &mut ReviewApp, shift: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
+        let drag = |app: &mut ReviewApp, ctrl: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
             let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
             let (tx0, ty0) = t(x0, y0);
             let (tx1, ty1) = t(x1, y1);
             let modifiers = input_decode::Modifiers {
-                shift,
+                ctrl,
                 ..Default::default()
             };
             app.handle_event(InputEvent::Mouse(MouseInput {
@@ -3802,7 +3788,7 @@ mod tests {
                 modifiers,
             }));
         };
-        // Shift-drag on empty space creates a numbered good region anywhere.
+        // Ctrl-drag on empty space creates a numbered good region anywhere.
         drag(&mut app, true, 6, 6, 7, 7);
         assert_eq!(app.views[0].golden_regions.len(), 1);
         assert_eq!(app.views[0].golden_regions[0].number, 1);
@@ -3811,7 +3797,7 @@ mod tests {
         drag(&mut app, false, 1, 1, 3, 3);
         assert_eq!(app.views[0].golden_regions[1].number, 2);
         assert_eq!(app.views[0].golden_regions[1].status, "bad");
-        // Shift-drag starting on empty space can overlap a bad region; both
+        // Ctrl-drag starting on empty space can overlap a bad region; both
         // stay numbered and the bad region is not removed.
         drag(&mut app, true, 4, 4, 2, 2);
         assert_eq!(app.views[0].golden_regions.len(), 3);
@@ -3935,11 +3921,11 @@ mod tests {
             width: 20,
             height: 10,
         });
-        let drag = |app: &mut ReviewApp, shift: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
+        let drag = |app: &mut ReviewApp, ctrl: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
             let t = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
             let (tx0, ty0) = t(x0, y0);
             let (tx1, ty1) = t(x1, y1);
-            let modifiers = input_decode::Modifiers { shift, ..Default::default() };
+            let modifiers = input_decode::Modifiers { ctrl, ..Default::default() };
             app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Press, button: Some(MouseButton::Left), x: tx0, y: ty0, modifiers }));
             app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Hold, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers }));
             app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Release, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers }));
@@ -4361,7 +4347,7 @@ mod tests {
     }
 
     #[test]
-    fn single_cell_region_moves_and_drag_bounds_clamp_to_frame() {
+    fn single_cell_region_resizes_and_ctrl_drag_moves_with_frame_clamp() {
         use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("single_cell_move");
         let mut view = dummy_view(&dir, true);
@@ -4391,9 +4377,17 @@ mod tests {
         let (hx, hy) = ((2 * 2 + 1) as u16, (2 + 3) as u16);
         app.handle_event(Event::Mouse(MouseEvent::Hold(hx, hy)));
         app.handle_event(Event::Mouse(MouseEvent::Release(hx, hy)));
-        assert_eq!(app.views[0].golden_regions[0].bounds, [2, 2, 2, 2]);
-        let (px, py) = ((2 * 2 + 1) as u16, (2 + 3) as u16);
-        app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, px, py)));
+        assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 2, 2]);
+        // Ctrl-drag force-moves a 1x1/no-interior region.
+        let ctrl = input_decode::Modifiers { ctrl: true, ..Default::default() };
+        let (px, py) = ((2 * 1 + 1) as u16, (1 + 3) as u16);
+        app.handle_event(InputEvent::Mouse(MouseInput {
+            kind: MouseKind::Press,
+            button: Some(MouseButton::Left),
+            x: px,
+            y: py,
+            modifiers: ctrl,
+        }));
         assert!(matches!(app.gesture, Some(Gesture::Region(RegionDrag::Move { .. }))));
         app.update_region_drag(100, 100);
         let bounds = app.views[0].golden_regions[0].bounds;
@@ -4622,7 +4616,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_drag_creates_numbered_good_region_and_right_drag_pans() {
+    fn ctrl_drag_creates_numbered_good_region_and_right_drag_pans() {
         let dir = temp_dir("harness_gesture");
         let mut view = dummy_view(&dir, true);
         let frame = vec![vec![blank_glyph(); 20]; 20];
@@ -4637,7 +4631,7 @@ mod tests {
             from,
             to,
             input_decode::Modifiers {
-                shift: true,
+                ctrl: true,
                 ..Default::default()
             },
         );
@@ -4668,7 +4662,7 @@ mod tests {
     }
 
     #[test]
-    fn corner_edge_interior_and_shift_force_move_rules() {
+    fn corner_edge_interior_and_ctrl_force_move_rules() {
         let dir = temp_dir("harness_hit_rules");
         let mut view = dummy_view(&dir, true);
         let frame = vec![vec![blank_glyph(); 10]; 20];
@@ -4699,7 +4693,7 @@ mod tests {
         let edge_to = square_term(&session.app, 7, 3);
         session.drag(MouseButton::Left, edge, edge_to);
         assert_eq!(session.app.current().golden_regions[0].bounds, [1, 0, 7, 5]);
-        // Shift-drag on a corner force-moves instead of resizing.
+        // Ctrl-drag on a corner force-moves instead of resizing.
         let corner2 = square_term(&session.app, 1, 0);
         let move_to = square_term(&session.app, 2, 1);
         session.drag_with_modifiers(
@@ -4707,7 +4701,7 @@ mod tests {
             corner2,
             move_to,
             input_decode::Modifiers {
-                shift: true,
+                ctrl: true,
                 ..Default::default()
             },
         );
@@ -4856,16 +4850,16 @@ mod tests {
     }
 
     #[test]
-    fn one_by_one_and_thin_region_edges_drag_without_quiet_resizes() {
+    fn thin_and_single_cell_regions_resize_and_ctrl_drag_moves_them() {
         let dir = temp_dir("harness_thin_regions");
         let mut view = dummy_view(&dir, true);
-        let frame = vec![vec![blank_glyph(); 20]; 20];
+        let frame = vec![vec![blank_glyph(); 10]; 40];
         view.candidate = frame.clone();
         view.after = frame;
         view.golden_regions = vec![
             debug::GoldenRegion {
                 number: 1,
-                bounds: [2, 2, 2, 6],
+                bounds: [2, 1, 2, 5],
                 status: "bad".to_string(),
                 note: None,
                 linked_snapshot: None,
@@ -4873,8 +4867,24 @@ mod tests {
             },
             debug::GoldenRegion {
                 number: 2,
-                bounds: [5, 5, 5, 5],
+                bounds: [5, 2, 5, 2],
                 status: "good".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            },
+            debug::GoldenRegion {
+                number: 3,
+                bounds: [9, 1, 9, 5],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            },
+            debug::GoldenRegion {
+                number: 4,
+                bounds: [8, 7, 12, 7],
+                status: "bad".to_string(),
                 note: None,
                 linked_snapshot: None,
                 reason: None,
@@ -4882,17 +4892,62 @@ mod tests {
         ];
         let app = ReviewApp::new_golden(vec![view]);
         let mut session = TestSession::new(app, 120, 30);
-        // A one-column region's middle edge has no horizontal interior room,
-        // so it drags/moves instead of resizing.
-        let edge = square_term(&session.app, 2, 4);
-        let edge_to = square_term(&session.app, 3, 4);
+        // 1-wide vertical region resizes horizontally from its middle edge.
+        let edge = square_term(&session.app, 2, 3);
+        let edge_to = square_term(&session.app, 4, 3);
         session.drag(MouseButton::Left, edge, edge_to);
-        assert_eq!(session.app.current().golden_regions[0].bounds, [3, 2, 3, 6]);
-        // A 1x1 region moves by default even when grabbed on its only cell.
-        let single = square_term(&session.app, 5, 5);
-        let single_to = square_term(&session.app, 6, 6);
+        assert_eq!(session.app.current().golden_regions[0].bounds, [2, 1, 4, 5]);
+        // 1x1 region expands toward the drag from its only cell.
+        let single = square_term(&session.app, 5, 2);
+        let single_to = square_term(&session.app, 7, 4);
         session.drag(MouseButton::Left, single, single_to);
-        assert_eq!(session.app.current().golden_regions[1].bounds, [6, 6, 6, 6]);
+        assert_eq!(session.app.current().golden_regions[1].bounds, [5, 2, 7, 4]);
+        // 1-high horizontal region resizes vertically from its middle edge.
+        let h_edge = square_term(&session.app, 10, 7);
+        let h_edge_to = square_term(&session.app, 10, 9);
+        session.drag(MouseButton::Left, h_edge, h_edge_to);
+        assert_eq!(session.app.current().golden_regions[3].bounds, [8, 7, 12, 9]);
+        // Thin regions have no interior, so Ctrl-drag force-moves them.
+        let move_from = square_term(&session.app, 9, 3);
+        let move_to = square_term(&session.app, 10, 3);
+        session.drag_with_modifiers(
+            MouseButton::Left,
+            move_from,
+            move_to,
+            input_decode::Modifiers { ctrl: true, ..Default::default() },
+        );
+        assert_eq!(session.app.current().golden_regions[2].bounds, [10, 1, 10, 5]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn region_drag_keeps_crop_anchored_so_pointer_mapping_does_not_shift() {
+        let dir = temp_dir("harness_drag_crop_anchor");
+        let mut view = dummy_view(&dir, true);
+        let frame = vec![vec![blank_glyph(); 20]; 40];
+        view.candidate = frame.clone();
+        view.after = frame;
+        view.golden_regions.push(debug::GoldenRegion {
+            number: 1,
+            bounds: [8, 10, 12, 10],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        });
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 30);
+        let crop_before = session.app.after_pane.as_ref().unwrap().crop;
+        let from = square_term(&session.app, 10, 10);
+        let to = square_term(&session.app, 10, 12);
+        session.mouse(MouseEvent::Press(MouseButton::Left, from.0, from.1));
+        session.mouse(MouseEvent::Hold(to.0, to.1));
+        assert_eq!(
+            session.app.after_pane.as_ref().unwrap().crop, crop_before,
+            "active region drag must not re-center the shared crop"
+        );
+        session.mouse(MouseEvent::Release(to.0, to.1));
+        assert_eq!(session.app.current().golden_regions[0].bounds, [8, 10, 12, 12]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

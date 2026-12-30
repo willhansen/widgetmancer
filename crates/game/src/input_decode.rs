@@ -2,7 +2,7 @@
 //!
 //! Termion 2 understands basic SGR mouse presses but drops motion events with
 //! right/middle button bits and modifier bits, which makes right-drag panning,
-//! Shift-drag overrides, and modifier gestures impossible. This decoder keeps
+//! modifier gestures impossible. This decoder keeps
 //! Termion's `Key` vocabulary while parsing mouse SGR sequences itself.
 
 use std::collections::VecDeque;

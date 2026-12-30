@@ -93,19 +93,22 @@ single stable counter, and are never auto-deleted.
 Mouse behavior is chosen at **mousedown** and starts only when the pointer
 leaves the starting square (a click does not create or edit geometry):
 
-- **Corner**: always resize the selected region.
+- **Corner/edge**: resize the selected region along that edge, including
+  thin regions (1-wide/1-high). When both edges of an axis coincide, dragging
+  expands toward the pointer (so a 1x1 region expands in the drag direction).
 - **Interior**: move.
-- **Edge**: resize along that edge when the region has interior room in the
-  relevant dimension; otherwise drag/move.
-- **1x1 region**: move by default.
-- **Shift-drag on a region**: force move regardless of corner/edge.
-- **Shift-drag on empty space**: create a good region. Plain drag on empty
-  creates a bad region.
+- **Ctrl-drag on a region**: force move regardless of corner/edge; this is how
+  thin/no-interior and 1x1 regions move.
+- **Ctrl-drag on empty space**: create a good region. Plain drag on empty
+  creates a bad region. (`Ctrl` replaces `Shift` because tmux captures
+  Shift-drag.)
 - **Middle-click**: delete the effective region under the pointer.
 - **Right-drag**: pan the shared crop; `Esc` resets pan.
 - **Pointer capture**: motion outside the pane clamps to the nearest in-pane
-  square; release commits at the clamped position. `Esc` cancels an active
-  drag and restores the original geometry/pan without quitting.
+  square; release commits at the clamped position. The crop stays anchored
+  during a region drag so live geometry changes do not shift the pointer's
+  screen-square mapping. `Esc` cancels an active drag and restores the original
+  geometry/pan without quitting.
 
 The drag preview uses the same geometry that release commits, with a distinct
 cyan tint and no hidden validity rules: good regions may be drawn anywhere and

@@ -109,11 +109,12 @@ Keys and gestures:
   editor; `PageUp`/`PageDown` scroll the context column; `F2` expands/collapses
   the structured context pane's LLM analysis.
 - Image focus: left-drag empty area creates a numbered `bad` region; drag a
-  region interior to move, a corner to resize, or an edge to resize when that
-  dimension has interior room (otherwise it drags); 1x1 regions move by default;
-  `Shift`-drag on an existing region force-moves it; `Shift`-drag on empty area
-  creates a numbered `good` region anywhere. `x`/Backspace/Delete or
-  middle-click removes; `[`/`]` cycles; `u` undoes; `a` toggles the approved
+  region interior to move, or any edge/corner to resize. Thin regions (width or
+  height 1, including 1x1) resize from their edges too—when both edges of an
+  axis coincide, dragging expands toward the pointer. `Ctrl`-drag on an existing
+  region force-moves it (needed to move thin/no-interior regions); `Ctrl`-drag
+  on empty area creates a numbered `good` region anywhere. `x`/Backspace/Delete
+  or middle-click removes; `[`/`]` cycles; `u` undoes; `a` toggles the approved
   flag; `m` toggles overlays. Right-drag pans the shared crop (`Esc` resets);
   `Esc` cancels an active drag and restores its geometry; pointer capture clamps
   outside-pane drags and release commits the clamped rectangle.
@@ -134,7 +135,7 @@ area back to gated. Neither kind is auto-deleted or renumbered. Region
 text notes/links from older metadata are ignored in the UI (read-compatible).
 The context pane renders structured STATUS / SNAPSHOT NOTES / REGIONS / ANALYSIS
 sections with styled lines and collapsed analysis, and mouse drag motion is
-coalesced. Input uses a custom SGR decoder so right-drag motion and Shift
+coalesced. Input uses a custom SGR decoder so right-drag motion and Ctrl
 modifiers work (Termion 2 drops those events).
 
 See [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md) for the CLI,

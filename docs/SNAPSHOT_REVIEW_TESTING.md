@@ -21,12 +21,12 @@ structural assertions for performance).
    block lists every label at 80/120/200 columns without truncation or `F1`.
 3. **Layout-level gesture matrix.** Exercise region gestures through genuinely
    rendered layouts (80x24, 120x40, larger): empty area/interior/corner/edge,
-   thin (1×N, 2-wide) and 1×1 regions, Shift force-move and good creation,
+   thin (1×N, 2-wide) and 1×1 regions, thin-edge resizing, Ctrl force-move and good creation,
    shared bad/good numbering, zero-distance click threshold, pointer capture
    outside the pane, clamping, right-drag panning, and Esc cancel/restore.
 4. **Raw input decoding.** `game::input_decode` unit tests cover SGR mouse
    parsing (left/right/middle/wheel, motion, Shift/Ctrl/Alt bits, release),
-   CSI/SS3 keys, UTF-8, and lone-escape flushing. A PTY test sends raw Shift and
+   CSI/SS3 keys, UTF-8, and lone-escape flushing. A PTY test sends raw Ctrl and
    right-button SGR sequences through the real binary to prove the TUI uses the
    decoder rather than Termion 2's mouse parser (which drops right-button
    motion and modifier bits).
@@ -85,7 +85,7 @@ structural assertions for performance).
   modifier parsing, key sequences, escape flushing.
 - `crates/game/tests/snapshot_review_tui.rs`: focused PTY smoke tests with
   semantic screen assertions (save redraw/message, hotkeys, focus behavior,
-  Shift/right SGR gestures, pan reset, controls block/F2, resize, clean exit)
+  Ctrl/right SGR gestures, pan reset, controls block/F2, resize, clean exit)
   and existing persistence/note tests.
 - `crates/game/tests/support/pty.rs`: self-tested harness with virtual screen
   parsing and wait-for-settled helpers.
@@ -96,7 +96,7 @@ structural assertions for performance).
    confirmation, dirty/clean title update; save-and-next primary flow.
 2. Command/keymap registry, contract tests, focus behavior, always-visible
    compact controls block replacing the F1 help overlay and region edit modal.
-3. Region gesture state machine: threshold, corner/interior/edge/1×1/Shift-force
+3. Region gesture state machine: threshold, corner/interior/edge/thin/1×1/Ctrl-force
    hit rules, good creation anywhere, shared numbering, preview/commit equality,
    pointer capture/clamping, right-drag pan + Esc reset, real-layout matrix.
 4. Raw stdin/SGR decoder + input coalescing + metrics cache/redraw suppression;

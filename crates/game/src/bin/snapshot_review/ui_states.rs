@@ -51,7 +51,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "good-drag-preview",
         width: 120,
         height: 34,
-        description: "active Shift-drag creating a good region with live preview",
+        description: "active Ctrl-drag creating a good region with live preview",
     },
     UiStateDef {
         name: "save-confirmation",
@@ -729,7 +729,7 @@ mod tests {
 
         let narrow = render_plain("narrow-80-controls").unwrap();
         assert!(narrow.lines().all(|line| line.chars().count() <= 80));
-        assert!(narrow.contains("Shift-drag:good/force-move"));
+        assert!(narrow.contains("Ctrl-drag:good/force-move"));
         assert!(narrow.contains("R-drag:pan"));
     }
 
