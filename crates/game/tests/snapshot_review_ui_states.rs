@@ -47,7 +47,6 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
         "queue-after-delete",
         "narrow-long-context",
         "help-panel",
-        "sidebar-collapsed",
     ] {
         assert!(stdout.contains(&format!("ok {name}")), "verify omitted {name}:\n{stdout}");
     }

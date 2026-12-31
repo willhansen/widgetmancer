@@ -12,13 +12,12 @@ approved = current                                                              
 #      *+         *  .   +   *    .     * +    .   *       #                    |                                      |
 #     .+ *         .*   +      *.        +*  .       *    +#                    |                                      |
 #   . +    *     .    *+      .  *      +  .*          *.+ #                    |                                      |
-# *  +       * .      +- Quit with unsaved edits ------------------------------------------------+                     |
-#   +        . *     +|Unsubmitted in-memory edits will be lost if discarded.                    |                     |
+# *  +       * .      +- Quit with unsaved edits ------------------------------------------------+---------------------+
+#   +        . *     +|Unsubmitted in-memory edits will be lost if discarded.                    |---------------------+
 #  +  *    .     *  + |s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay    |                     |
-# +     *.         +  |                                                                          |---------------------+
-#+     .  *       + .*+--------------------------------------------------------------------------+---------------------+
-############################################################                    |(no regions)                          |
-                                                                                +--------------------------------------+
+# +     *.         +  |                                                                          |                     |
+#+     .  *       + .*+--------------------------------------------------------------------------+                     |
+############################################################                    +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
                                                                                 |>  9001 SOLVED current *              |
                                                                                 |                                      |
@@ -27,8 +26,9 @@ approved = current                                                              
                                                                                 + llm notes (not human-approved) ------+
                                                                                 |(no llm notes)                        |
                                                                                 |                                      |
+                                                                                |                                      |
                                                                                 +--------------------------------------+
  unsaved edits in 1 snapshot: s=save all & quit, d=discard all & quit, Esc=stay
 
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^e:replace/delete note   ^d:revert
- ^v:collapse sidebar   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^e:replace/delete note   ^d:revert   ?:help
+

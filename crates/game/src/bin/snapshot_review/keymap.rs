@@ -30,7 +30,6 @@ pub(crate) enum Command {
     ToggleAnalysis,
     DeleteSnapshot,
     ReplaceSavedNote,
-    ToggleSidebar,
     ToggleHelp,
 }
 
@@ -58,7 +57,6 @@ pub(crate) const ALL_COMMANDS: &[Command] = &[
     Command::ToggleAnalysis,
     Command::DeleteSnapshot,
     Command::ReplaceSavedNote,
-    Command::ToggleSidebar,
     Command::ToggleHelp,
 ];
 
@@ -87,7 +85,6 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", commands: &[Command::Quit], group: "Navigate & help" },
     KeyHint { key: "Esc", action: "cancel drag/modal, reset pan, or quit", commands: &[Command::Quit], group: "Navigate & help" },
     KeyHint { key: "?", action: "open/close the full keyboard and mouse help list", commands: &[Command::ToggleHelp], group: "Navigate & help" },
-    KeyHint { key: "^v", action: "toggle the collapsible sidebar", commands: &[Command::ToggleSidebar], group: "Panels & notes" },
     KeyHint { key: "PgUp/Dn", action: "scroll the focused pane (or open modal/help list)", commands: &[Command::PageUp, Command::PageDown], group: "Panels & notes" },
     KeyHint { key: "^d", action: "revert current in-memory note and region edits", commands: &[Command::ClearDraft], group: "Panels & notes" },
     KeyHint { key: "^x", action: "delete the current snapshot after confirmation", commands: &[Command::DeleteSnapshot], group: "Panels & notes" },
@@ -102,6 +99,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", commands: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", commands: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", commands: &[], group: "Mouse" },
+    KeyHint { key: "frame-drag", action: "drag the sidebar frame to resize its width (image keeps at least 40 columns)", commands: &[], group: "Mouse" },
     KeyHint { key: "^r", action: "toggle alternate reference when it differs", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
     KeyHint { key: "^k", action: "create in-memory game snapshot from current render", commands: &[Command::NewGame], group: "Extra / advanced" },
     KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
@@ -124,7 +122,6 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
         Key::Ctrl('d') => Some(Command::ClearDraft),
         Key::Ctrl('x') => Some(Command::DeleteSnapshot),
         Key::Ctrl('e') => Some(Command::ReplaceSavedNote),
-        Key::Ctrl('v') => Some(Command::ToggleSidebar),
         Key::Ctrl('a') => Some(Command::ToggleAnalysis),
         Key::Char('?') => Some(Command::ToggleHelp),
         Key::Char('\t') => Some(Command::Focus),
@@ -168,7 +165,6 @@ pub(crate) fn contextual_lines(
     term_width: u16,
     focus: Focus,
     create_good: bool,
-    sidebar_open: bool,
 ) -> Vec<String> {
     let available = term_width.saturating_sub(1).max(10) as usize;
     let (heading, tokens): (String, Vec<&str>) = match focus {
@@ -180,7 +176,6 @@ pub(crate) fn contextual_lines(
                 "^s:save & next",
                 "^e:replace/delete note",
                 "^d:revert",
-                if sidebar_open { "^v:collapse sidebar" } else { "^v:open sidebar" },
                 "?:help",
             ],
         ),
@@ -200,7 +195,6 @@ pub(crate) fn contextual_lines(
                 "m:overlay",
                 "Tab:next pane",
                 "^s:save & next",
-                if sidebar_open { "^v:collapse sidebar" } else { "^v:open sidebar" },
                 "?:help",
             ],
         ),
@@ -268,7 +262,7 @@ pub(crate) fn usage_text() -> String {
          \x20     snapshot_review --help\n\n\
          Shows the saved capture/approved reference beside the current render\n\
          (cropped to show as much as the window allows), a classified diff when\n\
-         needed, a numbered region overlay, and a collapsible sidebar with the\n\
+         needed, a numbered region overlay, and a resizable sidebar with the\n\
          editable human notes, regions, queue, and LLM notes. Numeric targets may\n\
          omit leading zeros and resolve to open snapshots first, then\n\
          snapshots/solved/. With no target (or --all) every open snapshot is\n\
@@ -305,7 +299,6 @@ mod tests {
             "^o" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
             "^c" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
             "?" => vec![(key('?'), Command::ToggleHelp)],
-            "^v" => vec![(InputEvent::Key(Key::Ctrl('v')), Command::ToggleSidebar)],
             "^a" => vec![(InputEvent::Key(Key::Ctrl('a')), Command::ToggleAnalysis)],
             "x/Delete" => vec![
                 (key('x'), Command::DeleteRegion),
@@ -379,31 +372,30 @@ mod tests {
             assert!(help.contains(hint.action), "help omitted action for {}:\n{help}", hint.key);
         }
         assert!(help.contains("?"));
+        assert!(!help.contains("^v"));
         assert!(!help.contains("F1"));
         for width in [80u16, 120, 200] {
-            let image = contextual_lines(width, Focus::Image, false, true).join("\n");
+            let image = contextual_lines(width, Focus::Image, false).join("\n");
             assert!(image.contains("IMAGE FOCUS  new:bad"));
             assert!(image.contains("^s:save & next"));
             assert!(image.contains("?:help"));
-            let lines = contextual_lines(width, Focus::Image, false, true);
+            let lines = contextual_lines(width, Focus::Image, false);
             assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
-            let notes = contextual_lines(width, Focus::Editor, false, true).join("\n");
+            let notes = contextual_lines(width, Focus::Editor, false).join("\n");
             assert!(notes.contains("NOTES FOCUS"));
             assert!(notes.contains("type:edit notes"));
-            assert!(notes.contains("^v:collapse sidebar"));
+            assert!(!notes.contains("^v"));
         }
-        let good = contextual_lines(120, Focus::Image, true, true).join("\n");
+        let good = contextual_lines(120, Focus::Image, true).join("\n");
         assert!(good.contains("IMAGE FOCUS  new:good"));
-        assert!(contextual_lines(120, Focus::Regions, false, true).join("\n").contains("REGIONS FOCUS"));
-        assert!(contextual_lines(120, Focus::Queue, false, true).join("\n").contains("QUEUE FOCUS"));
-        assert!(contextual_lines(120, Focus::Llm, false, true).join("\n").contains("LLM FOCUS"));
-        let collapsed = contextual_lines(120, Focus::Editor, false, false).join("\n");
-        assert!(collapsed.contains("^v:open sidebar"));
+        assert!(contextual_lines(120, Focus::Regions, false).join("\n").contains("REGIONS FOCUS"));
+        assert!(contextual_lines(120, Focus::Queue, false).join("\n").contains("QUEUE FOCUS"));
+        assert!(contextual_lines(120, Focus::Llm, false).join("\n").contains("LLM FOCUS"));
     }
 
     #[test]
     fn controls_use_caret_shorthand_with_case_for_shift() {
-        let image = contextual_lines(120, Focus::Image, false, true).join("\n");
+        let image = contextual_lines(120, Focus::Image, false).join("\n");
         assert!(image.contains("^s:save & next"));
         assert!(image.contains("^n:next") || image.contains("Tab:next pane"));
         assert!(!image.contains("Ctrl+"));

@@ -271,14 +271,12 @@ impl SnapshotView {
     }
 }
 
-/// Persisted human-written notes for a fixture, normalized so trailing
-/// whitespace/newlines do not make a freshly loaded buffer look dirty.
+/// Persisted human-written notes for a fixture, preserving trailing newlines so
+/// an existing final line is reused rather than duplicated by the editor.
 pub(crate) fn persisted_note_text(view: &SnapshotView) -> String {
     snapshot_note_path(&view.snapshot_root)
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default()
-        .trim_end()
-        .to_string()
 }
 
 pub(crate) fn refresh_view_document(view: &mut SnapshotView) {
@@ -517,6 +515,7 @@ impl QueueFilter {
 pub(crate) struct SessionState {
     pub(crate) note: TextBuffer,
     pub(crate) note_baseline: String,
+    pub(crate) note_tail_cursor: bool,
     pub(crate) regions_scroll: usize,
     pub(crate) queue_scroll: usize,
     pub(crate) llm_scroll: usize,
@@ -531,6 +530,7 @@ impl Default for SessionState {
         SessionState {
             note: TextBuffer::new(),
             note_baseline: String::new(),
+            note_tail_cursor: false,
             regions_scroll: 0,
             queue_scroll: 0,
             llm_scroll: 0,

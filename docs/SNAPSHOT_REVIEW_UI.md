@@ -21,15 +21,17 @@ Goals:
   mouse for geometry and scrolling, focus-aware contextual hints, and a plain
   `?` help panel listing every command without permanently spending half the
   screen on chrome.
-- Keep evidence and context close: the collapsible sidebar holds the editable
-  human description plus separate regions, queue, and LLM-notes panes, and can
-  be tucked away for image space.
+- Keep evidence and context close: the resizable sidebar holds the editable
+  human description plus separate regions, queue, and LLM-notes panes; dragging
+  its frame adjusts width while keeping at least 40 columns for image evidence,
+  and the focused pane expands to claim more of the sidebar's height.
 - Make editing safe: `^s` saves/submits and advances, direct note edits and
   region edits revert together with `^d`, destructive persisted changes confirm,
   drafts survive navigation, and failures preserve files and drafts.
 - Keep one geometric and visual truth: panes share a crop, overlays/diffs/pointer
   mapping derive from the same model, off-crop differences are called out, and
-  drag preview equals commit.
+  drag preview equals commit. The image stays full color while a sidebar pane
+  has focus.
 - Keep the UI reviewable: deterministic named UI states lock layout, copy, and
   focus cues so drift is visible.
 
@@ -91,9 +93,9 @@ modal.
 | I2 | Review state (open/solved, clean/dirty, approved flag, reference, change summary) | Where am I? Does it match? | Continuously and after every state change | Immediate glance; narrow width omits title segments that do not fit |
 | I3 | Visual comparison evidence (reference/current/candidate/diff panes on one shared crop and pan) | Does it match? What is wrong? | Continuously during review | Immediate and dominant; largest flexible area; off-view diff count on diff label |
 | I4 | Spatial region detail (bad/good overlays, labels, selection, creation preview, diff classification) | What is wrong? | Per geometry task, often repeated | Immediate in the image plus the sidebar regions pane; toggleable overlays; wording/labels alongside tint |
-| I5 | Human context (editable human description, region list, queue pane, archive-approval rows) | What is the context? | Per snapshot when triaging; scroll as needed | Secondary sidebar, collapsible; dropped/shortened before image minimum |
+| I5 | Human context (editable human description, region list, queue pane, archive-approval rows) | What is the context? | Per snapshot when triaging; scroll as needed | Secondary sidebar, resizable by frame drag; omitted only when terminal cannot keep readable panes; focused pane expands |
 | I6 | LLM analysis (`analysis.md`, explicitly not human-approved) | What is the context? | Occasional per snapshot | Separate small sidebar pane; collapsed by default; expandable; muted |
-| I7 | Human-description editing state (text, cursor, dirty state) | How do I finish? | While composing; a few times per snapshot | Immediate while editing; sidebar notes pane focused by default, cursor at end on load |
+| I7 | Human-description editing state (text, cursor, dirty state) | How do I finish? | While composing; a few times per snapshot | Immediate while editing; sidebar notes pane focused/expanded by default, cursor at end on load; clicking past end shows a virtual newline until typing |
 | I8 | Action feedback (save result, warnings/errors, cancellations, selected-region detail, legend) | Trust action / finish? | After actions or selections; save result persists | Fixed status row with priority order; warnings/errors wrap to two rows; color plus wording |
 | I9 | Queue overview (entries, review markers, filter, jump search) | Where am I? Where next? | Between snapshots, occasional | Always in compact sidebar queue pane; full filter/search modal (`^o`) with explicit cancel |
 | I10 | Quit confirmation (dirty session count, save-all/discard-all/stay) | How do I finish safely? | Rare destructive moment | Modal immediately when triggered; explicit cancel |
@@ -123,7 +125,7 @@ modal.
 | C16 | `^k` / `^t` create in-memory snapshot | Secondary capture path | Rare | Global; listed under extra/advanced in help |
 | C17 | `^e` replace or delete persisted note | Clean up or replace saved notes | Occasional cleanup | Global; confirmation distinguishes replace (edited buffer) vs delete (empty/unchanged buffer) |
 | C18 | `^x` delete current snapshot | Retire an obsolete fixture | Occasional cleanup | Global; destructive confirmation with dirty warning and cancel |
-| C19 | `^v` toggle sidebar | Recover image width or reopen notes/context panes | As needed | Global; visible in hints as collapse/open; collapsed state keeps `^v:open sidebar` |
+| C19 | Drag sidebar frame | Adjust sidebar width | As needed | Pointer; frame is the drag target; width clamps so image keeps at least 40 columns |
 | C20 | `?` open/close help panel | Look up any command/gesture | First use / occasional | Global; plain grouped list, scrollable; leaves title/status/hints visible |
 | C21 | Mouse wheel over a pane/modal/help list | Scroll the hovered pane, selected help/queue position, or notes cursor | Repeated while reading | Direct manipulation; sidebar panes/modal/help scroll; notes wheel moves cursor rows |
 
@@ -143,7 +145,8 @@ to the [hierarchical UI model](#hierarchical-ui-model) below.
 The title uses a distinct colored background; the contextual hint block uses a
 focus-colored first line, and focus is also spelled out in text so it survives
 limited palettes. Colored backgrounds on chrome and status levels are allowed
-and intentional: they separate chrome/status from content.
+and intentional: they separate chrome/status from content. Image panes keep
+full brightness regardless of which sidebar pane has focus.
 
 ## Interfaces and Data
 
@@ -160,19 +163,23 @@ fixture persistence or invent geometry.
   candidate, approval state, working regions and their undo stack, persisted
   note/analysis state, and review state; `SnapshotMetrics` is derived/cached per
   view, alternate reference, and revision. Per-snapshot session state carries
-  the human-notes buffer and baseline (loaded with the cursor at the end),
-  selection, per-pane sidebar scroll offsets, overlay/alternate-reference
-  choices, and pan; active gestures, focus, notifications, confirmation/queue/
-  help state, and sidebar open/collapsed state are UI state.
+  the human-notes buffer, baseline, and virtual-tail cursor flag (loaded with
+  the cursor at the end), selection, per-pane sidebar scroll offsets,
+  overlay/alternate-reference choices, and pan; active gestures, focus,
+  notifications, confirmation/queue/help state, expanded sidebar pane, and
+  dragged sidebar width are UI state.
 - **Region contract:** bad and good regions share one numbered list of
   inclusive screen-square bounds. Overlap affects diff classification only;
   stable numbers survive edits and restarts. Disk schema, normalization, and
   validation rules are in [`SNAPSHOT_REVIEW.md` §2.3](SNAPSHOT_REVIEW.md#23-regions).
 - **Notes contract:** the human-written description (`notes.md`, or legacy
-  `issue.md`) is loaded into the notes pane and edited in place. `^s` writes the
-  trimmed text directly when it differs from the baseline; unchanged/empty notes
-  are skipped. Analysis is read-only and lives in a separate LLM pane. Exact
-  disk/write rules are in
+  `issue.md`) is loaded into the notes pane with its trailing newline preserved
+  and edited in place. Clicking past the last non-empty line places a visual
+  cursor on a new line; the newline is inserted for real only when typing starts
+  (and is not duplicated when a trailing newline already exists). `^s` writes
+  the trimmed text directly when it differs from the baseline; unchanged/empty
+  notes are skipped. Analysis is read-only and lives in a separate LLM pane.
+  Exact disk/write rules are in
   [`SNAPSHOT_REVIEW.md` §2.5](SNAPSHOT_REVIEW.md#25-on-disk-write-safety).
 - **Render boundary:** title, panes, overlays, diff classifications, sidebar
   panes, off-crop diff counts, selected-region detail, no-diff guidance,
@@ -186,12 +193,15 @@ fixture persistence or invent geometry.
 
 ## Focus and safety
 
-There are five focus targets: **human notes** (default), **image** (image and
-pan drawing), **regions** pane, **queue** pane, and **LLM-notes** pane. `Tab`
-cycles them in that order when the sidebar is open and visible; clicking a pane
-focuses it before the click acts. Focus is reinforced redundantly by the
-contextual hint heading, the focus-colored hint row, pane borders/editor cursor,
-and strong dimming of inactive panes. No single cue is load-bearing.
+There are five focus targets: **human notes** (default and initially expanded),
+**image** (image and pan drawing), **regions** pane, **queue** pane, and
+**LLM-notes** pane. `Tab` cycles them in that order when the sidebar fits;
+clicking a pane focuses it before the click acts. Focusing a sidebar pane also
+expands it to claim more of the sidebar height; all four panes use the same
+expansion rule and the other three split the remainder approximately evenly.
+Focus is reinforced redundantly by the contextual hint heading, the
+focus-colored hint row, pane borders/editor cursor, and dimming of inactive
+sidebar panes. The image itself stays full color. No single cue is load-bearing.
 
 Character hotkeys are scoped to image focus (plus region edit keys in the
 regions pane); in notes focus, letters belong to the text buffer. The notes
@@ -216,7 +226,7 @@ requirements-to-UI traceability check are kept as a pair so a proposed change ca
 be checked from either side.
 
 Terminology: *image focus* is the image/region target, *notes focus* is the
-human-notes pane, *sidebar* is the collapsible right column, and region overlay
+human-notes pane, *sidebar* is the drag-resizable right column, and region overlay
 labels use `N:B` / `N:G` for bad/good regions. A merged pane is the collapsed
 `<ref> = current` pane shown when the reference and current render agree.
 
@@ -229,7 +239,7 @@ U0 Screen (terminal W x H)
 │  ├─ U2.L Left column
 │  │  ├─ U2.1 Pane label strip (1 row)
 │  │  └─ U2.2 Image panes (reference, candidate, current, diff; collapsed to `<ref> = current` when merged)
-│  └─ U2.3 Collapsible sidebar (right when open and it fits)
+│  └─ U2.3 Resizable sidebar (right when it fits; drag its frame)
 │     ├─ U2.3.1 Human-notes pane (directly editable notes.md/issue.md)
 │     ├─ U2.3.2 Regions pane (numbered list, interactive)
 │     ├─ U2.3.3 Queue pane (compact entries, clickable)
@@ -253,25 +263,27 @@ stays anchored during a region drag. Exact crop/layout rules:
 | Node | Relative allocation | Emphasis / focus response | Visibility conditions |
 |---|---|---|---|
 | U1 Title bar | Fixed 1 row, full width | Strong header background and high-contrast text; segments tried in priority order and included only if they fit | Always; later shorter segments may still fit when a long earlier one is omitted, and the whole title is ellipsized if the prefix alone overflows |
-| U2.L Left column | Remaining evidence width/height | Image evidence is the primary surface; inactive image panes dim strongly in sidebar focus | Always |
+| U2.L Left column | Remaining evidence width/height | Image evidence is the primary surface and stays full color even when a sidebar pane has focus | Always |
 | U2.1 Pane label strip | Fixed 1 row above the image panes | Muted border/label styling; diff label appends off-view count; ellipsized when narrow | Always; stacks onto separator rows when panes stack |
 | U2.2 Image panes | All remaining U2.L area split among active panes; shared crop | Active panes full brightness; overlays use tint plus labels; selected yellow, creation preview cyan | One `<ref> = current` pane when no diff (plus optional candidate pane); reference/current/diff when diff; candidate pane only when the fixture is solved, the active reference is approved, and the candidate differs from both approved and current |
-| U2.3 Sidebar | Bounded right column (`^v` toggles); omitted when too narrow/short | Secondary dark/muted panes; focused pane gets a bright border/cursor, non-focused sidebar panes dim | Open by default; visible when terminal has enough width (at least 40 columns remain for image evidence) and height for the pane minimums; closed sidebar keeps image full width |
-| U2.3.1 Human-notes pane | Top flexible share of sidebar | Editable text, border/cursor and `[editing]` label when focused; dimmed otherwise | Always in open sidebar; loads persisted description with cursor at end; direct typing edits it |
-| U2.3.2 Regions pane | Small pane sized to region count (clamped) | Bad/good line styles; selected row highlighted; focus border | Always in open sidebar; `(no regions)` when empty; wheel/PgUp/Dn scroll; click selects |
-| U2.3.3 Queue pane | Small fixed pane | Current row highlighted; reviewed/dirty markers; focus border | Always in open sidebar; compact entries; click opens row; full filter/jump remains `^o` |
-| U2.3.4 LLM-notes pane | Small pane (grows when expanded) | Muted text, title marks not-human-approved; hidden-line count when collapsed | Always in open sidebar; `(no llm notes)` when absent; `^a` expands; wheel/PgUp/Dn scroll |
+| U2.3 Sidebar | Bounded right column; frame drag adjusts width within image minimum | Secondary dark/muted panes; focused pane gets a bright border/cursor and expands, non-focused sidebar panes share the remaining height and dim | Always present when terminal can fit it; visible when at least 40 columns remain for image evidence and height permits; width clamps 20..(W-40) |
+| U2.3.1 Human-notes pane | One of four sidebar panes; expanded first by default | Editable text, border/cursor and `[editing]` label when focused; virtual tail cursor on click past end; dimmed when not focused | Always; loads persisted description with cursor at end (trailing newline preserved); direct typing edits it |
+| U2.3.2 Regions pane | Same expansion rule when focused | Bad/good line styles; selected row highlighted; focus border | Always; `(no regions)` when empty; wheel/PgUp/Dn scroll; click selects |
+| U2.3.3 Queue pane | Same expansion rule when focused | Current row highlighted; reviewed/dirty markers; focus border | Always; compact entries; click opens row; full filter/jump remains `^o` |
+| U2.3.4 LLM-notes pane | Same expansion rule when focused (grows with expanded analysis content) | Muted text, title marks not-human-approved; hidden-line count when collapsed | Always; `(no llm notes)` when absent; `^a` expands; wheel/PgUp/Dn scroll |
 | U3 Status/notification row | 1 row normally; warnings/errors wrap to up to 2 rows | Color by info/success/warning/error level; wording carries meaning too | Always; fixed priority: notification, selected-region detail, persistent save result, no-diff/no-rationale guidance, legend if overlays are on, else blank |
-| U4 Contextual hints | Fixed focus-aware height (reserves tallest focus strip to avoid layout jumps) | Low-weight chrome; first row uses focus color and focus/kind wording | Always; shows focus label, active creation kind in image focus, `?:help`, `^v` state, and primary per-focus actions; wraps between tokens and never truncates |
+| U4 Contextual hints | Fixed focus-aware height (reserves tallest focus strip to avoid layout jumps) | Low-weight chrome; first row uses focus color and focus/kind wording | Always; shows focus label, active creation kind in image focus, `?:help`, and primary per-focus actions; wraps between tokens and never truncates |
 | U5 Overlay/prompt layer | Centered/inset box width-clamped to terminal; overlays only its box area | Opaque modal box drawn above working layout; title/border and explicit choices; help panel leaves U1/U3/U4 visible | Help panel on `?`; queue modal on `^o`; quit prompt only when quitting dirty; `^x`/`^e` confirmations; all offer explicit cancel/close and clip within terminal |
 
 ### Modes and transitions
 
 | Situation | Visible / emphasized | Reduced / hidden / conditional |
 |---|---|---|
-| Initial arrival (any mode) | U2.3.1 notes pane focused with cursor at end of the persisted description; U4 shows `NOTES FOCUS` and typing/cleanup hints | Image panes dim until image focus is entered; solved goldens still start in notes so typing is consistent |
-| Focus switch (`Tab` or click) | U4 heading/color, pane border/cursor, and inactive-pane dimming update together | Character hotkeys remain image/regions-only; letters edit text only in notes focus |
-| Sidebar toggle (`^v`) | Closed: image widens, focus moves to image if it was in sidebar; open: notes focus restored if coming from image | Sidebar cannot open when terminal too narrow; notification says so; `^v:open sidebar` stays visible in hints |
+| Initial arrival (any mode) | U2.3.1 notes pane focused and expanded first, cursor at end of the persisted description; U4 shows `NOTES FOCUS` and typing/cleanup hints | Image stays full color; solved goldens still start in notes so typing is consistent |
+| Focus switch (`Tab` or click) | U4 heading/color, pane border/cursor, expanded-pane heights, and inactive-sidebar-pane dimming update together | Character hotkeys remain image/regions-only; letters edit text only in notes focus; image stays full color |
+| Sidebar frame drag | Dragged width moves the divider live; image keeps at least 40 columns; clamped width applies immediately | Sidebar is never collapsible; only auto-hides when terminal cannot fit usable panes |
+| Notes click past last line | Cursor renders on a new visual line at column 0; buffer stays clean until typing starts | If the description already ends with a newline, the existing empty final line is reused instead of adding another |
+| Selected sidebar pane | Focused sidebar pane expands to take about two thirds of the extra height; other three split the remainder roughly evenly | Same rule for notes/regions/queue/LLM; notes expanded first by default |
 | Overlays on vs off (`m`) | On: red/green region tints, numbered `N:B`/`N:G` labels, selected outline, legend | Off: region tints/labels/selected outline/legend hidden; active creation preview and status/editor behavior remain |
 | Active region gesture | Creation: cyan preview with next-number label; move/resize: live committed geometry with selected styling | Pointer capture clamps to nearest in-pane square; crop stays anchored; `Esc` cancels the active gesture (restoring region geometry for move/resize; a pan gesture resets pan), or resets an existing pan when no drag is active |
 | Alternate reference (`^r`) | Swaps reference content/label/metrics when an alternate differs | Pane set/count and crop may change because the candidate pane is tied to an approved reference; shared geometry and chrome stay aligned to the active reference |
@@ -279,7 +291,7 @@ stays anchored during a region drag. Exact crop/layout rules:
 | Dirty or notification state | Title dirty markers and queue rows update; U3 shows the highest-priority notification or persistent save result | Warnings/errors persist and wrap to two rows; save confirmation remains as last result; lower status entries wait behind higher priorities |
 | No diff with no rationale/regions/draft | U2.2 shows one merged `<ref> = current` pane; U3 shows next-step guidance (`type notes`, `drag regions`, `^s save`, `? help`) | Guidance is replaced by messages, selected detail, or persistent save results; with notes/analysis the rationale stays in the sidebar/panes |
 | Help panel (`?`) | U5.1 shows the plain grouped key/mouse list inset above U3/U4; scrollable with PgUp/Dn, arrows, Home/End, wheel | Title/status/hints stay visible; `Esc`/`^c`/`?` close; other keys wait until close |
-| Mouse wheel over pane | Hovered sidebar pane scrolls (notes pane moves editor cursor rows); modal/help selection or list scrolls | Does not change focus; image pan scrolling stays right-drag |
+| Mouse wheel over pane | Hovered sidebar pane scrolls (notes pane moves editor cursor rows, clearing any virtual tail); modal/help selection or list scrolls | Does not change focus/expanded pane; image pan scrolling stays right-drag |
 | Confirmation prompt (`^x`/`^e`) | U5 box states target and consequence; dirty deletion warns; `y` confirms | Other keys ignored; `Esc`/`^c` stay and preserve fixture/note; failures report U3 error and leave state intact |
 
 ### Requirements-to-UI traceability check
@@ -295,8 +307,8 @@ Information traceability:
 |---|---|---|
 | I1, I2 | U1, U2.2, U2.3.3 | Identity, status, dirty state, flag, reference, and plain change summary are placed on row 0 in priority order; each segment is included only if it fits. Focus is repeated in U4/pane borders; queue pane carries compact review state |
 | I3, I4 | U2.2, U2.3.2, U3, U4 | Image gets the largest flexible area and holds the shared crop; off-view diff count warns when cells are outside it; regions pane provides an interactive numbered list alongside overlays; selected-region detail has status priority |
-| I5, I6 | U2.3.1-U2.3.4 | Sidebar is collapsible with bounded width; human description, regions, queue, and LLM notes are separate panes rather than one scroll document; LLM is muted, collapsed, and marked not human-approved |
-| I7 | U2.3.1 | Human description is directly editable in the notes pane; focus border/cursor and `[editing]` cue; cursor starts at end; dimming distinguishes inactive state |
+| I5, I6 | U2.3.1-U2.3.4 | Sidebar width is drag-adjustable and its focused pane expands; human description, regions, queue, and LLM notes are separate peer panes rather than one scroll document; LLM is muted, collapsed, and marked not human-approved |
+| I7 | U2.3.1 | Human description is directly editable in the notes pane; focus border/cursor and `[editing]` cue; cursor starts at end and can sit on a virtual new line past the end; dimming distinguishes inactive state |
 | I8 | U3, U1 | Fixed status row with priority order; persistent save result; color plus wording; warnings/errors wrap to two rows; dirty/save state reflected in title |
 | I9 | U2.3.3, U5.2 | Sidebar queue pane gives quick context and click-to-open; full filter/jump modal remains on demand; no permanent modal cost |
 | I10, I13 | U5.3, U5.4 | Quit and cleanup confirmations are modal, centered, clipped, and explicitly cancellable |
@@ -310,8 +322,8 @@ Command traceability:
 | C1-C3, C14 | U4/U5.1 plus global dispatch; focus cues in U4 and pane borders | Save/next/prev/quit work from any focus and are in help; focus cycles via Tab/click; quit prompts only when dirty |
 | C4-C6, C8-C10 | U2.2 gestures, U2.3.2 list, and U4/U5.1 hints; image/regions dispatch | Geometry uses plain drags/keys; creation kind is in image hint heading; image-only keys do not fire in notes focus |
 | C7 | U2.3.1 and U4 notes hints | Default notes focus routes letters to the description; cursor/border/`[editing]` make target unambiguous; cursor starts at end |
-| C11, C12, C15, C16, C19 | U4/U5.1 plus U2.3.1/U2.3.2/U2.3.4 for context | `^a`/paging/`^v` operate on sidebar/panes; `^d` reverts note/region drafts immediately; sidebar collapse keeps a visible open hint |
-| C13, C21 | U2.3.3, U5.2, U4/U5.1 | Queue pane clicks open; full modal filters/jumps; mouse wheel scrolls hovered panes and open list/modal |
+| C11, C12, C15, C16 | U4/U5.1 plus U2.3.1/U2.3.2/U2.3.4 for context | `^a`/paging operate on sidebar/panes; `^d` reverts note/region drafts immediately; selected pane expands via focus |
+| C13, C19, C21 | U2.3, U2.3.3, U5.2, U4/U5.1 | Sidebar frame drag resizes width within image minimum; queue pane clicks open; full modal filters/jumps; mouse wheel scrolls hovered panes and open list/modal |
 | C17, C18 | U4/U5.1, U5.4, U2.3.1, U1, U3 | Note and snapshot cleanup require explicit confirmation with cancel and outcome feedback; failed actions preserve fixture/note and report in U3 |
 | C20 | U4, U5.1 | `?:help` is always visible in contextual hints; the complete plain grouped list opens without covering title/status/hints |
 
@@ -328,7 +340,8 @@ Design checks for future changes:
 - Add new commands to the single keymap/help registry and a contextual hint
   where relevant; keyboard hints must continue to be validated against dispatch.
 - Reserve the hint block height across focus targets so focus changes never
-  jump sidebar geometry under the mouse.
+  jump sidebar geometry under the mouse; keep the selected-pane expansion rule
+  identical across all four sidebar panes, with notes expanded initially.
 
 ## Workflow and state audit
 
@@ -343,8 +356,8 @@ observable evidence.
 |---|---|---|---|---|---|
 | Snapshot | U1/U2 panes, title state, U2.3.3 queue pane/modal | `^k`/`^t` in-memory snapshots | `^x` after confirmation; in-memory view removed without disk | `^s` saves, moves open/solved, commits archive approval | Cancel prompt preserves fixture; failed delete keeps fixture; last deletion exits |
 | Queue | `^o` modal and U2.3.3 pane | Filter/search selection only | Current snapshot deleted via `^x` (no separate delete key in queue modal) | Queue state persisted best-effort on navigation | `Esc`/`^c` close overlay; click opens row; dirty quit prompts |
-| Persisted note | U2.3.1 `human notes` editor | Type directly; `^s` rewrites edited notes; `^e` confirms replace | `^e` confirms delete when buffer empty or unchanged from baseline | Store lock + atomic write; baseline refreshed | Cancel/error preserves file and draft; `^d` restores saved text |
-| Draft note/edits | U2.3.1 editor cursor/text, regions baseline | Type/arrows/Home/End/click; left-drag regions | `^d` reverts unsaved note and region edits to baseline | `^s` writes changed notes; `^e` replace/delete persisted | Navigation preserves sessions; quit/delete prompts warn on dirty |
+| Persisted note | U2.3.1 `human notes` editor | Type directly; `^s` rewrites edited notes; `^e` confirms replace | `^e` confirms delete when buffer empty or unchanged from baseline | Store lock + atomic write; baseline refreshed; trailing newline preserved | Cancel/error preserves file and draft; `^d` restores saved text |
+| Draft note/edits | U2.3.1 editor cursor/text, regions baseline | Type/arrows/Home/End/click (click past end = virtual newline); left-drag regions | `^d` reverts unsaved note and region edits to baseline | `^s` writes changed notes; `^e` replace/delete persisted | Navigation preserves sessions; virtual newline materializes only on typing; quit/delete prompts warn on dirty |
 | Region | U2.2 overlays/labels; U2.3.2 list; U3 selected detail | Left-drag create/move/resize; `g` kind | Middle-click/`x`/Delete/Backspace; `[`/`]` select; `u` undo | `^s` persists in review/approval | `u` undo; drag `Esc` restores; `^d` reverts unsaved region edits; stable numbers |
 | Context/analysis | U2.3.4 pane or U2.3.1 notes; `^a` analysis | Read/scroll/expand; notes pane edits human text only | Not user-editable for LLM analysis | Derived from files/model | Wheel/PgUp/Dn scroll; collapsed LLM stays marked not human-approved |
 | Modal/prompt | U5 box text/choices | Choice keys only (`y`, `s`, `d`, `f`, `/`, `?`, etc.) | Cancel/cancel-search/close-help | Confirmed action completes through store/state path | Explicit cancel path; unknown keys ignored; errors return to working state |
@@ -356,8 +369,8 @@ observable evidence.
 | No diff, no regions, no persisted note/analysis, no draft | Merged `<ref> = current` pane dominant; U3 next-step guidance `type notes`, `drag regions`, `^s save`, `? help` | `no-diff-confused` UI state; guidance test |
 | No diff with notes/analysis | Merged pane + rationale in notes/LLM sidebar panes | `long-notes-no-regions`; sidebar tests |
 | Long notes on narrow terminal | Notes pane stays editable with cursor at end; sidebar/panes fit at 80 columns; pane scrolls | `narrow-long-context`; sidebar notes test |
-| Help panel open | Plain grouped list scrollable with PgUp/Dn/wheel; title/status/hints stay visible | `help-panel`; help keymap/PTY tests |
-| Sidebar collapsed | Image widens; focus moves to image; `^v:open sidebar` remains visible | `sidebar-collapsed`; sidebar toggle tests |
+| Help panel open | Plain grouped list scrollable with PgUp/Dn/wheel; title/status/hints stay visible; includes sidebar frame drag | `help-panel`; help keymap/PTY tests |
+| Sidebar resized | Frame drag adjusts width live; image keeps at least 40 columns; selected pane expands; image stays full color | Unit frame-drag test; `regions-bad-good-selected` expanded-pane state |
 | Regions 0/1/many; delete and recreate two | Overlays tint+labels; regions pane lists/selects; delete undoable/dirty; stable shared numbering | `regions-bad-good-selected`, `good-drag-preview`, `region-delete`, `regions-recreate-two`; gesture/list tests |
 | Persisted note edited vs empty/unchanged | `^e` prompts replace vs delete; cancel preserves original; success refreshes baseline/pane | `note-replace-confirm`, `note-delete-confirm`; store/workflow tests |
 | Clean vs dirty snapshot deletion | Confirmation names target; dirty prompt warns drafts lost; confirm removes/advances or exits; cancel preserves | `delete-snapshot-confirm`; delete/cancel/last tests |
@@ -371,7 +384,7 @@ observable evidence.
 | “Nothing looks wrong—why was this captured?” | Type notes, drag regions, `^s` save/approve, `^x` delete, `?` help | U3 guidance, U2.3.1 notes, U5.4 prompt |
 | “The old note is wrong and I can't remove it” | Directly edit the notes pane; `^e` replace/delete; `^d` revert | U4/U5.1 hints, U5.4 prompt, U3 outcome |
 | “This fixture is obsolete” | `^x` delete snapshot with explicit `y`/cancel | U4/U5.1 hint, U5.4 prompt, U3 outcome |
-| “Long note is hidden or hard to read” | Notes pane scrolls with cursor/wheel; regions/queue/LLM panes scroll with wheel/PgUp/Dn | U2.3 panes, U4 hints |
+| “Long note is hidden or hard to read” | Focus notes pane to expand it; notes pane scrolls with cursor/wheel; regions/queue/LLM panes expand when focused and scroll with wheel/PgUp/Dn; drag frame wider | U2.3 panes, U4 hints |
 | “I have unsaved edits when deleting/quitting” | Delete prompt names dirty impact; quit prompt offers save-all/discard-all/stay; `^d` reverts edits | U5.3/U5.4 prompts, U1 dirty marker, U3 feedback |
 | “I forgot a command/key” | `?:help` always in hints opens the plain grouped list; `Esc`/`?` closes | U4 hints, U5.1 help panel |
 
@@ -409,6 +422,9 @@ Interaction follows these design rules (exact bindings and hit rules:
 - **Every region stays resizable.** Edges and corners resize, including thin
   regions; when both edges of an axis coincide, dragging expands toward the
   pointer instead of hiding a silent validity rule.
+- **Sidebar frame drags adjust width.** The sidebar is not collapsible; dragging
+  its frame changes its width live from 20 columns up to terminal width minus 40,
+  preserving a usable image column.
 - **Preview equals commit.** Live region geometry matches what release commits;
   creation previews use a distinct cyan tint, while move/resize previews show
   the updated committed region with selected styling. Pointer capture clamps
@@ -424,9 +440,9 @@ Interaction follows these design rules (exact bindings and hit rules:
 Commands stay visible without permanently wrapping an exhaustive block across
 half the shortest terminal. A compact, focus-aware hint strip sits above the
 bottom edge; it shows the focus label, active creation kind in image focus, the
-`?:help` and `^v` sidebar cues, and the primary actions for that pane. The strip
-reserves the tallest focus variant so switching panes never shifts sidebar
-geometry. Tokens wrap between readable entries and are never truncated.
+`?:help`, and the primary actions for that pane. Sidebar frame dragging is
+listed in the help panel's Mouse group. The strip reserves the tallest focus
+variant so switching panes never shifts sidebar geometry. Tokens wrap between readable entries and are never truncated.
 Alternate key aliases (such as `Backspace` alongside `x`/`Delete`) and pointer
 affordances may share one token rather than each getting a separate entry.
 
@@ -465,9 +481,9 @@ rendered UI-state snapshots.
 | Tier | Surface / allocation | Background and contrast | Focus / state response | Discoverability/action salience |
 |---|---|---|---|---|
 | 1 U1 Title | Row 0 full width; only row that precedes all content | Deep indigo background `(20,20,40)` with high-contrast `(220,220,235)` text; greedy priority segments | Dirty/clean, flag, reference, and change summary update in place | Always first thing read; identity/state before action |
-| 2 U2 Evidence & sidebar | Largest flexible middle area; left column plus collapsible bounded sidebar | Image panes full brightness; sidebar panes dark `(16,18,26)`/`(10,12,22)` with muted secondary styles; overlays add red/green/cyan/yellow tint plus labels | Active pane/editor bright; inactive panes/editor dimmed strongly toward dark; sidebar can be collapsed with `^v` | Evidence dominates; notes/regions/queue/LLM sit beside it without permanent width tax |
+| 2 U2 Evidence & sidebar | Largest flexible middle area; left column plus drag-resizable bounded sidebar | Image panes full brightness; sidebar panes dark `(16,18,26)`/`(10,12,22)` with muted secondary styles; overlays add red/green/cyan/yellow tint plus labels | Active sidebar pane/editor bright and expanded; inactive sidebar panes dim; image panes stay full color in every focus | Evidence dominates; notes/regions/queue/LLM sit beside it; frame drag trades image width for sidebarwidth within minimums |
 | 3 U3 Status | Fixed one row (up to two for warnings/errors) above hints | Dark status background with level colors: info normal, success green, warning yellow, error red; wording always included | Highest-priority item replaces lower entries; save result persists; no-diff guidance fills clean unexplained state | Surfaces confirmation/errors and next-step escape for confusing states |
-| 4 U4 Contextual hints | Full width bottom, fixed focus-aware height, wrapped tokens, never truncated | Low-weight `HELP_BG (40,20,20)` / `HELP_FG (255,220,220)`; first row gets focus-colored background (image `(20,46,70)`, notes `(70,44,16)`, other panes muted accents) | Focus/kind wording and focus color update with focus; `^v` state shown | Primary actions for current focus; `?:help` opens the complete list |
+| 4 U4 Contextual hints | Full width bottom, fixed focus-aware height, wrapped tokens, never truncated | Low-weight `HELP_BG (40,20,20)` / `HELP_FG (255,220,220)`; first row gets focus-colored background (image `(20,46,70)`, notes `(70,44,16)`, other panes muted accents) | Focus/kind wording, focus color, and expanded pane update with focus | Primary actions for current focus; `?:help` opens the complete list |
 | 5 U5 Overlays/prompts | Centered/inset box only while active; no permanent layout cost | Opaque modal background `(24,26,40)`, border `(220,190,90)`, light text `(230,232,242)`; help list uses the same box inset above status/hints | Explicit choices (`y`/`Esc`, modal keys) and title; help scrolls and keeps title/status/hints visible | Confirmation/help choices are the most salient content while active; overlay close cue explicit |
 
 Cross-cutting rules: inactive panes are blended strongly toward the dark
@@ -514,31 +530,35 @@ that need an escape.
   errors stay visible across ordinary input and mouse holds until replaced,
   navigated away, or superseded.
 - **Drafts, notes, and deletion.** Navigation preserves every snapshot's
-  notes buffer/cursor and sidebar scroll state, including hidden sessions;
-  dirty state is shown in the title and queue. Quitting (or advancing past the
-  last fixture) with any dirty session prompts to save all, discard all, or
-  stay. `^d` reverts unsaved note and region edits to baseline; `^e` replaces
-  the persisted note from an edited buffer after confirmation, or deletes it
-  when the buffer is empty or unchanged; `^x` deletes the snapshot after
-  confirmation, warns about dirty drafts, and exits when removing the last
-  snapshot.
+  notes buffer/cursor (including a virtual tail line), sidebar scroll state, and
+  selected/expanded pane behavior, including hidden sessions; dirty state is
+  shown in the title and queue. Quitting (or advancing past the last fixture)
+  with any dirty session prompts to save all, discard all, or stay. `^d` reverts
+  unsaved note and region edits to baseline; `^e` replaces the persisted note
+  from an edited buffer after confirmation, or deletes it when the buffer is
+  empty or unchanged; `^x` deletes the snapshot after confirmation, warns about
+  dirty drafts, and exits when removing the last snapshot.
 - **Missing content and narrow context.** Empty human notes show an editable
   empty pane; absent LLM analysis shows `(no llm notes)`; collapsed analysis
   reports its hidden line count. A clean no-diff snapshot with no regions,
   notes, analysis, or draft shows next-step guidance in U3. When the terminal
   cannot keep the sidebar above its minimum image width, the sidebar is omitted
-  and `^v` reports why it cannot open; on 80 columns the sidebar is available
-  with all four panes.
+  (it is not collapsible by the user); on 80 columns the sidebar is available
+  with all four panes, and frame dragging clamps width to preserve 40 columns
+  for image evidence. Clicking past the end of the human notes places a
+  visual-only cursor on a new line; typing materializes the newline, unless a
+  trailing newline already provides that line.
 
 ## QA artifacts
 
 Named UI state snapshots under `crates/game/tests/ui_states/` are deterministic
 synthetic states rendered through the normal draw path. They lock layout, copy,
-focus labels, contextual hints, sidebar panes, help panel, and modal content for
-the states reviewers care about—including image/notes/regions focus, no-diff
-confusion, long notes, region delete/recreate, note replace/delete
-confirmations, snapshot deletion, queue after deletion, narrow layout/help panel
-and collapsed sidebar—while remaining human-reviewed artifacts: `verify` detects
+focus labels, contextual hints, sidebar panes/expansion, help panel, and modal
+content for the states reviewers care about—including image/notes/regions focus
+with the regions pane expanded, no-diff confusion, long notes, region
+delete/recreate, note replace/delete confirmations, snapshot deletion, queue
+after deletion, and narrow layout/help panel—while remaining human-reviewed
+artifacts: `verify` detects
 drift and stale approvals, and `bless --reviewer/--note` records explicit
 approval; blessing without a reviewer leaves the state pending human review and
 clears any prior approval. Color, tier prominence, and focus dimming are pinned

@@ -82,16 +82,22 @@ Shows the saved capture or approved golden reference beside a fresh render of
 the current working tree (one shared crop), with a classified diff pane when
 they visibly differ. Identical current/reference views collapse into one pane;
 a committed candidate `screen.txt` pane appears only when it differs from both.
-On a wide terminal a collapsible sidebar (`^v`) holds the directly editable human
-description (`notes.md`/`issue.md`) plus separate small panes for numbered
+On a wide terminal a resizable sidebar holds the directly editable human
+description (`notes.md`/`issue.md`) plus separate peer panes for numbered
 regions, the queue, and LLM analysis (`analysis.md`, muted and marked not
-human-approved). The tool starts in the notes pane with the cursor at the end of
-the description; `Tab` cycles notes -> image -> regions -> queue -> llm notes.
-Focus is reinforced by pane borders/cursor and strong dimming. A compact
-focus-aware hint strip replaces the old exhaustive controls block, and `?` opens
-a plain grouped list of every key/gesture. Mouse wheel scrolling works in the
-scrollable panes, queue modal, and help list; the diff pane label shows
-`(+N off-view)` when changed cells are outside the shared crop.
+human-approved). Drag the sidebar's left frame to adjust its width (the image
+keeps at least 40 columns); the focused sidebar pane expands to fill more of the
+sidebar and the other three split the remainder, with human notes expanded
+first. The tool starts in the notes pane with the cursor at the end of the
+description; clicking past the end shows a visual-only new line that becomes a
+real newline on the first keystroke (or reuses an existing trailing newline).
+`Tab` cycles notes -> image -> regions -> queue -> llm notes. Focus is reinforced
+by pane borders/cursor and dimming of inactive sidebar panes while the image
+stays full color. A compact focus-aware hint strip replaces the old exhaustive
+controls block, and `?` opens a plain grouped list of every key/gesture. Mouse
+wheel scrolling works in the scrollable panes, queue modal, and help list; the
+diff pane label shows `(+N off-view)` when changed cells are outside the shared
+crop.
 
 With no target (or `--all`) it sweeps every open issue; numeric/path targets are
 reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
@@ -111,11 +117,11 @@ Keys and gestures (notation: leading `^` = Ctrl, so `^s` = Ctrl+s; case respects
   `--fresh` ignores saved state.
 - `^r` — toggle the alternate reference (`candidate`/`last-approved`) when
   it differs.
-- `Tab` / click — cycle/focus notes, image, regions, queue, and llm-notes panes;
+- `Tab` / click — cycle/focus notes, image, regions, queue, and llm-notes panes
+  (focusing a sidebar pane expands it); drag the sidebar frame to resize width;
   `PageUp`/`PageDown` scroll the focused pane or open modal/help list; `^a`
-  expands/collapses the LLM-notes pane analysis; `^v` collapses/opens the
-  sidebar; `?` opens/closes the plain help panel (also scrollable with the mouse
-  wheel).
+  expands/collapses the LLM-notes pane analysis; `?` opens/closes the plain help
+  panel (also scrollable with the mouse wheel).
 - Image focus: left-drag empty area creates a numbered region of the currently
   selected kind (`bad` by default; `g` toggles `bad`/`good`, shown as
   `new:bad`/`new:good` in the hint heading). Drag a region interior or its

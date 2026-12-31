@@ -226,8 +226,8 @@ fn golden_review_typing_and_backspace_edit_the_note() {
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 
     assert!(status.success(), "non-zero exit; output:\n{out}");
-    assert!(noted.contains("northxz"), "backspace did not remove the 'y':\n{noted}");
-    assert!(!noted.contains("northxyz"), "backspace was ignored:\n{noted}");
+    assert_eq!(noted.lines().last(), Some("xz"), "backspace did not remove the 'y':\n{noted}");
+    assert!(!noted.contains("xyz"), "backspace was ignored:\n{noted}");
 }
 
 /// Golden review region creation through real mouse escape sequences: press,
@@ -508,7 +508,7 @@ fn pty_note_delete_and_snapshot_delete_require_confirmation() {
 }
 
 #[test]
-fn pty_sidebar_collapses_and_help_panel_lists_keys() {
+fn pty_sidebar_frame_drag_and_help_panel_lists_keys() {
     let snapshots = fixture("pty_sidebar_help", &["0022"]);
     let mut pty = spawn_review(&snapshots, None);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
@@ -518,16 +518,18 @@ fn pty_sidebar_collapses_and_help_panel_lists_keys() {
     assert!(pty.wait_for_screen("queue (", TIMEOUT), "{}", pty.screen_text());
     assert!(pty.wait_for_screen("llm notes", TIMEOUT), "{}", pty.screen_text());
 
-    pty.send(b"\x16").unwrap(); // Ctrl+v collapses sidebar
-    assert!(pty.wait_for_screen("sidebar collapsed", TIMEOUT), "{}", pty.screen_text());
-    assert!(!pty.screen_text().contains("human notes"), "{}", pty.screen_text());
-    pty.send(b"\x16").unwrap();
-    assert!(pty.wait_for_screen("sidebar opened", TIMEOUT), "{}", pty.screen_text());
+    // Drag the sidebar frame left to widen it (default sidebar starts at col 81).
+    let before = pty.output().len();
+    pty.send(b"\x1b[<0;81;5M").unwrap();
+    pty.send(b"\x1b[<32;71;5M").unwrap();
+    pty.send(b"\x1b[<0;71;5m").unwrap();
+    assert!(wait_for_growth(&pty, before, TIMEOUT), "sidebar frame drag produced no redraw");
+    assert!(pty.screen_text().contains("human notes"), "{}", pty.screen_text());
 
     pty.send(b"?").unwrap();
     assert!(pty.wait_for_screen("Help", TIMEOUT), "{}", pty.screen_text());
     assert!(pty.screen_text().contains("Navigate & help"), "{}", pty.screen_text());
-    assert!(pty.screen_text().contains("^v"), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("sidebar frame"), "{}", pty.screen_text());
     let before = pty.output().len();
     pty.send(b"\x1b[6~").unwrap(); // PageDown scrolls the help list
     assert!(wait_for_growth(&pty, before, TIMEOUT), "help did not scroll");
@@ -551,11 +553,11 @@ fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
         "NOTES FOCUS",
         "type:edit notes",
         "^s:save & next",
-        "^v:collapse sidebar",
         "?:help",
     ] {
         assert!(screen.contains(label), "missing contextual hint {label}:\n{screen}");
     }
+    assert!(!screen.contains("^v"), "sidebar should not be collapsible:\n{screen}");
     assert!(!screen.contains("F1"), "F1 help hint should be gone:\n{screen}");
 
     // F1 no longer opens a help overlay or redraws.

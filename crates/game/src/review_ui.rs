@@ -251,20 +251,49 @@ pub fn editor_click_cursor(
     click_col: usize,
     click_row: usize,
 ) {
+    let _ = editor_click_cursor_with_tail(buffer, width, height, click_col, click_row, false);
+}
+
+/// Like [`editor_click_cursor`] but supports the review notes pane's virtual
+/// tail line: clicking below a non-empty final line returns `true`, meaning the
+/// cursor should render on a new line without mutating the buffer yet. If the
+/// final line is already empty (trailing newline exists), clicking below places
+/// the cursor on that existing empty line and returns `false`.
+pub fn editor_click_cursor_with_tail(
+    buffer: &mut TextBuffer,
+    width: usize,
+    height: usize,
+    click_col: usize,
+    click_row: usize,
+    tail_cursor: bool,
+) -> bool {
     let width = width.max(1);
     let height = height.max(1);
-    let (_rows, origins, cursor_row, _cursor_col) = wrap_editor_rows(buffer, width);
-    let scroll = if cursor_row < height {
+    let (rows, origins, cursor_row, _cursor_col) = wrap_editor_rows(buffer, width);
+    let last_line_empty = buffer.lines.last().is_some_and(|line| line.is_empty());
+    let virtual_tail = tail_cursor && !last_line_empty;
+    let cursor_draw_row = if virtual_tail { rows.len() } else { cursor_row };
+    let scroll = if cursor_draw_row < height {
         0
     } else {
-        cursor_row + 1 - height
+        cursor_draw_row + 1 - height
     };
-    let target_visual_row =
-        (scroll + click_row).min(origins.len().saturating_sub(1));
+    let clicked_row = scroll + click_row;
+    if clicked_row >= rows.len() {
+        buffer.row = buffer.lines.len().saturating_sub(1);
+        if last_line_empty {
+            buffer.col = 0;
+            return false;
+        }
+        buffer.col = buffer.lines[buffer.row].len();
+        return true;
+    }
+    let target_visual_row = clicked_row.min(origins.len().saturating_sub(1));
     let (line_index, chunk_start) = origins[target_visual_row];
     let line_len = buffer.lines[line_index].len();
     buffer.row = line_index;
     buffer.col = (chunk_start + click_col).min(line_len);
+    false
 }
 
 fn move_visual_vertical(buffer: &mut TextBuffer, width: usize, delta: i32) {
@@ -389,6 +418,21 @@ pub fn draw_editor_pane_with_focus(
     colors: EditorColors,
     focused: bool,
 ) {
+    draw_editor_pane_with_tail(cells, rect, buffer, title, colors, focused, false);
+}
+
+/// Like [`draw_editor_pane_with_focus`], with an optional virtual tail cursor
+/// row after a non-empty final line. The buffer is not modified until the user
+/// actually types.
+pub fn draw_editor_pane_with_tail(
+    cells: &mut HashMap<(u16, u16), Glyph>,
+    rect: Rect,
+    buffer: &TextBuffer,
+    title: &str,
+    colors: EditorColors,
+    focused: bool,
+    tail_cursor: bool,
+) {
     let border_color = if focused {
         RGB8::new(255, 220, 120)
     } else {
@@ -433,10 +477,17 @@ pub fn draw_editor_pane_with_focus(
     }
     let (visual_rows, _origins, cursor_visual_row, cursor_visual_col) =
         wrap_editor_rows(buffer, inner_width);
-    let scroll = if cursor_visual_row < inner_height {
+    let last_line_empty = buffer.lines.last().is_some_and(|line| line.is_empty());
+    let virtual_tail = tail_cursor && !last_line_empty;
+    let cursor_draw_row = if virtual_tail {
+        visual_rows.len()
+    } else {
+        cursor_visual_row
+    };
+    let scroll = if cursor_draw_row < inner_height {
         0
     } else {
-        cursor_visual_row + 1 - inner_height
+        cursor_draw_row + 1 - inner_height
     };
 
     let newline_fg = blend_rgb(colors.fg, colors.bg, 0.45);
@@ -454,14 +505,23 @@ pub fn draw_editor_pane_with_focus(
         }
     }
 
-    if focused {
-        let cursor_row = inner.y + (cursor_visual_row - scroll) as u16;
-        let cursor_col = inner.x + cursor_visual_col.min(inner_width - 1) as u16;
-        let character = visual_rows
-            .get(cursor_visual_row)
-            .and_then(|row| row.get(cursor_visual_col))
-            .map(|&(character, _)| character)
-            .unwrap_or(' ');
+    if focused && cursor_draw_row >= scroll && cursor_draw_row < scroll + inner_height {
+        let cursor_row = inner.y + (cursor_draw_row - scroll) as u16;
+        let cursor_col = inner.x
+            + if virtual_tail {
+                0
+            } else {
+                cursor_visual_col.min(inner_width - 1)
+            } as u16;
+        let character = if virtual_tail {
+            ' '
+        } else {
+            visual_rows
+                .get(cursor_visual_row)
+                .and_then(|row| row.get(cursor_visual_col))
+                .map(|&(character, _)| character)
+                .unwrap_or(' ')
+        };
         cells.insert(
             (cursor_col, cursor_row),
             Glyph::new(character, colors.bg, colors.cursor_bg),

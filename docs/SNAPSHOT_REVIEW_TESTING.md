@@ -43,7 +43,7 @@ structural assertions for performance).
    `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
    `regions-recreate-two`, `region-delete`, `note-replace-confirm`,
    `note-delete-confirm`, `delete-snapshot-confirm`, `queue-after-delete`,
-   `narrow-long-context`, `help-panel`, `sidebar-collapsed`. `verify` runs in tests and fails on layout/copy drift;
+   `narrow-long-context`, `help-panel`. `verify` runs in tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection (or `show --all` /
    multiple names to print them sequentially with headers); `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record
@@ -76,9 +76,10 @@ structural assertions for performance).
 - `snapshot_review/main.rs` unit tests: domain/store/modal/gesture invariants
   plus in-process harness tests for loop/redraw/save/hotkey/focus/dimming/pan/
   pointer capture/shared-region-numbering/contextual-hints, direct notes
-  editing/revert, sidebar pane click+wheel scrolling, off-crop diff counting,
-  confirmed note/snapshot deletion, no-diff guidance, warning-status wrapping,
-  and tier prominence cell styles.
+  editing/revert and virtual-tail newline, sidebar selected-pane expansion,
+  frame-drag width resize, pane click+wheel scrolling, full-color unfocused
+  image, off-crop diff counting, confirmed note/snapshot deletion, no-diff
+  guidance, warning-status wrapping, and tier prominence cell styles.
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,
   semantic screen text/cell assertions, persistent result/message inspection.
@@ -95,8 +96,8 @@ structural assertions for performance).
 - `crates/game/tests/snapshot_review_tui.rs`: focused PTY smoke tests with
   semantic screen assertions (direct notes save/redraw, hotkeys, focus cycle,
   g-toggle/right SGR gestures, pan reset, contextual hints and `?` help panel,
-  sidebar collapse, ^a analysis, confirmed note/snapshot deletion, resize, clean
-  exit) and existing persistence/note tests.
+  sidebar frame drag, ^a analysis, confirmed note/snapshot deletion, resize,
+  clean exit) and existing persistence/note tests.
 - `crates/game/tests/support/pty.rs`: self-tested harness with virtual screen
   parsing and wait-for-settled helpers.
 

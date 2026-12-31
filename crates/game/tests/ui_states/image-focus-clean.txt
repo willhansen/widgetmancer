@@ -13,12 +13,11 @@ approved = current                                                              
 #     .+ *         .*   +      *.        +*  .       *    +#                    |                                      |
 #   . +    *     .    *+      .  *      +  .*          *.+ #                    |                                      |
 # *  +       * .      + *   .      *   + .    *       . +* #                    |                                      |
-#   +        . *     +    *          *+.        *   .  +   #                    |                                      |
-#  +  *    .     *  +   .   *        + *          *   +    #                    |                                      |
-# +     *.         +  .       *    .+    *      .   *+     #                    |                                      |
-#+     .  *       + .*          *. +       *  .     + *    #                    +--------------------------------------+
-############################################################                    + regions (0) -------------------------+
-                                                                                |(no regions)                          |
+#   +        . *     +    *          *+.        *   .  +   #                    +--------------------------------------+
+#  +  *    .     *  +   .   *        + *          *   +    #                    + regions (0) -------------------------+
+# +     *.         +  .       *    .+    *      .   *+     #                    |(no regions)                          |
+#+     .  *       + .*          *. +       *  .     + *    #                    |                                      |
+############################################################                    |                                      |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
                                                                                 |>  9001 SOLVED current                |
@@ -28,7 +27,8 @@ approved = current                                                              
                                                                                 + llm notes (not human-approved) ------+
                                                                                 |(no llm notes)                        |
                                                                                 |                                      |
+                                                                                |                                      |
                                                                                 +--------------------------------------+
  no visual difference — type notes, drag regions, ^s save, ? help
  IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   [/]:select   u:undo
- a:flag   m:overlay   Tab:next pane   ^s:save & next   ^v:collapse sidebar   ?:help
+ a:flag   m:overlay   Tab:next pane   ^s:save & next   ?:help

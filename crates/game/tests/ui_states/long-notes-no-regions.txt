@@ -1,24 +1,23 @@
 Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | matches]
 approved = current                                                              +human notes [editing]-----------------+
 ############################################################                    |ns why it was saved.↵                 |
-# *        . *  +       *        + * .        *   +      * #                    |Placeholder capture rationale line 76:|
+# *        . *  +       *        + * .        *   +      * #                    |Placeholder capture rationale line 77:|
 #   *    .     +      .   *     +  . *          *+         #                    | the image looks fine, but this explai|
 #     *.      +  *  .       *  + .     *      . + *        #                    |ns why it was saved.↵                 |
-#    .  *    +    .*          +.         *  .  +    *    . #                    |Placeholder capture rationale line 77:|
+#    .  *    +    .*          +.         *  .  +    *    . #                    |Placeholder capture rationale line 78:|
 #  .      * +   .    *       +  *         .*  +       *.   #                    | the image looks fine, but this explai|
 #*         +* .        *   .+     *     .    +       .  *  #                    |ns why it was saved.↵                 |
-#  *      + . *          * +        * .     +  *   .      *#                    |Placeholder capture rationale line 78:|
+#  *      + . *          * +        * .     +  *   .      *#                    |Placeholder capture rationale line 79:|
 #    *   +.     *      .  +*        . *    +     *         #                    | the image looks fine, but this explai|
 #      *+         *  .   +   *    .     * +    .   *       #                    |ns why it was saved.↵                 |
-#     .+ *         .*   +      *.        +*  .       *    +#                    |Placeholder capture rationale line 79:|
+#     .+ *         .*   +      *.        +*  .       *    +#                    |Placeholder capture rationale line 80:|
 #   . +    *     .    *+      .  *      +  .*          *.+ #                    | the image looks fine, but this explai|
-# *  +       * .      + *   .      *   + .    *       . +* #                    |ns why it was saved.↵                 |
-#   +        . *     +    *          *+.        *   .  +   #                    |Placeholder capture rationale line 80:|
-#  +  *    .     *  +   .   *        + *          *   +    #                    | the image looks fine, but this explai|
-# +     *.         +  .       *    .+    *      .   *+     #                    |ns why it was saved.                  |
-#+     .  *       + .*          *. +       *  .     + *    #                    +--------------------------------------+
-############################################################                    + regions (0) -------------------------+
-                                                                                |(no regions)                          |
+# *  +       * .      + *   .      *   + .    *       . +* #                    |ns why it was saved.                  |
+#   +        . *     +    *          *+.        *   .  +   #                    +--------------------------------------+
+#  +  *    .     *  +   .   *        + *          *   +    #                    + regions (0) -------------------------+
+# +     *.         +  .       *    .+    *      .   *+     #                    |(no regions)                          |
+#+     .  *       + .*          *. +       *  .     + *    #                    |                                      |
+############################################################                    |                                      |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
                                                                                 |>  9001 SOLVED current                |
@@ -28,7 +27,8 @@ approved = current                                                              
                                                                                 + llm notes (not human-approved) ------+
                                                                                 |(no llm notes)                        |
                                                                                 |                                      |
+                                                                                |                                      |
                                                                                 +--------------------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^e:replace/delete note   ^d:revert
- ^v:collapse sidebar   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^e:replace/delete note   ^d:revert   ?:help
+

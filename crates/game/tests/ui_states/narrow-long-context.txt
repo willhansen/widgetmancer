@@ -8,10 +8,10 @@ approved = current                                    +human notes [editing]---+
  .      * +   .    *       +  *         .*  +       *.+------------------------+
          +* .        *   .+     *     .    +       .  + regions (0) -----------+
  *      + . *          * +        * .     +  *   .    |(no regions)            |
-   *   +.     *      .  +*        . *    +     *      +------------------------+
-     *+         *  .   +   *    .     * +    .   *    + queue (1/1) -----------+
-    .+ *         .*   +      *.        +*  .       *  |>  9001 SOLVED current  |
-  . +    *     .    *+      .  *      +  .*          *|                        |
+   *   +.     *      .  +*        . *    +     *      |                        |
+     *+         *  .   +   *    .     * +    .   *    +------------------------+
+    .+ *         .*   +      *.        +*  .       *  + queue (1/1) -----------+
+  . +    *     .    *+      .  *      +  .*          *|>  9001 SOLVED current  |
 *  +       * .      + *   .      *   + .    *       . |                        |
   +        . *     +    *          *+.        *   .  ++------------------------+
  +  *    .     *  +   .   *        + *          *   + + llm notes (not human) -+
@@ -20,5 +20,5 @@ approved = current                                    +human notes [editing]---+
 ######################################################+------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
  NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next
- ^e:replace/delete note   ^d:revert   ^v:collapse sidebar   ?:help
+ ^e:replace/delete note   ^d:revert   ?:help
 

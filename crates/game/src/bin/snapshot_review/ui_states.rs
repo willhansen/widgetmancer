@@ -39,13 +39,13 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "note-editor-dirty",
         width: 120,
         height: 34,
-        description: "human notes sidebar pane focused with unsaved typed text; image panes dimmed",
+        description: "human notes sidebar pane focused/expanded with unsaved typed text; image stays full color",
     },
     UiStateDef {
         name: "regions-bad-good-selected",
         width: 120,
         height: 34,
-        description: "shared numbered bad/good regions with the bad region selected",
+        description: "shared numbered bad/good regions with the regions pane focused/expanded and bad region selected",
     },
     UiStateDef {
         name: "good-drag-preview",
@@ -136,12 +136,6 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         width: 100,
         height: 30,
         description: "plain grouped key/mouse help panel opened with ?",
-    },
-    UiStateDef {
-        name: "sidebar-collapsed",
-        width: 100,
-        height: 30,
-        description: "collapsed sidebar with image evidence widened and focus moved to image",
     },
 ];
 
@@ -266,12 +260,6 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app.help_open = true;
             app
         }
-        "sidebar-collapsed" => {
-            let mut app = base_app(def.width, def.height, false);
-            app.sidebar_open = false;
-            app.focus = Focus::Image;
-            app
-        }
         "regions-bad-good-selected" => {
             let mut app = base_app(def.width, def.height, false);
             let view = app.current_mut();
@@ -297,6 +285,8 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             view.golden_regions_baseline = view.golden_regions.clone();
             view.next_golden_region_number = 3;
             refresh_view_document(view);
+            app.focus = Focus::Regions;
+            app.sidebar_expanded = Focus::Regions;
             app.selected_golden_region = Some(0);
             app.notify("selected #1 bad [8,3,15,8]", MessageLevel::Info);
             app
@@ -978,12 +968,8 @@ mod tests {
         let help = render_plain("help-panel").unwrap();
         assert!(help.contains("Help"), "{help}");
         assert!(help.contains("Navigate & help"), "{help}");
-        assert!(help.contains("^v"), "{help}");
+        assert!(help.contains("Tab"), "{help}");
 
-        let collapsed = render_plain("sidebar-collapsed").unwrap();
-        assert!(collapsed.contains("IMAGE FOCUS"), "{collapsed}");
-        assert!(!collapsed.contains("human notes"), "{collapsed}");
-        assert!(collapsed.contains("^v:open sidebar"), "{collapsed}");
     }
 
     #[test]

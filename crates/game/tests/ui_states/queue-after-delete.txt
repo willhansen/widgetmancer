@@ -13,12 +13,11 @@ capture = current                                                               
 #     .+ *         .*   +      *.        +*  .       *    +#                    |                                      |
 #   . +    *     .    *+      .  *      +  .*          *.+ #                    |                                      |
 # *  +       * . +- Review queue ---------------------------------------------------------------------+                |
-#   +        . * |Filter: all (1 fixtures)  f: cycle filter  /: jump  Enter: open  Esc: close         |                |
-#  +  *    .     |> >     1 9002 OPEN   ref=capture archive=unapproved diff=0 regions=0               |                |
+#   +        . * |Filter: all (1 fixtures)  f: cycle filter  /: jump  Enter: open  Esc: close         |----------------+
+#  +  *    .     |> >     1 9002 OPEN   ref=capture archive=unapproved diff=0 regions=0               |----------------+
 # +     *.       |                                                                                    |                |
-#+     .  *      +------------------------------------------------------------------------------------+----------------+
-############################################################                    + regions (0) -------------------------+
-                                                                                |(no regions)                          |
+#+     .  *      +------------------------------------------------------------------------------------+                |
+############################################################                    |                                      |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
                                                                                 |>  9002 OPEN current                  |
@@ -28,7 +27,8 @@ capture = current                                                               
                                                                                 + llm notes (not human-approved) ------+
                                                                                 |(no llm notes)                        |
                                                                                 |                                      |
+                                                                                |                                      |
                                                                                 +--------------------------------------+
  deleted snapshot #9001; 1 remaining
  IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   [/]:select   u:undo
- a:flag   m:overlay   Tab:next pane   ^s:save & next   ^v:collapse sidebar   ?:help
+ a:flag   m:overlay   Tab:next pane   ^s:save & next   ?:help

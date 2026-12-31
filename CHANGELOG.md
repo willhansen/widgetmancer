@@ -9,6 +9,19 @@ Newest first.
 
 ---
 
+## 2026-12-31 — Refine snapshot review sidebar sizing, expansion, and notes tail cursor
+
+### tooling: refine snapshot review sidebar sizing, expansion, and notes tail cursor
+
+- Sidebar is no longer collapsible: removed `^v`/sidebar-collapsed state and hints. It stays present whenever the terminal can keep usable panes; dragging its left frame resizes width live (clamped to preserve 40 columns for image evidence).
+- Made the focused sidebar pane expand to claim about two thirds of the extra height while the other three split the remainder evenly; all four panes use the same rule and human notes are expanded initially.
+- Direct notes editing preserves trailing newlines. Clicking past the end of a non-empty final line shows a visual-only cursor on a new line; typing materializes the newline for real, or reuses an existing trailing empty line without adding another.
+- Image panes now stay full color when a sidebar pane has focus; only inactive sidebar panes dim.
+- Updated help/contextual hints, unit/PTY tests (including frame-drag SGR and tail-cursor behavior), README, snapshot-review docs, and UI-state fixtures (18 states; removed `sidebar-collapsed`).
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+---
+
 ## 2026-12-31 — Redesign snapshot review UI around contextual hints and editable sidebar
 
 ### tooling: redesign snapshot review UI around contextual hints and editable sidebar
