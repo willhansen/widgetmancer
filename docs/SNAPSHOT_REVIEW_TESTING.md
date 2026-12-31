@@ -78,7 +78,8 @@ structural assertions for performance).
   pointer capture/shared-region-numbering/contextual-hints, direct notes
   editing/revert and virtual-tail newline, sidebar selected-pane expansion,
   frame-drag width resize, pane click+wheel scrolling, full-color unfocused
-  image, off-crop diff counting, confirmed note/snapshot deletion, no-diff
+  image, notes word-editing shortcuts and input decoding, off-crop diff counting,
+  confirmed note/snapshot deletion, no-diff
   guidance, warning-status wrapping, and tier prominence cell styles.
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,

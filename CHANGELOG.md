@@ -9,6 +9,17 @@ Newest first.
 
 ---
 
+## 2026-12-31 — Show LLM notes by default and add notes word-editing shortcuts
+
+### tooling: show LLM notes by default and add notes word-editing shortcuts
+
+- LLM notes now render their analysis content in the sidebar pane by default instead of showing only a hidden-line placeholder; `^a` collapses/expands when desired. Synthetic/loaded views and UI states default to expanded.
+- Extended the notes pane's basic editing controls without advertising them in hints/help: Ctrl+Backspace (`0x08`/`0x17`/Alt+Backspace/CSI-u Ctrl+Backspace) deletes the previous word (folding a trailing formatting newline first), Ctrl+Delete deletes the next word, Ctrl+Left/Right move by word, and Ctrl+Home/End jump to buffer start/end. The decoder maps xterm modified-key sequences to semantic edit commands.
+- Added TextBuffer, input-decoder, harness, and real-PTY coverage for LLM-default visibility and notes word-editing shortcuts; updated README, behavior reference, UI design doc, and testing plan.
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+---
+
 ## 2026-12-31 — Refine snapshot review sidebar sizing, expansion, and notes tail cursor
 
 ### tooling: refine snapshot review sidebar sizing, expansion, and notes tail cursor

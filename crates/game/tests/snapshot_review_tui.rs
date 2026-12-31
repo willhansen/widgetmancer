@@ -230,6 +230,31 @@ fn golden_review_typing_and_backspace_edit_the_note() {
     assert!(!noted.contains("xyz"), "backspace was ignored:\n{noted}");
 }
 
+#[test]
+fn notes_basic_word_editing_hotkeys_through_pty() {
+    let snapshots = fixture("golden_word_edit", &["solved/0004"]);
+    let note_path = snapshots.join("solved/0004/notes.md");
+    let mut pty = spawn_goldens(&snapshots);
+    assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
+
+    // Ctrl+W (Ctrl+Backspace) deletes the last word even across the file's
+    // trailing formatting newline.
+    pty.send(b"\x17").unwrap();
+    pty.send(SAVE).unwrap();
+    pty.send(QUIT).unwrap();
+    let status = pty.wait(Duration::from_secs(30)).unwrap().expect("child exited");
+    let out = pty.output_lossy();
+    let noted = std::fs::read_to_string(&note_path).unwrap();
+    std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
+
+    assert!(status.success(), "non-zero exit; output:\n{out}");
+    assert!(
+        noted.contains("through the portal to the") && !noted.contains("north"),
+        "Ctrl+W did not delete the last word:\n{noted}"
+    );
+}
+
 /// Golden review region creation through real mouse escape sequences: press,
 /// drag, release creates a numbered region, and ^s persists it.
 #[test]
@@ -572,15 +597,21 @@ fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
     pty.send(b"\x1b").unwrap();
     assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
 
-    pty.send(b"\x01").unwrap(); // Ctrl+a
+    assert!(
+        pty.wait_for_screen("LLM-generated analysis", TIMEOUT),
+        "llm notes content should be visible in its pane by default:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x01").unwrap(); // Ctrl+a collapses
+    assert!(
+        pty.wait_for_screen("LLM analysis collapsed", TIMEOUT),
+        "^a did not collapse analysis:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\x01").unwrap(); // Ctrl+a expands again
     assert!(
         pty.wait_for_screen("LLM analysis expanded", TIMEOUT),
         "^a did not expand analysis:\n{}",
-        pty.screen_text()
-    );
-    assert!(
-        pty.wait_for_screen("LLM-generated analysis", TIMEOUT),
-        "expanded analysis body did not appear in llm pane:\n{}",
         pty.screen_text()
     );
 

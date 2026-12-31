@@ -183,6 +183,92 @@ impl TextBuffer {
         self.col = self.lines[self.row].len();
     }
 
+    pub fn buffer_start(&mut self) {
+        self.row = 0;
+        self.col = 0;
+    }
+
+    pub fn buffer_end(&mut self) {
+        self.row = self.lines.len().saturating_sub(1);
+        self.col = self.lines[self.row].len();
+    }
+
+    pub fn move_word_left(&mut self) {
+        if self.col == 0 {
+            if self.row == 0 {
+                return;
+            }
+            self.row -= 1;
+            self.col = self.lines[self.row].len();
+        }
+        let line = &self.lines[self.row];
+        while self.col > 0 && line[self.col - 1].is_whitespace() {
+            self.col -= 1;
+        }
+        while self.col > 0 && !line[self.col - 1].is_whitespace() {
+            self.col -= 1;
+        }
+    }
+
+    pub fn move_word_right(&mut self) {
+        let line_len = self.lines[self.row].len();
+        if self.col >= line_len {
+            if self.row + 1 >= self.lines.len() {
+                return;
+            }
+            self.row += 1;
+            self.col = 0;
+        }
+        let line = &self.lines[self.row];
+        while self.col < line.len() && line[self.col].is_whitespace() {
+            self.col += 1;
+        }
+        while self.col < line.len() && !line[self.col].is_whitespace() {
+            self.col += 1;
+        }
+    }
+
+    pub fn delete_word_back(&mut self) {
+        // Fold newlines first so Ctrl+Backspace at the start of a trailing
+        // empty line removes the previous word rather than just the file's
+        // formatting newline.
+        while self.col == 0 && self.row > 0 {
+            let current = self.lines.remove(self.row);
+            self.row -= 1;
+            self.col = self.lines[self.row].len();
+            self.lines[self.row].extend(current);
+        }
+        if self.col == 0 {
+            return;
+        }
+        let line = &mut self.lines[self.row];
+        while self.col > 0 && line[self.col - 1].is_whitespace() {
+            line.remove(self.col - 1);
+            self.col -= 1;
+        }
+        while self.col > 0 && !line[self.col - 1].is_whitespace() {
+            line.remove(self.col - 1);
+            self.col -= 1;
+        }
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if self.col >= self.lines[self.row].len() && self.row + 1 < self.lines.len() {
+            let next = self.lines.remove(self.row + 1);
+            self.lines[self.row].extend(next);
+        }
+        if self.col >= self.lines[self.row].len() {
+            return;
+        }
+        let line = &mut self.lines[self.row];
+        while self.col < line.len() && line[self.col].is_whitespace() {
+            line.remove(self.col);
+        }
+        while self.col < line.len() && !line[self.col].is_whitespace() {
+            line.remove(self.col);
+        }
+    }
+
     pub fn cursor_position(&self) -> (usize, usize) {
         (self.row, self.col)
     }
@@ -236,6 +322,7 @@ pub fn edit_buffer_with_width(
             Some(width) => move_visual_end(buffer, width),
             None => buffer.end(),
         },
+        Event::Key(Key::Ctrl('w')) => buffer.delete_word_back(),
         _ => return false,
     }
     true
@@ -648,6 +735,29 @@ mod tests {
         let marker = cells.get(&(5, 2)).copied().unwrap();
         assert_eq!(marker.character, '↵');
         assert_ne!(marker.fg_color, colors.fg, "newline marker is drawn faintly");
+    }
+
+    #[test]
+    fn text_buffer_word_editing_and_document_navigation_work() {
+        let mut buffer = TextBuffer::from_text("alpha beta  gamma\nsecond line");
+        buffer.buffer_start();
+        buffer.move_word_right();
+        buffer.move_word_right();
+        buffer.move_word_right();
+        buffer.delete_word_back();
+        assert_eq!(buffer.text(), "alpha beta  \nsecond line");
+        buffer.delete_word_back();
+        assert_eq!(buffer.text(), "alpha \nsecond line");
+        buffer.move_word_left();
+        assert_eq!(buffer.cursor_position(), (0, 0));
+        buffer.move_word_right();
+        assert_eq!(buffer.cursor_position(), (0, 5));
+        buffer.delete_word_forward();
+        assert_eq!(buffer.text(), "alpha\nsecond line");
+        buffer.buffer_end();
+        assert_eq!(buffer.cursor_position(), (1, 11));
+        buffer.buffer_start();
+        assert_eq!(buffer.cursor_position(), (0, 0));
     }
 
     #[test]

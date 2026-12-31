@@ -699,7 +699,7 @@ impl ReviewApp {
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
-            analysis_expanded: false,
+            analysis_expanded: true,
             state_revision: 0,
         };
         refresh_view_document(&mut view);
@@ -743,7 +743,7 @@ impl ReviewApp {
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
-            analysis_expanded: false,
+            analysis_expanded: true,
             state_revision: 0,
         };
         refresh_view_document(&mut view);
@@ -2328,6 +2328,41 @@ impl ReviewApp {
         if let Some(command) = keymap::command_for_event(&event, self.focus == Focus::Image) {
             return self.dispatch_command(command);
         }
+        if self.focus == Focus::Editor {
+            match &event {
+                InputEvent::WordLeft => {
+                    self.notes_tail_cursor = false;
+                    self.editor.move_word_left();
+                    return Action::Redraw;
+                }
+                InputEvent::WordRight => {
+                    self.notes_tail_cursor = false;
+                    self.editor.move_word_right();
+                    return Action::Redraw;
+                }
+                InputEvent::DeleteWordBack => {
+                    self.notes_tail_cursor = false;
+                    self.editor.delete_word_back();
+                    return Action::Redraw;
+                }
+                InputEvent::DeleteWordForward => {
+                    self.notes_tail_cursor = false;
+                    self.editor.delete_word_forward();
+                    return Action::Redraw;
+                }
+                InputEvent::BufferStart => {
+                    self.notes_tail_cursor = false;
+                    self.editor.buffer_start();
+                    return Action::Redraw;
+                }
+                InputEvent::BufferEnd => {
+                    self.notes_tail_cursor = false;
+                    self.editor.buffer_end();
+                    return Action::Redraw;
+                }
+                _ => {}
+            }
+        }
         let InputEvent::Key(key) = event else {
             return Action::None;
         };
@@ -3770,7 +3805,7 @@ mod tests {
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
-            analysis_expanded: false,
+            analysis_expanded: true,
             state_revision: 0,
         }
     }
@@ -5659,7 +5694,9 @@ mod tests {
         assert!(screen.contains("regions (0)"), "{screen}");
         assert!(screen.contains("queue (1/1)"), "{screen}");
         assert!(screen.contains("llm notes (not human-approved)"), "{screen}");
-        assert!(!screen.contains("LLM BODY"), "{screen}");
+        assert!(screen.contains("LLM-generated analysis") || screen.contains("LLM BODY"), "{screen}");
+        session.key(Key::Ctrl('a'));
+        assert!(session.app.current().analysis_expanded == false);
         session.key(Key::Ctrl('a'));
         assert!(session.screen_contains("LLM BODY"), "{}", session.screen_text());
         let _ = std::fs::remove_dir_all(&base);
@@ -6128,9 +6165,13 @@ mod tests {
                 let mut view = dummy_view(&dir, true);
                 std::fs::write(dir.join("analysis.md"), "LLM BODY\n").unwrap();
                 refresh_view_document(&mut view);
-                assert!(!view.analysis_expanded);
+                assert!(view.analysis_expanded);
                 let app = ReviewApp::new_golden(vec![view]);
                 let mut session = TestSession::new(app, 120, 40);
+                assert!(session.screen_contains("LLM BODY"));
+                session.key(key);
+                assert!(!session.app.current().analysis_expanded);
+                assert!(session.screen_contains("1 lines hidden"));
                 session.key(key);
                 assert!(session.app.current().analysis_expanded);
                 assert!(session.screen_contains("LLM BODY"));
@@ -6615,6 +6656,36 @@ mod tests {
         assert_eq!(session.app.editor.text(), "# saved\nx");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn notes_focus_supports_word_editing_and_document_navigation_shortcuts() {
+        let dir = temp_dir("word_edit");
+        std::fs::write(dir.join("notes.md"), "alpha beta  gamma\nsecond line").unwrap();
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
+        app.term_width = 100;
+        app.term_height = 30;
+        let mut session = TestSession::new(app, 100, 30);
+        assert_eq!(session.app.focus, Focus::Editor);
+        session.send(InputEvent::BufferStart);
+        session.send(InputEvent::WordRight);
+        session.send(InputEvent::WordRight);
+        session.send(InputEvent::WordRight);
+        session.send(InputEvent::DeleteWordBack);
+        assert_eq!(session.app.editor.text(), "alpha beta  \nsecond line");
+        session.send(InputEvent::DeleteWordBack);
+        assert_eq!(session.app.editor.text(), "alpha \nsecond line");
+        session.send(InputEvent::WordLeft);
+        assert_eq!(session.app.editor.cursor_position(), (0, 0));
+        session.send(InputEvent::WordRight);
+        assert_eq!(session.app.editor.cursor_position(), (0, 5));
+        session.send(InputEvent::DeleteWordForward);
+        assert_eq!(session.app.editor.text(), "alpha\nsecond line");
+        session.send(InputEvent::BufferEnd);
+        assert_eq!(session.app.editor.cursor_position(), (1, 11));
+        session.send(InputEvent::BufferStart);
+        assert_eq!(session.app.editor.cursor_position(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

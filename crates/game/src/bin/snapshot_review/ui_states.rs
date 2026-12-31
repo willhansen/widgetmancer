@@ -212,7 +212,7 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
         undo_stack: Vec::new(),
         approval,
         analysis: String::new(),
-        analysis_expanded: false,
+        analysis_expanded: true,
         state_revision: 0,
     };
     refresh_view_document(&mut view);

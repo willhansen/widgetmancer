@@ -91,6 +91,8 @@ sidebar and the other three split the remainder, with human notes expanded
 first. The tool starts in the notes pane with the cursor at the end of the
 description; clicking past the end shows a visual-only new line that becomes a
 real newline on the first keystroke (or reuses an existing trailing newline).
+Standard basic text-editing chords work in the notes pane too (Ctrl+Backspace/
+Ctrl+Delete word deletion, Ctrl+Left/Right word movement, Ctrl+Home/End).
 `Tab` cycles notes -> image -> regions -> queue -> llm notes. Focus is reinforced
 by pane borders/cursor and dimming of inactive sidebar panes while the image
 stays full color. A compact focus-aware hint strip replaces the old exhaustive

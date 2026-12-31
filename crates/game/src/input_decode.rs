@@ -39,6 +39,14 @@ pub struct MouseInput {
 pub enum InputEvent {
     Key(Key),
     Mouse(MouseInput),
+    /// Standard word/line editing commands decoded from modified key sequences
+    /// (Ctrl/Alt+Backspace, Ctrl+Delete, Ctrl+Left/Right, Ctrl+Home/End).
+    WordLeft,
+    WordRight,
+    DeleteWordBack,
+    DeleteWordForward,
+    BufferStart,
+    BufferEnd,
     Unsupported,
     Closed,
 }
@@ -179,29 +187,57 @@ fn parse_one(bytes: &[u8]) -> ParseResult {
                 };
                 let final_byte = bytes[end];
                 let params = std::str::from_utf8(&bytes[2..end]).unwrap_or("");
-                let key = match final_byte {
-                    b'A' => Some(Key::Up),
-                    b'B' => Some(Key::Down),
-                    b'C' => Some(Key::Right),
-                    b'D' => Some(Key::Left),
-                    b'H' => Some(Key::Home),
-                    b'F' => Some(Key::End),
-                    b'~' => match params.split(';').next().and_then(|p| p.parse::<u8>().ok()) {
-                        Some(1) | Some(7) => Some(Key::Home),
-                        Some(4) | Some(8) => Some(Key::End),
-                        Some(2) => Some(Key::Insert),
-                        Some(3) => Some(Key::Delete),
-                        Some(5) => Some(Key::PageUp),
-                        Some(6) => Some(Key::PageDown),
-                        Some(n @ 11..=24) => Some(Key::F(n - 10)),
+                let mut parts = params.split(';');
+                let first = parts.next().unwrap_or("");
+                let modifier = parts.next().and_then(|part| part.parse::<u16>().ok());
+                // xterm modifier values are 1 + bitmask: shift=1, alt=2, ctrl=4.
+                let ctrl = modifier.is_some_and(|value| value >= 5 && (value - 1) & 4 != 0);
+                let event: Option<InputEvent> = match final_byte {
+                    b'A' => Some(InputEvent::Key(Key::Up)),
+                    b'B' => Some(InputEvent::Key(Key::Down)),
+                    b'C' => Some(if ctrl {
+                        InputEvent::WordRight
+                    } else {
+                        InputEvent::Key(Key::Right)
+                    }),
+                    b'D' => Some(if ctrl {
+                        InputEvent::WordLeft
+                    } else {
+                        InputEvent::Key(Key::Left)
+                    }),
+                    b'H' => Some(if ctrl {
+                        InputEvent::BufferStart
+                    } else {
+                        InputEvent::Key(Key::Home)
+                    }),
+                    b'F' => Some(if ctrl {
+                        InputEvent::BufferEnd
+                    } else {
+                        InputEvent::Key(Key::End)
+                    }),
+                    b'~' => match first.parse::<u8>().ok() {
+                        Some(1) | Some(7) if ctrl => Some(InputEvent::BufferStart),
+                        Some(4) | Some(8) if ctrl => Some(InputEvent::BufferEnd),
+                        Some(3) if ctrl => Some(InputEvent::DeleteWordForward),
+                        Some(1) | Some(7) => Some(InputEvent::Key(Key::Home)),
+                        Some(4) | Some(8) => Some(InputEvent::Key(Key::End)),
+                        Some(2) => Some(InputEvent::Key(Key::Insert)),
+                        Some(3) => Some(InputEvent::Key(Key::Delete)),
+                        Some(5) => Some(InputEvent::Key(Key::PageUp)),
+                        Some(6) => Some(InputEvent::Key(Key::PageDown)),
+                        Some(n @ 11..=24) => Some(InputEvent::Key(Key::F(n - 10))),
+                        _ => None,
+                    },
+                    b'u' => match first.parse::<u8>().ok() {
+                        Some(127) | Some(8) if ctrl => Some(InputEvent::DeleteWordBack),
+                        Some(3) if ctrl => Some(InputEvent::DeleteWordForward),
+                        Some(1) | Some(7) if ctrl => Some(InputEvent::BufferStart),
+                        Some(4) | Some(8) if ctrl => Some(InputEvent::BufferEnd),
                         _ => None,
                     },
                     _ => None,
                 };
-                return ParseResult::Event(
-                    key.map(InputEvent::Key).unwrap_or(InputEvent::Unsupported),
-                    end + 1,
-                );
+                return ParseResult::Event(event.unwrap_or(InputEvent::Unsupported), end + 1);
             }
             b'O' => {
                 if bytes.len() < 3 {
@@ -223,6 +259,9 @@ fn parse_one(bytes: &[u8]) -> ParseResult {
                     3,
                 );
             }
+            b'\x7f' | b'\x08' => {
+                return ParseResult::Event(InputEvent::DeleteWordBack, 2);
+            }
             _ => {
                 // ESC followed by an unknown byte: emit Esc and let the next
                 // byte be processed on its own.
@@ -235,7 +274,10 @@ fn parse_one(bytes: &[u8]) -> ParseResult {
         0x0a | 0x0d => {
             return ParseResult::Event(InputEvent::Key(Key::Char('\n')), 1)
         }
-        0x7f | 0x08 => return ParseResult::Event(InputEvent::Key(Key::Backspace), 1),
+        0x7f => return ParseResult::Event(InputEvent::Key(Key::Backspace), 1),
+        // Ctrl+Backspace commonly arrives as 0x08; Ctrl+W is the readline
+        // word-delete chord and is decoded to the same semantic command.
+        0x08 | 0x17 => return ParseResult::Event(InputEvent::DeleteWordBack, 1),
         0x01..=0x1a => {
             let ch = (b'a' + (first - 1)) as char;
             return ParseResult::Event(InputEvent::Key(Key::Ctrl(ch)), 1);
@@ -404,6 +446,29 @@ mod tests {
         assert_eq!(events[2], InputEvent::Key(Key::F(1)));
         assert_eq!(events[3], InputEvent::Key(Key::F(2)));
         assert_eq!(events[4], InputEvent::Key(Key::Ctrl('s')));
+    }
+
+    #[test]
+    fn decodes_word_editing_shortcuts() {
+        let events = decode_all(
+            b"\x1b[1;5D\x1b[1;5C\x1b[3;5~\x1b[127;5u\x1b\x7f\x08\x17\x1b[1;5H\x1b[1;5F\x1b[3;5~\x1b[3~",
+        );
+        assert_eq!(
+            events,
+            vec![
+                InputEvent::WordLeft,
+                InputEvent::WordRight,
+                InputEvent::DeleteWordForward,
+                InputEvent::DeleteWordBack,
+                InputEvent::DeleteWordBack,
+                InputEvent::DeleteWordBack,
+                InputEvent::DeleteWordBack,
+                InputEvent::BufferStart,
+                InputEvent::BufferEnd,
+                InputEvent::DeleteWordForward,
+                InputEvent::Key(Key::Delete),
+            ]
+        );
     }
 
     #[test]

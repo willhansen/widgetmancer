@@ -229,8 +229,9 @@ row -m.. contextual hints for the focused pane (fixed height, includes ?:help)
   default. Panes are `human notes` (directly editable `notes.md`/`issue.md`,
   cursor at the end on load, focus border/cursor), `regions` (numbered list with
   selection styling), `queue` (compact entries; clicking a row jumps), and `llm
-  notes` (`analysis.md`, muted, marked not human-approved, collapsed by default
-  with `^a` expanding). Each pane scrolls with `PgUp`/`PgDn` when focused and
+  notes` (`analysis.md`, muted, marked not human-approved, content visible by
+  default and collapsible/expandable with `^a`). Each pane scrolls with
+  `PgUp`/`PgDn` when focused and
   with the mouse wheel while hovered (the notes pane wheel moves the editor
   cursor by rows, clearing any virtual tail).
 - Focus starts in the human-notes pane in every mode (expanded). `Tab` cycles
@@ -327,7 +328,11 @@ a new line at column 0; the buffer stays clean until typing starts, at which
 point the newline is inserted for real and the typed character applies. If a
 trailing newline already exists, clicking past the end reuses that empty final
 line instead of adding another newline. Typing `a` edits text, not the approved
-flag. `^s` writes the edited text directly when it differs from the baseline.
+flag. Standard basic text-editing chords also work without being advertised:
+Ctrl+Backspace (or Ctrl+W / Alt+Backspace / CSI-u Ctrl+Backspace), Ctrl+Delete,
+and `0x08` delete the previous/next word; Ctrl+Left/Right move by word;
+Ctrl+Home/End move to buffer start/end. `^s` writes the edited text directly when
+it differs from the baseline.
 
 ### 5.4 Sidebar panes, modals, and help
 
@@ -337,8 +342,9 @@ flag. `^s` writes the edited text directly when it differs from the baseline.
 - Queue pane focus: expands the pane; `Up`/`Down` or `j`/`k` and
   `PgUp`/`PgDn`/wheel scroll; click a row opens that snapshot; `^o` still opens
   the full filter/jump modal.
-- LLM-notes pane focus: expands the pane; `PgUp`/`PgDn`, arrows, and wheel
-  scroll; `^a` toggles expanded/collapsed analysis.
+- LLM-notes pane focus: expands the pane; its analysis content is visible by
+  default; `PgUp`/`PgDn`, arrows, and wheel scroll; `^a` toggles collapsed/
+  expanded analysis (collapsed shows the hidden-line count).
 - Confirmation prompts: `^x` opens a delete-snapshot prompt (dirty warning when
   needed; `y` confirms, `Esc`/`^c` stay); `^e` opens a replace-saved-note prompt
   when the notes buffer has edits, or delete-saved-note when the buffer is empty
@@ -387,7 +393,8 @@ flag. `^s` writes the edited text directly when it differs from the baseline.
   per-snapshot session state.
 - Sidebar panes draw directly from the working model: human notes from the
   session editor, regions from working regions, queue from cached review state,
-  and LLM notes from cached `analysis.md` text (wrapped only when expanded).
+  and LLM notes from cached `analysis.md` text (wrapped when expanded, with
+  content shown by default).
   Queue entry lines are computed when the overlay opens and reused across
   selection/filter redraws.
 - Output is emitted row-major with coalesced SGR changes and cursor moves only
@@ -463,8 +470,8 @@ documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
   Esc cancel restoring geometry/pan, sidebar selected-pane expansion and
   frame-drag width clamp, image staying full color out of focus, sidebar pane
   scroll/click behavior, mouse wheel scrolling, notes cursor-at-end/virtual-tail
-  direct editing, warning status wrapping, off-crop diff counting, help
-  panel/contextual hints,
+  direct editing and word-editing shortcuts, warning status wrapping, off-crop
+  diff counting, help panel/contextual hints,
   metrics-cache reuse, mouse coalescing, raw SGR decoding (right-button motion,
   modifiers, keys), dirty guards, save-all quit, rollback, duplicate detection,
   lock stale/recycled handling, modal wrapping, parallel load ordering, persisted
