@@ -9,6 +9,16 @@ Newest first.
 
 ---
 
+## 2026-12-31 — Run solved golden verification in the regular test suite
+
+### tooling: run solved golden verification in the regular test suite
+
+- Added `crates/game/tests/solved_goldens.rs`, an integration test calling `debug::verify_issues(&[])` so `./run-tests` and `cargo test --workspace --features game/debug-tools` fail on solved golden render regressions without relying on a separate manual command; it asserts at least one fixture was checked.
+- Updated AGENTS/README verification notes to distinguish the automatic gate from the standalone `./snapshot-tool verify-issues` report.
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+---
+
 ## 2026-12-31 — Show LLM notes by default and add notes word-editing shortcuts
 
 ### tooling: show LLM notes by default and add notes word-editing shortcuts

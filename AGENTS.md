@@ -54,10 +54,14 @@ headless game-state control/inspection, see **`docs/HEADLESS_API.md`**:
 
 ## Verify changes
 
-Run the workspace tests and solved-golden fixture check before committing:
+Run the workspace tests before committing:
 
 - `cargo test --workspace --features game/debug-tools`
-- `./snapshot-tool verify-issues`
+
+The workspace tests include `crates/game/tests/solved_goldens.rs`, which runs
+the solved-golden fixture check, so `./run-tests` fails on solved render
+regressions. For a per-fixture report, run `./snapshot-tool verify-issues`
+directly.
 
 ### Golden snapshot approvals
 

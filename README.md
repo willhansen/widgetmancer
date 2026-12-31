@@ -58,7 +58,9 @@ renders a capture with the player moved (e.g. one step from where it was filed);
 `simulate <dir> --keys <chars> [--render-each]` steps a capture forward; and
 `verify-issues` checks that every `snapshots/solved/*` render matches its blessed
 `screen.txt` and still differs from `screen.pre-fix.txt` (a fixture that matches
-both proves nothing).
+both proves nothing). The regular workspace test suite runs this check
+automatically via `crates/game/tests/solved_goldens.rs`; run the CLI command
+directly when you want the per-fixture report.
 
 For **headless game state control and inspection**, use `serve`/`query` or the
 `--headless` binary: the JSON-line protocol covers `state`, `render`, `step`,
