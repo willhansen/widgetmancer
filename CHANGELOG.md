@@ -9,6 +9,30 @@ Newest first.
 
 ---
 
+## 2026-12-31 — Redesign snapshot review UI around contextual hints and editable sidebar
+
+### tooling: redesign snapshot review UI around contextual hints and editable sidebar
+
+- Replaced the exhaustive always-visible controls block with a focus-aware contextual hint strip plus a plain `?` help panel (grouped key/mouse list, scrollable with PgUp/Dn, arrows, Home/End, and mouse wheel; no search). The single keymap registry drives hints, help, and `--help`; warnings/errors wrap to two status rows; the title is simplified to status/dirty/flag/ref/change summary; the diff label reports `(+N off-view)` changed cells outside the crop.
+- Added a collapsible sidebar (`^v`) with separate human-notes, regions, queue, and LLM-notes panes. The tool starts in the human-notes pane; the persisted description loads with the cursor at the end and is edited directly in place. Tab cycles notes -> image -> regions -> queue -> llm notes, clicking focuses/selects/opens rows, and the mouse wheel scrolls hovered panes, the queue modal, and the help list.
+- Direct note saving rewrites `notes.md` when it differs from the loaded baseline (unchanged/empty notes are skipped); `^d` reverts unsaved note and region edits to baseline; `^e` confirms replace for edited text or delete when empty/unchanged. Store rollback now handles newly created note files.
+- Added named UI states for the help panel and collapsed sidebar, regenerated all UI-state fixtures/tests, and updated README plus `SNAPSHOT_REVIEW.md`, `SNAPSHOT_REVIEW_UI.md`, and `SNAPSHOT_REVIEW_TESTING.md`.
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+---
+
+## 2026-12-30 — Fix snapshot review UI doc review findings
+
+### docs(tooling): fix snapshot review UI doc review findings
+
+- Fixed command traceability: removed the duplicate `^v` from C12, kept C19 as the context-overlay command, moved C18 into the destructive-confirmation row with C17, and aligned home nodes (I5/I6 include U6.4; I9/I10/I13 use U6.1-U6.3).
+- Clarified `^d` semantics throughout: it immediately discards current in-memory note and region drafts without touching persisted notes or fixtures, rather than only clearing the note draft.
+- Tightened accuracy around overlays (`m` hides the selected outline too), `Esc` pan-reset precedence, QA approval wording (`ui-states` bless/verify behavior), and clean-state guidance conditions.
+- Removed orphaned `T4.x` checklist prefixes left from the deleted temporary TODO, aligned design-check coverage with I13, and clarified visual-prominence color rules and object/state evidence (`good-drag-preview`).
+- Tests: `cargo test --workspace --features game/debug-tools`, `./snapshot-review ui-states verify`, and `./snapshot-tool verify-issues` pass.
+
+---
+
 ## 2026-12-30 — Show snapshot review UI states sequentially
 
 ### tooling: show snapshot review UI states sequentially

@@ -39,7 +39,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "note-editor-dirty",
         width: 120,
         height: 34,
-        description: "snapshot note editor focused with unsaved typed text; image panes dimmed",
+        description: "human notes sidebar pane focused with unsaved typed text; image panes dimmed",
     },
     UiStateDef {
         name: "regions-bad-good-selected",
@@ -75,7 +75,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "narrow-80-controls",
         width: 80,
         height: 24,
-        description: "80-column layout with wrapped always-visible controls block",
+        description: "80-column layout with contextual hints, sidebar panes, and no permanent full key list",
     },
     UiStateDef {
         name: "no-diff-confused",
@@ -87,7 +87,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "long-notes-no-regions",
         width: 120,
         height: 34,
-        description: "long persisted snapshot description in the secondary context column, no regions",
+        description: "long persisted human description in the editable sidebar notes pane, no regions",
     },
     UiStateDef {
         name: "regions-recreate-two",
@@ -129,7 +129,19 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "narrow-long-context",
         width: 80,
         height: 24,
-        description: "narrow terminal showing long context in the scrollable overlay",
+        description: "narrow terminal with sidebar open and long human notes in the notes pane",
+    },
+    UiStateDef {
+        name: "help-panel",
+        width: 100,
+        height: 30,
+        description: "plain grouped key/mouse help panel opened with ?",
+    },
+    UiStateDef {
+        name: "sidebar-collapsed",
+        width: 100,
+        height: 30,
+        description: "collapsed sidebar with image evidence widened and focus moved to image",
     },
 ];
 
@@ -205,8 +217,7 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
         next_golden_region_number: 1,
         undo_stack: Vec::new(),
         approval,
-        document: String::new(),
-        document_lines: Vec::new(),
+        analysis: String::new(),
         analysis_expanded: false,
         state_revision: 0,
     };
@@ -217,12 +228,7 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
 fn base_app(width: u16, height: u16, two_views: bool) -> ReviewApp {
     let mut views = vec![synthetic_view("9001", true, false)];
     if two_views {
-        let mut second = synthetic_view("9002", false, false);
-        second.document = build_document_lines(&second)
-            .into_iter()
-            .map(|line| line.text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let second = synthetic_view("9002", false, false);
         views.push(second);
     }
     let mut app = ReviewApp::new_with_mode(views, ReviewMode::Golden, None, true);
@@ -231,36 +237,6 @@ fn base_app(width: u16, height: u16, two_views: bool) -> ReviewApp {
     app.focus = Focus::Image;
     app.dirty = true;
     app
-}
-
-fn set_long_document(view: &mut SnapshotView, lines: usize) {
-    view.has_persisted_note = true;
-    if let Some(index) = view
-        .document_lines
-        .iter()
-        .position(|line| line.text == "(no notes)")
-    {
-        let replacements = (0..lines)
-            .map(|line| DocumentLine {
-                text: format!(
-                    "Placeholder capture rationale line {}: the image looks fine, but this explains why it was saved.",
-                    line + 1
-                ),
-                style: if line == 0 {
-                    DocStyle::NoteHeading
-                } else {
-                    DocStyle::Normal
-                },
-            })
-            .collect::<Vec<_>>();
-        view.document_lines.splice(index..=index, replacements);
-        view.document = view
-            .document_lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
 }
 
 fn build_app(name: &str) -> Result<ReviewApp, String> {
@@ -283,6 +259,17 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
                 "Portal edge still shows stale star.\nNext: compare with 0004.",
             );
             app.note_baseline.clear();
+            app
+        }
+        "help-panel" => {
+            let mut app = base_app(def.width, def.height, false);
+            app.help_open = true;
+            app
+        }
+        "sidebar-collapsed" => {
+            let mut app = base_app(def.width, def.height, false);
+            app.sidebar_open = false;
+            app.focus = Focus::Image;
             app
         }
         "regions-bad-good-selected" => {
@@ -357,7 +344,15 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         }
         "long-notes-no-regions" => {
             let mut app = base_app(def.width, def.height, false);
-            set_long_document(app.current_mut(), 80);
+            app.focus = Focus::Editor;
+            app.current_mut().has_persisted_note = true;
+            app.editor = TextBuffer::from_text(
+                &(0..80)
+                    .map(|line| format!("Placeholder capture rationale line {}: the image looks fine, but this explains why it was saved.", line + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            app.note_baseline = app.editor.text();
             app
         }
         "regions-recreate-two" => {
@@ -435,9 +430,15 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         }
         "narrow-long-context" => {
             let mut app = base_app(def.width, def.height, false);
-            set_long_document(app.current_mut(), 80);
-            app.context_overlay = true;
-            app.document_scroll = 3;
+            app.current_mut().has_persisted_note = true;
+            app.editor = TextBuffer::from_text(
+                &(0..80)
+                    .map(|line| format!("Placeholder capture rationale line {}: the image looks fine, but this explains why it was saved.", line + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            app.note_baseline = app.editor.text();
+            app.focus = Focus::Editor;
             app
         }
         _ => unreachable!("all UI_STATES names are matched above"),
@@ -895,8 +896,8 @@ mod tests {
             let second = render_plain(def.name).unwrap();
             assert_eq!(first, second, "state {} is not deterministic", def.name);
             assert!(first.contains("FOCUS"), "state {} lacks focus heading", def.name);
-            assert!(first.contains("^s:save & next"), "state {} lacks controls", def.name);
-            assert!(first.contains("^p:prev"), "state {} lacks previous control", def.name);
+            assert!(first.contains("^s:save & next"), "state {} lacks contextual save hint", def.name);
+            assert!(first.contains("?:help"), "state {} lacks help hint", def.name);
             assert!(!first.contains("^b:"), "state {} still advertises tmux ^b", def.name);
             assert!(!first.contains("Ctrl+"), "state {} still uses Ctrl+ key notation", def.name);
             assert!(!first.contains("F1:"), "state {} still advertises F1", def.name);
@@ -908,12 +909,15 @@ mod tests {
         let clean = render_plain("image-focus-clean").unwrap();
         assert!(clean.contains("IMAGE FOCUS"));
         assert!(clean.contains("ref=approved"));
-        assert!(clean.contains("snapshot note (Tab to edit)"));
+        assert!(clean.contains("human notes"));
+        assert!(clean.contains("regions (0)"));
+        assert!(clean.contains("queue (1/1)"));
+        assert!(clean.contains("llm notes (not human-approved)"));
 
         let note = render_plain("note-editor-dirty").unwrap();
-        assert!(note.contains("NOTE EDITOR FOCUS"));
+        assert!(note.contains("NOTES FOCUS"));
         assert!(note.contains("DIRTY(note)"));
-        assert!(note.contains("snapshot note [editing]"));
+        assert!(note.contains("human notes [editing]"));
         assert!(note.contains("stale star"));
 
         let regions = render_plain("regions-bad-good-selected").unwrap();
@@ -939,17 +943,17 @@ mod tests {
 
         let narrow = render_plain("narrow-80-controls").unwrap();
         assert!(narrow.lines().all(|line| line.chars().count() <= 80));
-        assert!(narrow.contains("IMAGE FOCUS  new:bad"));
-        assert!(narrow.contains("g:new=bad/good"));
-        assert!(narrow.contains("R-drag:pan"));
+        assert!(narrow.contains("IMAGE FOCUS  new:bad"), "{narrow}");
+        assert!(narrow.contains("g:toggle kind"), "{narrow}");
+        assert!(narrow.contains("R-drag:pan"), "{narrow}");
 
         let confused = render_plain("no-diff-confused").unwrap();
         assert!(confused.contains("no visual difference"), "{confused}");
         assert!(confused.contains("OPEN"), "{confused}");
 
         let long = render_plain("long-notes-no-regions").unwrap();
-        assert!(long.contains("SNAPSHOT NOTES"), "{long}");
-        assert!(long.contains("Placeholder capture rationale"), "{long}");
+        assert!(long.contains("human notes"), "{long}");
+        assert!(long.contains("Placeholder capture"), "{long}");
 
         let replace = render_plain("note-replace-confirm").unwrap();
         assert!(replace.contains("Replace saved note"), "{replace}");
@@ -964,12 +968,22 @@ mod tests {
         assert!(delete_snapshot.contains("Unsaved draft edits"), "{delete_snapshot}");
 
         let narrow_context = render_plain("narrow-long-context").unwrap();
-        assert!(narrow_context.contains("snapshot context"), "{narrow_context}");
-        assert!(narrow_context.contains("Placeholder capture rationale"), "{narrow_context}");
+        assert!(narrow_context.contains("human notes"), "{narrow_context}");
+        assert!(narrow_context.contains("Placeholder capture"), "{narrow_context}");
 
         let after_delete = render_plain("queue-after-delete").unwrap();
         assert!(after_delete.contains("Review queue"), "{after_delete}");
         assert!(after_delete.contains("deleted snapshot #9001"), "{after_delete}");
+
+        let help = render_plain("help-panel").unwrap();
+        assert!(help.contains("Help"), "{help}");
+        assert!(help.contains("Navigate & help"), "{help}");
+        assert!(help.contains("^v"), "{help}");
+
+        let collapsed = render_plain("sidebar-collapsed").unwrap();
+        assert!(collapsed.contains("IMAGE FOCUS"), "{collapsed}");
+        assert!(!collapsed.contains("human notes"), "{collapsed}");
+        assert!(collapsed.contains("^v:open sidebar"), "{collapsed}");
     }
 
     #[test]

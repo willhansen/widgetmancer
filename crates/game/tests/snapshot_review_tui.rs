@@ -169,14 +169,14 @@ fn default_sweep_appends_a_note_to_one_issue_and_skips_the_empty_other() {
     assert!(status.success(), "non-zero exit; output:\n{out}");
     assert!(out.contains(ALT_SCREEN_OFF), "did not leave the alternate screen");
     assert!(
-        noted.contains("## Appended note (") && noted.contains("a note"),
-        "0022 notes.md was not appended:\n{noted}"
+        noted.trim_end().ends_with("a note"),
+        "0022 notes.md was not edited directly:\n{noted}"
     );
     assert_eq!(
         skipped_before, skipped_after,
         "0027 notes.md must be untouched for an empty note"
     );
-    assert!(out.contains("snapshot 0022: appended"), "summary:\n{out}");
+    assert!(out.contains("snapshot 0022: saved a"), "summary:\n{out}");
     assert!(out.contains("snapshot 0027: no note"), "summary:\n{out}");
 }
 
@@ -202,11 +202,11 @@ fn a_single_target_reviews_just_that_issue() {
     assert!(status.success(), "non-zero exit; output:\n{out}");
     assert!(noted.contains("looks good"));
     assert_eq!(untouched_before, untouched_after, "0022 must be untouched");
-    assert!(out.contains("snapshot 0027: appended"), "summary:\n{out}");
+    assert!(out.contains("snapshot 0027: saved a"), "summary:\n{out}");
 }
 
-/// Golden review opens with image focus; clicking the note editor must focus it
-/// so typing and Backspace edit the note instead of triggering region delete.
+/// Golden review starts in the notes pane with the cursor at the end of the
+/// human description, so typing and Backspace edit the note directly.
 #[test]
 fn golden_review_typing_and_backspace_edit_the_note() {
     let snapshots = fixture("golden_typing", &["solved/0004"]);
@@ -215,10 +215,6 @@ fn golden_review_typing_and_backspace_edit_the_note() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
-    // Clicking the note editor focuses it (the golden view starts on the
-    // image); type, backspace, then finish the note.
-    pty.send(b"\x1b[<0;5;30M").unwrap();
-    pty.send(b"\x1b[<0;5;30m").unwrap();
     pty.send(b"xy").unwrap();
     pty.send(b"\x7f").unwrap();
     pty.send(b"z").unwrap();
@@ -230,8 +226,8 @@ fn golden_review_typing_and_backspace_edit_the_note() {
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 
     assert!(status.success(), "non-zero exit; output:\n{out}");
-    assert!(noted.contains("xz"), "backspace did not remove the 'y':\n{noted}");
-    assert!(!noted.contains("xyz"), "backspace was ignored:\n{noted}");
+    assert!(noted.contains("northxz"), "backspace did not remove the 'y':\n{noted}");
+    assert!(!noted.contains("northxyz"), "backspace was ignored:\n{noted}");
 }
 
 /// Golden review region creation through real mouse escape sequences: press,
@@ -290,13 +286,17 @@ fn golden_review_shared_region_numbers_and_approve_stay() {
         "good region label missing:\n{}",
         pty.screen_text()
     );
-    // `e` no longer opens a region editor; image-focus typing is ignored.
+    // `e` no longer opens a region editor; image-focus non-hotkeys are ignored.
     pty.send(b"e").unwrap();
     pty.send(b"ignored").unwrap();
-    pty.send(b"\t").unwrap();
+    // Mouse interaction focused the image pane; Tab cycles through the sidebar
+    // panes back to notes, then again to image.
+    for _ in 0..4 {
+        pty.send(b"\t").unwrap();
+    }
     assert!(
-        pty.wait_for_screen("NOTE EDITOR FOCUS", TIMEOUT),
-        "Tab did not switch focus:\n{}",
+        pty.wait_for_screen("NOTES FOCUS", TIMEOUT),
+        "Tab did not cycle back to notes focus:\n{}",
         pty.screen_text()
     );
     pty.send(b"\t").unwrap();
@@ -329,7 +329,6 @@ fn saving_last_golden_persists_unsaved_note() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
-    pty.send(b"\t").unwrap(); // focus the note editor
     pty.send(b"keep me").unwrap();
     pty.send(SAVE).unwrap();
     pty.send(QUIT).unwrap(); // quit clean
@@ -400,12 +399,11 @@ fn ctrl_s_redraws_immediately_with_visible_confirmation() {
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
     assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
 
-    pty.send(b"\t").unwrap(); // editor focus
     pty.send(b"hello").unwrap();
     assert!(pty.wait_for_screen("DIRTY(note)", TIMEOUT), "note dirty state not shown");
     pty.send(SAVE).unwrap();
     assert!(
-        pty.wait_for_screen("saved #0004: 5-char note", TIMEOUT),
+        pty.wait_for_screen("saved #0004:", TIMEOUT),
         "^s did not immediately render its confirmation:\n{}",
         pty.screen_text()
     );
@@ -416,31 +414,27 @@ fn ctrl_s_redraws_immediately_with_visible_confirmation() {
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }
 
-/// Real terminal bytes: image-focus `a` toggles the flag, while editor-focus
-/// `a` types into the note and must not toggle the flag.
+/// Real terminal bytes: notes-focus `a` edits text, while image-focus `a`
+/// toggles the flag and must not edit the note.
 #[test]
 fn focus_determines_whether_a_is_a_hotkey_or_text() {
     let snapshots = fixture("focus_a", &["solved/0004"]);
     let mut pty = spawn_goldens(&snapshots);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
-    assert!(pty.wait_until_quiet(Duration::from_millis(200), Duration::from_secs(30)));
+    assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
+    pty.send(b"a").unwrap();
+    assert!(
+        pty.wait_for_screen("DIRTY(note)", TIMEOUT),
+        "notes-focus 'a' did not type into note:\n{}",
+        pty.screen_text()
+    );
+    pty.send(b"\t").unwrap(); // image focus
+    assert!(pty.wait_for_screen("IMAGE FOCUS", TIMEOUT), "{}", pty.screen_text());
     pty.send(b"a").unwrap();
     assert!(
         pty.wait_for_screen("flag:false", TIMEOUT),
         "image-focus 'a' did not toggle approved flag:\n{}",
-        pty.screen_text()
-    );
-    pty.send(b"\t").unwrap(); // focus note editor
-    pty.send(b"a").unwrap();
-    assert!(
-        pty.wait_for_screen("DIRTY(note)", TIMEOUT),
-        "editor-focus 'a' did not type into note:\n{}",
-        pty.screen_text()
-    );
-    assert!(
-        pty.screen_text().contains("flag:false"),
-        "editor-focus 'a' toggled the flag instead of typing:\n{}",
         pty.screen_text()
     );
     pty.send(QUIT).unwrap(); // quit prompt (dirty)
@@ -448,7 +442,6 @@ fn focus_determines_whether_a_is_a_hotkey_or_text() {
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }
-
 
 #[test]
 fn resize_redraws_and_keeps_the_session_usable() {
@@ -515,63 +508,67 @@ fn pty_note_delete_and_snapshot_delete_require_confirmation() {
 }
 
 #[test]
-fn pty_context_overlay_scrolls_long_context_on_narrow_terminal() {
-    let snapshots = fixture("pty_context_overlay", &["0022"]);
+fn pty_sidebar_collapses_and_help_panel_lists_keys() {
+    let snapshots = fixture("pty_sidebar_help", &["0022"]);
     let mut pty = spawn_review(&snapshots, None);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
-    pty.resize(60, 20).unwrap();
-    assert!(wait_until_quiet(&pty, Duration::from_millis(200), TIMEOUT));
-    pty.send(b"\x16").unwrap(); // Ctrl+v
-    assert!(pty.wait_for_screen("snapshot context", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.wait_for_screen("human notes", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.wait_for_screen("regions (", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.wait_for_screen("queue (", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.wait_for_screen("llm notes", TIMEOUT), "{}", pty.screen_text());
+
+    pty.send(b"\x16").unwrap(); // Ctrl+v collapses sidebar
+    assert!(pty.wait_for_screen("sidebar collapsed", TIMEOUT), "{}", pty.screen_text());
+    assert!(!pty.screen_text().contains("human notes"), "{}", pty.screen_text());
+    pty.send(b"\x16").unwrap();
+    assert!(pty.wait_for_screen("sidebar opened", TIMEOUT), "{}", pty.screen_text());
+
+    pty.send(b"?").unwrap();
+    assert!(pty.wait_for_screen("Help", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("Navigate & help"), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("^v"), "{}", pty.screen_text());
     let before = pty.output().len();
-    pty.send(b"\x1b[6~").unwrap(); // PageDown
-    assert!(wait_until_quiet(&pty, Duration::from_millis(100), TIMEOUT));
-    assert!(pty.output().len() > before, "PageDown did not redraw the context overlay");
-    pty.send(b"\x1b").unwrap(); // Esc closes overlay without quitting
+    pty.send(b"\x1b[6~").unwrap(); // PageDown scrolls the help list
+    assert!(wait_for_growth(&pty, before, TIMEOUT), "help did not scroll");
+    pty.send(b"\x1b").unwrap(); // Esc closes help without quitting
     assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
-    assert!(pty.screen_text().contains("^v:context"), "{}", pty.screen_text());
+    assert!(!pty.screen_text().contains("Help — keys"), "{}", pty.screen_text());
     pty.send(QUIT).unwrap();
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 }
 
 #[test]
-fn controls_block_is_always_visible_and_ctrl_a_toggles_analysis() {
+fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
     let snapshots = fixture("pty_controls_analysis", &["solved/0004"]);
     let mut pty = spawn_goldens(&snapshots);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT));
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
+    let screen = pty.screen_text();
     for label in [
-        "IMAGE FOCUS",
-        "Tab/click:focus",
+        "NOTES FOCUS",
+        "type:edit notes",
         "^s:save & next",
-        "^n:next",
-        "^p:prev",
-        "^c:quit",
-        "L-drag:new/move/resize",
-        "g:new=bad/good",
-        "R-drag:pan",
-        "^a:analysis",
-        "^v:context",
-        "^x:delete snapshot",
-        "^e:replace/delete note",
+        "^v:collapse sidebar",
+        "?:help",
     ] {
-        assert!(pty.screen_text().contains(label), "missing control {label}:\n{}", pty.screen_text());
+        assert!(screen.contains(label), "missing contextual hint {label}:\n{screen}");
     }
-    assert!(
-        !pty.screen_text().contains("F1"),
-        "F1 help hint should be gone:\n{}",
-        pty.screen_text()
-    );
+    assert!(!screen.contains("F1"), "F1 help hint should be gone:\n{screen}");
 
     // F1 no longer opens a help overlay or redraws.
     let before = pty.output().len();
     pty.send(b"\x1bOP").unwrap();
     assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
     assert_eq!(pty.output().len(), before, "F1 should be ignored");
-    assert!(!pty.screen_text().contains("Keyboard & mouse help"));
+
+    pty.send(b"?").unwrap();
+    assert!(pty.wait_for_screen("Help — keys & mouse", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("L-drag") || pty.screen_text().contains("drag"), "{}", pty.screen_text());
+    pty.send(b"\x1b").unwrap();
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
 
     pty.send(b"\x01").unwrap(); // Ctrl+a
     assert!(
@@ -579,29 +576,20 @@ fn controls_block_is_always_visible_and_ctrl_a_toggles_analysis() {
         "^a did not expand analysis:\n{}",
         pty.screen_text()
     );
-    pty.send(b"\x1b[6~").unwrap(); // PageDown into the expanded analysis
     assert!(
         pty.wait_for_screen("LLM-generated analysis", TIMEOUT),
-        "expanded analysis body was not scrollable:\n{}",
+        "expanded analysis body did not appear in llm pane:\n{}",
         pty.screen_text()
     );
 
-    // Narrower terminal keeps every control visible by wrapping the block.
+    // Narrower terminal keeps the focus-aware hints readable without wrapping
+    // into the old exhaustive controls block.
     pty.resize(80, 24).unwrap();
     assert!(pty.wait_for_screen("Snapshot 0004", TIMEOUT));
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), TIMEOUT));
-    for label in [
-        "IMAGE FOCUS",
-        "^s:save & next",
-        "g:new=bad/good",
-        "R-drag:pan",
-        "^a:analysis",
-    ] {
-        assert!(
-            pty.screen_text().contains(label),
-            "80-col layout dropped control {label}:\n{}",
-            pty.screen_text()
-        );
+    let narrow = pty.screen_text();
+    for label in ["NOTES FOCUS", "^s:save & next", "?:help"] {
+        assert!(narrow.contains(label), "80-col layout dropped hint {label}:\n{narrow}");
     }
     pty.send(QUIT).unwrap();
     let _ = pty.wait(TIMEOUT).unwrap().expect("child exited");

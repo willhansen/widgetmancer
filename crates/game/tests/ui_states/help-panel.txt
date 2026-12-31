@@ -1,0 +1,30 @@
+Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | matches]
+approve+-  Help — keys & mouse (1-22 of 37) — Esc/? closes  --------------------------------+------+
+#######|== Navigate & help ==                                                               |      |
+# *    |Tab cycle focus: notes / image / regions / queue / llm                              |      |
+#   *  |^s save/submit snapshot and advance (stays on last)                                 |      |
+#     *|^n next snapshot (drafts stay in memory)                                            |      |
+#    . |^p previous snapshot                                                                |      |
+#  .   |^o queue list / filters / jump                                                      |      |
+#*     |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
+#  *   |Esc cancel drag/modal, reset pan, or quit                                           |      |
+#    * |? open/close the full keyboard and mouse help list                                  |      |
+#      |                                                                                    |      |
+#     .|== Panels & notes ==                                                                |      |
+#   . +|^v toggle the collapsible sidebar                                                   |------+
+# *  + |PgUp/Dn scroll the focused pane (or open modal/help list)                           |------+
+#   +  |^d revert current in-memory note and region edits                                   |      |
+#  +  *|^x delete the current snapshot after confirmation                                   |------+
+# +    |type edit the human-written description directly (notes focus only)                 |------+
+#+     |^e replace or delete the saved description from the editor (confirmation prompt)    |      |
+#######|                                                                                    |      |
+       |== Image & regions ==                                                               |      |
+       |x/Delete remove selected region                                                     |------+
+       |u undo region geometry edit                                                         |------+
+       |[/] cycle regions (bad and good)                                                    |      |
+       |                                                                                    |      |
+       +------------------------------------------------------------------------------------+------+
+ no visual difference — type notes, drag regions, ^s save, ? help
+ IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region
+ [/]:select   u:undo   a:flag   m:overlay   Tab:next pane   ^s:save & next   ^v:collapse sidebar
+ ?:help

@@ -1,34 +1,34 @@
-Snapshot 9001 [SOLVED | DIRTY(note) | focus:image | flag:true | ref=approved | Δ0 | diff g0 k0]
-approved = current                                                              + snapshot context --------------------+
-# *        . *  +       *        + * .        *   +      * #                    |=== STATUS ===                        |
-#   *    .     +      .   *     +  . *          *+         #                    |Status: SOLVED; current render matches|
-#     *.      +  *  .       *  + .     *      . + *        #                    |approved                              |
-#    .  *    +    .*          +.         *  .  +    *    . #                    |Approved flag: true                   |
-#  .      * +   .    *       +  *         .*  +       *.   #                    |Archive approval: approved by         |
-#*         +* .        *   .+     *     .    +       .  *  #                    |ui-review (approved by ui-review on   |
-#  *      + . *          * +        * .     +  *   .      *#                    |2026-01-01)                           |
-#    *   +.     *      .  +*        . *    +     *         #                    |Reference: approved                   |
+Snapshot 9001 [SOLVED | DIRTY(note) | flag:true | ref=approved | matches]
+approved = current                                                              +human notes---------------------------+
+############################################################                    |replacement snapshot note             |
+# *        . *  +       *        + * .        *   +      * #                    |                                      |
+#   *    .     +      .   *     +  . *          *+         #                    |                                      |
+#     *.      +  *  .       *  + .     *      . + *        #                    |                                      |
+#    .  *    +    .*          +.         *  .  +    *    . #                    |                                      |
+#  .      * +   .    *       +  *         .*  +       *.   #                    |                                      |
+#*         +* .        *   .+     *     .    +       .  *  #                    |                                      |
+#  *      + . *          * +        * .     +  *   .      *#                    |                                      |
+#    *   +.     *      .  +*        . *    +     *         #                    |                                      |
 #      *+         *  .   +   *    .     * +    .   *       #                    |                                      |
-#     .+ *         .*   +      *.        +*  .       *    +#                    |=== SNAPSHOT NOTES (notes.md) ===     |
-#   . +    *     .    *+      .  *      +  .*          *.+ #                    |(no notes)                            |
-# *  +       * .      + *   .      *   + .    *       . +* #                    |                                      |
-#   +        . *   +- Replace saved note -----------------------------------------------------------+                  |
-#  +  *    .     * |Replace the saved note for snapshot #9001 with the current draft?               |                  |
-# +     *.         |The original note will be overwritten.                                          |                  |
-#+     .  *       +|y: replace saved note   Esc: stay                                               |------------------+
-+ snapshot note (Ta|                                                                                |------------------+
-|replacement snapsh+--------------------------------------------------------------------------------+                  |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-+----------------------------------------------------------------------------------------------------------------------+
+#     .+ *         .*   +      *.        +*  .       *    +#                    |                                      |
+#   . +    *     .    *+      .  *      +  .*          *.+ #                    |                                      |
+# *  +       * .   +- Replace saved note -----------------------------------------------------------+                  |
+#   +        . *   |Replace the saved note for snapshot #9001 with the notes editor?                |                  |
+#  +  *    .     * |The original note will be overwritten.                                          |                  |
+# +     *.         |y: replace saved note   Esc: stay                                               |                  |
+#+     .  *       +|                                                                                |------------------+
+###################+--------------------------------------------------------------------------------+------------------+
+                                                                                |(no regions)                          |
+                                                                                +--------------------------------------+
+                                                                                + queue (1/1) -------------------------+
+                                                                                |>  9001 SOLVED current *              |
+                                                                                |                                      |
+                                                                                |                                      |
+                                                                                +--------------------------------------+
+                                                                                + llm notes (not human-approved) ------+
+                                                                                |(no llm notes)                        |
+                                                                                |                                      |
+                                                                                +--------------------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- IMAGE FOCUS  new:bad  Tab/click:focus   ^s:save & next   ^n:next   ^p:prev   ^o:queue   ^c:quit   Esc:cancel/reset/quit
- PgUp/Dn:scroll   ^d:clear draft   ^v:context   ^x:delete snapshot   L-drag:new/move/resize   R-drag:pan
- M-click:delete   type:note (editor)   ^e:replace/delete note   x/Delete:delete   u:undo   [/]:select   a:approved flag
- m:overlay   g:new=bad/good   ^r:alt ref   ^k:new game   ^t:self snapshot   ^a:analysis
+ IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   [/]:select   u:undo
+ a:flag   m:overlay   Tab:next pane   ^s:save & next   ^v:collapse sidebar   ?:help

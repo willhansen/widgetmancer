@@ -1,24 +1,24 @@
-Snapshot 9001 [SOLVED | clean | focus:image | flag:true | ref=approved | Δ0]
-ap+ snapshot context --------------------------------------------------------+-+
-  |Archive approval: approved by ui-review (approved by ui-review on         | |
- *|2026-01-01)                                                               | |
-  |Reference: approved                                                       | |
-  |                                                                          | |
-  |=== SNAPSHOT NOTES (notes.md) ===                                         | |
-  |Placeholder capture rationale line 1: the image looks fine, but this      | |
-* |explains why it was saved.                                                |-+
-+ |Placeholder capture rationale line 2: the image looks fine, but this      |-+
-| |explains why it was saved.                                                | |
-| |Placeholder capture rationale line 3: the image looks fine, but this      | |
-| |explains why it was saved.                                                | |
-| |Placeholder capture rationale line 4: the image looks fine, but this      | |
-| |explains why it was saved.                                                | |
-| +--------------------------------------------------------------------------+ |
-+------------------------------------------------------------------------------+
+Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | matches]
+approved = current                                    +human notes [editing]---+
+######################################################|Placeholder capture rati|
+*        . *  +       *        + * .        *   +     |onale line 80: the image|
+  *    .     +      .   *     +  . *          *+      | looks fine, but this ex|
+    *.      +  *  .       *  + .     *      . + *     |plains why it was saved.|
+   .  *    +    .*          +.         *  .  +    *   |                        |
+ .      * +   .    *       +  *         .*  +       *.+------------------------+
+         +* .        *   .+     *     .    +       .  + regions (0) -----------+
+ *      + . *          * +        * .     +  *   .    |(no regions)            |
+   *   +.     *      .  +*        . *    +     *      +------------------------+
+     *+         *  .   +   *    .     * +    .   *    + queue (1/1) -----------+
+    .+ *         .*   +      *.        +*  .       *  |>  9001 SOLVED current  |
+  . +    *     .    *+      .  *      +  .*          *|                        |
+*  +       * .      + *   .      *   + .    *       . |                        |
+  +        . *     +    *          *+.        *   .  ++------------------------+
+ +  *    .     *  +   .   *        + *          *   + + llm notes (not human) -+
++     *.         +  .       *    .+    *      .   *+  |(no llm notes)          |
+     .  *       + .*          *. +       *  .     + * |                        |
+######################################################+------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- IMAGE FOCUS  new:bad  Tab/click:focus   ^s:save & next   ^n:next   ^p:prev
- ^o:queue   ^c:quit   Esc:cancel/reset/quit   PgUp/Dn:scroll   ^d:clear draft
- ^v:context   ^x:delete snapshot   L-drag:new/move/resize   R-drag:pan
- M-click:delete   type:note (editor)   ^e:replace/delete note   x/Delete:delete
- u:undo   [/]:select   a:approved flag   m:overlay   g:new=bad/good   ^r:alt ref
- ^k:new game   ^t:self snapshot   ^a:analysis
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next
+ ^e:replace/delete note   ^d:revert   ^v:collapse sidebar   ?:help
+

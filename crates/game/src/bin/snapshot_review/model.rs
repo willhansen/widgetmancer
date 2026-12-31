@@ -15,15 +15,15 @@ use crate::store::snapshot_note_path;
 /// What happened to one issue's note.
 #[derive(Clone, Debug)]
 pub(crate) enum NoteOutcome {
-    Appended { number: String, path: PathBuf, chars: usize },
+    Saved { number: String, path: PathBuf, chars: usize },
     Skipped { number: String },
 }
 
 impl std::fmt::Display for NoteOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NoteOutcome::Appended { number, path, chars } => {
-                write!(f, "snapshot {number}: appended a {chars}-char note to {}", path.display())
+            NoteOutcome::Saved { number, path, chars } => {
+                write!(f, "snapshot {number}: saved a {chars}-char note to {}", path.display())
             }
             NoteOutcome::Skipped { number } => write!(f, "snapshot {number}: no note"),
         }
@@ -54,6 +54,7 @@ impl ApprovalState {
 #[derive(Clone, Debug)]
 pub(crate) struct ApprovalInfo {
     pub(crate) state: ApprovalState,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) detail: String,
     pub(crate) regions: Vec<debug::GoldenRegion>,
     /// Validated archived approved copy, when one could be loaded.
@@ -154,32 +155,14 @@ pub(crate) struct SnapshotView {
     /// Per-snapshot geometry undo stack (bad/good/delete operations).
     pub(crate) undo_stack: Vec<Vec<debug::GoldenRegion>>,
     pub(crate) approval: ApprovalInfo,
-    /// Plain-text mirror of `document_lines` for tests/search/export.
-    pub(crate) document: String,
-    /// Structured, styled document pane lines.
-    pub(crate) document_lines: Vec<DocumentLine>,
-    /// Whether the LLM analysis section is expanded in the context pane.
+    /// Raw `analysis.md` text for the LLM-notes sidebar pane. Never edited by
+    /// the reviewer and clearly separate from the human-written description.
+    pub(crate) analysis: String,
+    /// Whether the LLM analysis section is expanded in the sidebar pane.
     pub(crate) analysis_expanded: bool,
     /// Bumped whenever model state affecting derived metrics changes so frame
     /// caches can be reused during preview-only drags.
     pub(crate) state_revision: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DocStyle {
-    Normal,
-    Header,
-    Label,
-    Bad,
-    Good,
-    Muted,
-    NoteHeading,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DocumentLine {
-    pub(crate) text: String,
-    pub(crate) style: DocStyle,
 }
 
 impl SnapshotView {
@@ -288,116 +271,19 @@ impl SnapshotView {
     }
 }
 
-pub(crate) fn build_document_lines(view: &SnapshotView) -> Vec<DocumentLine> {
-    let mut lines = Vec::new();
-    let primary = view.primary_reference();
-    let diff = diff_pane_count(primary.buffer, &view.after);
-    let raw_human = snapshot_note_path(&view.snapshot_root)
+/// Persisted human-written notes for a fixture, normalized so trailing
+/// whitespace/newlines do not make a freshly loaded buffer look dirty.
+pub(crate) fn persisted_note_text(view: &SnapshotView) -> String {
+    snapshot_note_path(&view.snapshot_root)
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .unwrap_or_default();
-    let raw_analysis =
-        std::fs::read_to_string(view.snapshot_root.join("analysis.md")).unwrap_or_default();
-
-    let mut push = |text: String, style: DocStyle| {
-        lines.push(DocumentLine { text, style });
-    };
-    push("=== STATUS ===".to_string(), DocStyle::Header);
-    push(
-        format!(
-            "Status: {}; {}",
-            if view.solved { "SOLVED" } else { "OPEN" },
-            if diff == 0 {
-                format!("current render matches {}", primary.label())
-            } else {
-                format!("current render DIFFERS from {} ({diff} cells)", primary.label())
-            }
-        ),
-        DocStyle::Normal,
-    );
-    push(format!("Approved flag: {}", view.approved), DocStyle::Label);
-    push(
-        format!(
-            "Archive approval: {} ({})",
-            view.approval.state.short_label(),
-            view.approval.detail
-        ),
-        DocStyle::Label,
-    );
-    push(
-        format!("Reference: {}", primary.label()),
-        DocStyle::Label,
-    );
-    push(String::new(), DocStyle::Normal);
-    push("=== SNAPSHOT NOTES (notes.md) ===".to_string(), DocStyle::Header);
-    let mut wrote_note = false;
-    for raw in raw_human.lines() {
-        wrote_note = true;
-        let style = if raw.trim_start().starts_with('#') {
-            DocStyle::NoteHeading
-        } else {
-            DocStyle::Normal
-        };
-        push(raw.to_string(), style);
-    }
-    if !wrote_note {
-        push("(no notes)".to_string(), DocStyle::Muted);
-    }
-
-    if !view.golden_regions.is_empty() {
-        push(String::new(), DocStyle::Normal);
-        push("=== REGIONS ===".to_string(), DocStyle::Header);
-        for region in view.golden_regions.iter() {
-            let style = if region.status == "good" {
-                DocStyle::Good
-            } else {
-                DocStyle::Bad
-            };
-            push(
-                format!(
-                    "#{} {} [{}:{}:{}:{}]",
-                    region.number,
-                    region.status,
-                    region.bounds[0],
-                    region.bounds[1],
-                    region.bounds[2],
-                    region.bounds[3],
-                ),
-                style,
-            );
-        }
-    }
-
-    if !raw_analysis.is_empty() {
-        push(String::new(), DocStyle::Normal);
-        push(
-            "=== LLM ANALYSIS (analysis.md — not human-approved) ===".to_string(),
-            DocStyle::Header,
-        );
-        if view.analysis_expanded {
-            for raw in raw_analysis.lines() {
-                push(raw.to_string(), DocStyle::Muted);
-            }
-        } else {
-            push(
-                format!(
-                    "({} lines hidden — press ^a to show)",
-                    raw_analysis.lines().count()
-                ),
-                DocStyle::Muted,
-            );
-        }
-    }
-    lines
+        .unwrap_or_default()
+        .trim_end()
+        .to_string()
 }
 
 pub(crate) fn refresh_view_document(view: &mut SnapshotView) {
-    let lines = build_document_lines(view);
-    view.document = lines
-        .iter()
-        .map(|line| line.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    view.document_lines = lines;
+    view.analysis = std::fs::read_to_string(view.snapshot_root.join("analysis.md"))
+        .unwrap_or_default();
     view.state_revision = view.state_revision.wrapping_add(1);
 }
 
@@ -572,6 +458,29 @@ pub(crate) enum ReviewMode {
 pub(crate) enum Focus {
     Editor,
     Image,
+    Regions,
+    Queue,
+    Llm,
+}
+
+impl Focus {
+    /// Tab cycle order: human notes, image evidence, then the sidebar panes.
+    pub(crate) fn next(self, sidebar_visible: bool) -> Self {
+        if !sidebar_visible {
+            return Focus::Image;
+        }
+        match self {
+            Focus::Editor => Focus::Image,
+            Focus::Image => Focus::Regions,
+            Focus::Regions => Focus::Queue,
+            Focus::Queue => Focus::Llm,
+            Focus::Llm => Focus::Editor,
+        }
+    }
+
+    pub(crate) fn is_sidebar(self) -> bool {
+        !matches!(self, Focus::Image)
+    }
 }
 
 
@@ -608,7 +517,9 @@ impl QueueFilter {
 pub(crate) struct SessionState {
     pub(crate) note: TextBuffer,
     pub(crate) note_baseline: String,
-    pub(crate) document_scroll: usize,
+    pub(crate) regions_scroll: usize,
+    pub(crate) queue_scroll: usize,
+    pub(crate) llm_scroll: usize,
     pub(crate) selected_region: Option<usize>,
     pub(crate) overlay_on: bool,
     pub(crate) alternate_reference: bool,
@@ -620,11 +531,25 @@ impl Default for SessionState {
         SessionState {
             note: TextBuffer::new(),
             note_baseline: String::new(),
-            document_scroll: 0,
+            regions_scroll: 0,
+            queue_scroll: 0,
+            llm_scroll: 0,
             selected_region: None,
             overlay_on: true,
             alternate_reference: false,
             pan: (0, 0),
+        }
+    }
+}
+
+impl SessionState {
+    pub(crate) fn for_view(view: &SnapshotView, queue_index: usize) -> Self {
+        let note_baseline = persisted_note_text(view);
+        SessionState {
+            note: TextBuffer::from_text(&note_baseline),
+            note_baseline,
+            queue_scroll: queue_index.saturating_sub(1),
+            ..SessionState::default()
         }
     }
 }

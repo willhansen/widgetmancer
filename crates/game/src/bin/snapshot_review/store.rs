@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use game::game::snapshot::{self, debug};
+use game::game::snapshot::debug;
 use game::review_ui::{blank_glyph, Region};
 use terminal_rendering::glyph::Glyph;
 use terminal_rendering::{ScreenBufferSquare, WorldSquare};
@@ -543,8 +543,7 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         next_golden_region_number,
         undo_stack: Vec::new(),
         approval,
-        document: String::new(),
-        document_lines: Vec::new(),
+        analysis: String::new(),
         analysis_expanded: false,
         state_revision: 0,
     };
@@ -748,6 +747,7 @@ pub(crate) struct SaveRequest<'a> {
     pub(crate) in_memory: bool,
     pub(crate) approved: bool,
     pub(crate) was_solved: bool,
+    pub(crate) notes_changed: bool,
     pub(crate) trimmed_note: &'a str,
     pub(crate) regions: &'a [debug::GoldenRegion],
     pub(crate) rendered: &'a str,
@@ -846,7 +846,7 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                 number: request.number.to_owned(),
             }
         } else {
-            NoteOutcome::Appended {
+            NoteOutcome::Saved {
                 number: request.number.to_owned(),
                 path: target.join("notes.md"),
                 chars,
@@ -876,14 +876,12 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
             return Err(format!("snapshot destination already exists: {}", target.display()));
         }
     }
-    let note_path = snapshot_note_path(old_root);
-    let old_note = note_path
-        .as_ref()
-        .and_then(|path| std::fs::read_to_string(path).ok());
+    let note_path = snapshot_note_path(old_root).unwrap_or_else(|| old_root.join("notes.md"));
+    let old_note = std::fs::read_to_string(&note_path).ok();
     let review_path = old_root.join("snapshot/review.json");
     let old_review = std::fs::read_to_string(&review_path).ok();
 
-    let outcome = if request.trimmed_note.trim().is_empty() {
+    let outcome = if !request.notes_changed || request.trimmed_note.trim().is_empty() {
         NoteOutcome::Skipped {
             number: request.number.to_owned(),
         }
@@ -935,11 +933,13 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                 }
             }
         }
-        if let Some(path) = &note_path {
-            if let Some(contents) = &old_note {
-                if let Err(rollback) = atomic_write(path, contents) {
-                    rollback_errors.push(format!("could not restore notes: {rollback}"));
-                }
+        if let Some(contents) = &old_note {
+            if let Err(rollback) = atomic_write(&note_path, contents) {
+                rollback_errors.push(format!("could not restore notes: {rollback}"));
+            }
+        } else if note_path.exists() {
+            if let Err(rollback) = std::fs::remove_file(&note_path) {
+                rollback_errors.push(format!("could not remove new notes file: {rollback}"));
             }
         }
         match &old_review {
@@ -963,7 +963,7 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
     }
     let final_root = target_root.unwrap_or_else(|| old_root.to_path_buf());
     let outcome = match outcome {
-        NoteOutcome::Appended { number, chars, .. } => NoteOutcome::Appended {
+        NoteOutcome::Saved { number, chars, .. } => NoteOutcome::Saved {
             number,
             path: final_root.join("notes.md"),
             chars,
@@ -988,31 +988,20 @@ pub(crate) fn snapshot_note_path(snapshot_root: &Path) -> Option<PathBuf> {
     legacy.exists().then_some(legacy)
 }
 
-/// Append the note to the snapshot note file unless it is empty or absent.
-/// Returns the outcome; the file is left untouched when skipped.
+/// Write the reviewer-edited human description directly to `notes.md` (or the
+/// legacy `issue.md` path). Empty text is skipped so a no-note snapshot is not
+/// turned into an empty file; use the explicit note-delete prompt to remove a
+/// persisted note.
 pub(crate) fn save_note(snapshot_root: &Path, number: &str, text: &str) -> Result<NoteOutcome, String> {
     let trimmed = text.trim_end();
-    let Some(path) = snapshot_note_path(snapshot_root) else {
-        return Ok(NoteOutcome::Skipped {
-            number: number.to_owned(),
-        });
-    };
     if trimmed.trim().is_empty() {
         return Ok(NoteOutcome::Skipped {
             number: number.to_owned(),
         });
     }
-    let mut contents = std::fs::read_to_string(&path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    if !contents.ends_with('\n') {
-        contents.push('\n');
-    }
-    contents.push_str(&format!(
-        "\n## Appended note ({})\n\n{trimmed}\n",
-        snapshot::today_utc()
-    ));
-    atomic_write(&path, &contents)?;
-    Ok(NoteOutcome::Appended {
+    let path = snapshot_note_path(snapshot_root).unwrap_or_else(|| snapshot_root.join("notes.md"));
+    atomic_write(&path, &(trimmed.to_string() + "\n"))?;
+    Ok(NoteOutcome::Saved {
         number: number.to_owned(),
         path,
         chars: trimmed.chars().count(),

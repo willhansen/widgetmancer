@@ -46,6 +46,8 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
         "delete-snapshot-confirm",
         "queue-after-delete",
         "narrow-long-context",
+        "help-panel",
+        "sidebar-collapsed",
     ] {
         assert!(stdout.contains(&format!("ok {name}")), "verify omitted {name}:\n{stdout}");
     }
@@ -62,8 +64,8 @@ fn ui_states_list_and_show_work_through_the_cli() {
     let show = run(&["ui-states", "show", "note-editor-dirty", "--plain"]);
     assert!(show.status.success());
     let screen = String::from_utf8_lossy(&show.stdout);
-    assert!(screen.contains("NOTE EDITOR FOCUS"));
-    assert!(screen.contains("snapshot note [editing]"));
+    assert!(screen.contains("NOTES FOCUS"));
+    assert!(screen.contains("human notes [editing]"));
     assert!(screen.contains("DIRTY(note)"));
 
     let ansi = run(&["ui-states", "show", "regions-bad-good-selected"]);

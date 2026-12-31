@@ -272,13 +272,22 @@ struct PaneGeometry {
     height: usize,
 }
 
+#[derive(Clone, Copy)]
+struct SidebarPanes {
+    notes: Rect,
+    regions: Rect,
+    queue: Rect,
+    llm: Rect,
+}
+
 struct ReviewApp {
     views: Vec<SnapshotView>,
     index: usize,
     editor: TextBuffer,
     note_baseline: String,
-    /// Scroll offset (lines) of the re-flowed issue document.
-    document_scroll: usize,
+    regions_scroll: usize,
+    queue_scroll: usize,
+    llm_scroll: usize,
     alternate_reference: bool,
     sessions: Vec<SessionState>,
     message: Option<String>,
@@ -298,7 +307,9 @@ struct ReviewApp {
     pan: (i32, i32),
     quit_prompt: bool,
     confirm_prompt: Option<ConfirmPrompt>,
-    context_overlay: bool,
+    sidebar_open: bool,
+    help_open: bool,
+    help_scroll: usize,
     queue_overlay: Option<QueueModal>,
     reviewed: Vec<bool>,
     state_path: Option<PathBuf>,
@@ -306,8 +317,6 @@ struct ReviewApp {
     /// Save outcomes accumulated while resolving a quit prompt, flushed into
     /// the exit summary by the TUI loop.
     pending_outcomes: Vec<NoteOutcome>,
-    /// Cached wrapped document pane lines: (view index, width, document, lines).
-    document_cache: Option<(usize, usize, String, Vec<DocumentLine>)>,
     /// Cached derived metrics: (view index, alternate, state revision, metrics).
     metrics_cache: Option<(usize, bool, u64, SnapshotMetrics)>,
     /// Number of full metric derivations (deterministic cache test hook).
@@ -337,7 +346,11 @@ impl ReviewApp {
     ) -> Self {
         let (term_width, term_height) = terminal_size().unwrap_or((120, 40));
         let session_count = views.len();
-        let start_on_solved = views.first().is_some_and(|view| view.solved);
+        let sessions: Vec<SessionState> = views
+            .iter()
+            .enumerate()
+            .map(|(index, view)| SessionState::for_view(view, index))
+            .collect();
         let state_path = base
             .as_deref()
             .and_then(|base| review_state_path(base, mode));
@@ -346,20 +359,18 @@ impl ReviewApp {
             index: 0,
             editor: TextBuffer::new(),
             note_baseline: String::new(),
-            document_scroll: 0,
+            regions_scroll: 0,
+            queue_scroll: 0,
+            llm_scroll: 0,
             alternate_reference: false,
-            sessions: vec![SessionState::default(); session_count],
+            sessions,
             message: None,
             message_level: MessageLevel::Info,
             term_width,
             term_height,
             last: HashMap::new(),
             dirty: true,
-            focus: if mode == ReviewMode::Golden || start_on_solved {
-                Focus::Image
-            } else {
-                Focus::Editor
-            },
+            focus: Focus::Editor,
             selected_golden_region: None,
             gesture: None,
             after_pane: None,
@@ -368,13 +379,14 @@ impl ReviewApp {
             pan: (0, 0),
             quit_prompt: false,
             confirm_prompt: None,
-            context_overlay: false,
+            sidebar_open: true,
+            help_open: false,
+            help_scroll: 0,
             queue_overlay: None,
             reviewed: vec![false; session_count],
             state_path,
             base_dir: base,
             pending_outcomes: Vec::new(),
-            document_cache: None,
             metrics_cache: None,
             metrics_computations: 0,
             last_result: None,
@@ -382,6 +394,7 @@ impl ReviewApp {
         if !fresh {
             app.load_state();
         }
+        app.load_session();
         app
     }
 
@@ -505,7 +518,9 @@ impl ReviewApp {
         self.sessions[self.index] = SessionState {
             note: self.editor.clone(),
             note_baseline: self.note_baseline.clone(),
-            document_scroll: self.document_scroll,
+            regions_scroll: self.regions_scroll,
+            queue_scroll: self.queue_scroll,
+            llm_scroll: self.llm_scroll,
             selected_region: self.selected_golden_region,
             overlay_on: self.overlay_on,
             alternate_reference: self.alternate_reference,
@@ -521,7 +536,9 @@ impl ReviewApp {
             .unwrap_or_default();
         self.editor = session.note;
         self.note_baseline = session.note_baseline;
-        self.document_scroll = session.document_scroll;
+        self.regions_scroll = session.regions_scroll;
+        self.queue_scroll = session.queue_scroll;
+        self.llm_scroll = session.llm_scroll;
         self.selected_golden_region = session.selected_region;
         self.overlay_on = session.overlay_on;
         self.alternate_reference = session.alternate_reference;
@@ -532,12 +549,10 @@ impl ReviewApp {
         let view = &mut self.views[self.index];
         view.golden_regions = view.golden_regions_baseline.clone();
         view.undo_stack.clear();
-        self.editor = TextBuffer::new();
-        self.note_baseline.clear();
+        self.editor = TextBuffer::from_text(&self.note_baseline);
         self.selected_golden_region = None;
         if let Some(session) = self.sessions.get_mut(self.index) {
-            session.note = TextBuffer::new();
-            session.note_baseline.clear();
+            session.note = self.editor.clone();
             session.selected_region = None;
         }
         self.refresh_current_document();
@@ -550,24 +565,15 @@ impl ReviewApp {
             refresh_view_document(view);
         }
         for session in &mut self.sessions {
-            session.note = TextBuffer::new();
-            session.note_baseline.clear();
+            session.note = TextBuffer::from_text(&session.note_baseline);
             session.selected_region = None;
         }
-        self.editor = TextBuffer::new();
-        self.note_baseline.clear();
+        self.editor = TextBuffer::from_text(&self.note_baseline);
         self.selected_golden_region = None;
-        let max_scroll = self.document_max_scroll();
-        self.document_scroll = self.document_scroll.min(max_scroll);
     }
 
     fn refresh_current_document(&mut self) {
         refresh_view_document(&mut self.views[self.index]);
-        let max_scroll = self.document_max_scroll();
-        self.document_scroll = self.document_scroll.min(max_scroll);
-        if let Some(session) = self.sessions.get_mut(self.index) {
-            session.document_scroll = self.document_scroll;
-        }
     }
 
     fn snapshot_base_dir(&self) -> PathBuf {
@@ -636,10 +642,12 @@ impl ReviewApp {
         self.reviewed.insert(at, false);
         self.editor = TextBuffer::new();
         self.note_baseline.clear();
+        self.regions_scroll = 0;
+        self.queue_scroll = 0;
+        self.llm_scroll = 0;
         self.selected_golden_region = None;
         self.alternate_reference = false;
-        self.document_scroll = 0;
-        self.focus = Focus::Image;
+        self.focus = Focus::Editor;
         self.reset_transient_state();
         self.refresh_current_document();
     }
@@ -678,8 +686,7 @@ impl ReviewApp {
             next_golden_region_number: 1,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
-            document: String::new(),
-            document_lines: Vec::new(),
+            analysis: String::new(),
             analysis_expanded: false,
             state_revision: 0,
         };
@@ -723,8 +730,7 @@ impl ReviewApp {
             next_golden_region_number: 1,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
-            document: String::new(),
-            document_lines: Vec::new(),
+            analysis: String::new(),
             analysis_expanded: false,
             state_revision: 0,
         };
@@ -763,6 +769,7 @@ impl ReviewApp {
         let in_memory = self.current().in_memory;
         let note_text = self.editor.text();
         let trimmed = note_text.trim_end();
+        let notes_changed = in_memory || self.note_dirty();
         let regions = self.current().golden_regions.clone();
         let rendered = serialize_screen_buffer(&self.current().after);
         let base = self.snapshot_base_dir();
@@ -782,6 +789,7 @@ impl ReviewApp {
             in_memory,
             approved,
             was_solved,
+            notes_changed,
             trimmed_note: trimmed,
             regions: &regions,
             rendered: &rendered,
@@ -813,47 +821,17 @@ impl ReviewApp {
         } else {
             refresh_view_document(&mut self.views[idx]);
         }
-        if matches!(commit.outcome, NoteOutcome::Appended { .. }) {
-            self.editor = TextBuffer::new();
-            self.note_baseline.clear();
+        if matches!(commit.outcome, NoteOutcome::Saved { .. }) {
+            let baseline = trimmed.to_string();
+            self.editor = TextBuffer::from_text(&baseline);
+            self.note_baseline = baseline.clone();
             if let Some(s) = self.sessions.get_mut(idx) {
-                s.note = TextBuffer::new();
-                s.note_baseline.clear();
+                s.note = self.editor.clone();
+                s.note_baseline = baseline;
             }
         }
         self.refresh_current_document();
         Ok(commit.outcome)
-    }
-
-    /// Clear the note editor after a successful save, leaving the user on the
-    /// current item.
-    #[cfg(test)]
-    fn mark_note_saved(&mut self) {
-        self.editor = TextBuffer::new();
-        self.note_baseline.clear();
-        if let Some(session) = self.sessions.get_mut(self.index) {
-            session.note = TextBuffer::new();
-            session.note_baseline.clear();
-        }
-    }
-
-    /// Rebuild the document pane after a note is appended and scroll it to the
-    /// bottom so the newly saved note is visible immediately.
-    #[cfg(test)]
-    fn refresh_document_after_save(&mut self) {
-        refresh_view_document(self.current_mut());
-        let editor_rect = self.editor_rect();
-        if let Some(rect) = self.document_rect(editor_rect.y) {
-            let inner = rect.inner();
-            let lines = wrap_text(&self.current().document, inner.width as usize);
-            let max_scroll = lines.len().saturating_sub(inner.height as usize);
-            self.document_scroll = max_scroll;
-        } else {
-            self.document_scroll = 0;
-        }
-        if let Some(session) = self.sessions.get_mut(self.index) {
-            session.document_scroll = self.document_scroll;
-        }
     }
 
     fn apply_saved_note(&mut self, delete: bool) -> Action {
@@ -873,6 +851,14 @@ impl ReviewApp {
                     view.has_persisted_note = replaced;
                 }
                 if replaced {
+                    let baseline = self.editor.text().trim_end().to_string();
+                    self.editor = TextBuffer::from_text(&baseline);
+                    self.note_baseline = baseline.clone();
+                    if let Some(session) = self.sessions.get_mut(self.index) {
+                        session.note = self.editor.clone();
+                        session.note_baseline = baseline;
+                    }
+                } else {
                     self.editor = TextBuffer::new();
                     self.note_baseline.clear();
                     if let Some(session) = self.sessions.get_mut(self.index) {
@@ -939,7 +925,8 @@ impl ReviewApp {
         self.after_pane = None;
         self.quit_prompt = false;
         self.confirm_prompt = None;
-        self.context_overlay = false;
+        self.help_open = false;
+        self.help_scroll = 0;
         self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
@@ -1007,15 +994,12 @@ impl ReviewApp {
             .saturating_add(1);
         view.undo_stack.clear();
         refresh_view_document(view);
-        let max_scroll = self.document_max_scroll();
-        self.document_scroll = self.document_scroll.min(max_scroll);
         self.alternate_reference = false;
         self.selected_golden_region = None;
         self.pan = (0, 0);
         if let Some(session) = self.sessions.get_mut(self.index) {
             session.alternate_reference = false;
             session.selected_region = None;
-            session.document_scroll = self.document_scroll;
             session.pan = (0, 0);
         }
         Ok(())
@@ -1613,7 +1597,8 @@ impl ReviewApp {
         self.message_level = MessageLevel::Info;
         self.quit_prompt = false;
         self.confirm_prompt = None;
-        self.context_overlay = false;
+        self.help_open = false;
+        self.help_scroll = 0;
         self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
@@ -1712,6 +1697,18 @@ impl ReviewApp {
                 }
                 Action::Redraw
             }
+            InputEvent::Mouse(mouse)
+                if matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown) =>
+            {
+                let count = self.queue_filtered_indices(modal.filter).len();
+                if count > 0 {
+                    let delta = if mouse.kind == MouseKind::WheelUp { -1 } else { 1 };
+                    modal.selected =
+                        (modal.selected as i32 + delta).clamp(0, count as i32 - 1) as usize;
+                }
+                self.queue_overlay = Some(modal);
+                Action::Redraw
+            }
             _ => {
                 self.queue_overlay = Some(modal);
                 Action::Redraw
@@ -1719,37 +1716,65 @@ impl ReviewApp {
         }
     }
 
-    fn controls_lines(&self) -> Vec<String> {
-        keymap::controls_lines(
+    fn hint_lines(&self) -> Vec<String> {
+        let mut lines = keymap::contextual_lines(
             self.term_width,
-            self.focus == Focus::Image,
+            self.focus,
             self.create_good,
-        )
+            self.sidebar_open,
+        );
+        // Reserve the tallest focus hint strip so switching focus never jumps
+        // the sidebar/pane geometry under the mouse.
+        let max_lines = [Focus::Editor, Focus::Image, Focus::Regions, Focus::Queue, Focus::Llm]
+            .iter()
+            .map(|focus| {
+                keymap::contextual_lines(
+                    self.term_width,
+                    *focus,
+                    self.create_good,
+                    self.sidebar_open,
+                )
+                .len()
+            })
+            .max()
+            .unwrap_or(1);
+        while lines.len() < max_lines {
+            lines.push(String::new());
+        }
+        lines
     }
 
-    fn editor_rect(&self) -> Rect {
-        let controls_height = self.controls_lines().len() as u16;
-        let max_height = self.term_height.saturating_sub(controls_height + 1);
-        let height = (self.term_height / 3).clamp(4, 12).min(max_height);
-        Rect {
-            x: 0,
-            y: self
-                .term_height
-                .saturating_sub(controls_height + 1 + height),
-            width: self.term_width,
-            height,
+    fn status_height(&self) -> u16 {
+        if self.message.is_some()
+            && matches!(self.message_level, MessageLevel::Warning | MessageLevel::Error)
+        {
+            2
+        } else {
+            1
         }
     }
 
-    /// The issue-document column on the right, or `None` when the terminal is
-    /// too narrow (the pictures then get the full width).
-    fn document_rect(&self, editor_top: u16) -> Option<Rect> {
-        if self.term_width < 80 || self.current().document.is_empty() {
+    fn main_bottom(&self) -> u16 {
+        let hints = self.hint_lines().len() as u16;
+        self.term_height.saturating_sub(hints + self.status_height())
+    }
+
+    /// Collapsible right-hand sidebar. It is omitted on terminals too small to
+    /// keep at least 40 columns for the image evidence.
+    fn sidebar_rect(&self) -> Option<Rect> {
+        if !self.sidebar_open || self.term_width < 64 {
             return None;
         }
         let width = (self.term_width / 3).clamp(24, 60);
-        let height = editor_top.saturating_sub(1);
-        if height < 3 || self.term_width - width < 40 {
+        if self.term_width.saturating_sub(width) < 40 {
+            return None;
+        }
+        let main_bottom = self.main_bottom();
+        if main_bottom <= 1 {
+            return None;
+        }
+        let height = main_bottom.saturating_sub(1);
+        if height < 12 {
             return None;
         }
         Some(Rect {
@@ -1760,23 +1785,187 @@ impl ReviewApp {
         })
     }
 
-    fn context_overlay_rect(&self) -> Rect {
-        let controls_height = self.controls_lines().len() as u16;
-        let bottom = self
-            .term_height
-            .saturating_sub(controls_height.saturating_add(2));
-        let width = self
-            .term_width
-            .saturating_sub(4)
-            .clamp(24, 100)
-            .min(self.term_width.saturating_sub(2))
-            .max(1);
-        let height = bottom.saturating_sub(1).clamp(6, 40).max(1);
-        Rect {
-            x: self.term_width.saturating_sub(width) / 2,
-            y: 1,
-            width,
-            height,
+    fn sidebar_panes(&self) -> Option<SidebarPanes> {
+        let rect = self.sidebar_rect()?;
+        let mut regions_h = if self.current().golden_regions.is_empty() {
+            3
+        } else {
+            (self.current().golden_regions.len() as u16 + 2).clamp(3, 6)
+        };
+        let mut queue_h = 5u16;
+        let mut llm_h = if self.current().analysis_expanded && !self.current().analysis.trim().is_empty() {
+            7
+        } else {
+            4
+        };
+        let max_others = rect.height.saturating_sub(4);
+        while regions_h + queue_h + llm_h > max_others
+            && (regions_h > 3 || queue_h > 3 || llm_h > 3)
+        {
+            if llm_h > 3 && llm_h >= queue_h && llm_h >= regions_h {
+                llm_h -= 1;
+            } else if queue_h > 3 && queue_h >= regions_h {
+                queue_h -= 1;
+            } else if regions_h > 3 {
+                regions_h -= 1;
+            } else {
+                break;
+            }
+        }
+        let notes_h = rect.height.saturating_sub(regions_h + queue_h + llm_h);
+        let x = rect.x;
+        let width = rect.width;
+        let y0 = rect.y;
+        let notes = Rect { x, y: y0, width, height: notes_h };
+        let regions = Rect { x, y: y0 + notes_h, width, height: regions_h };
+        let queue = Rect { x, y: y0 + notes_h + regions_h, width, height: queue_h };
+        let llm = Rect { x, y: y0 + notes_h + regions_h + queue_h, width, height: llm_h };
+        Some(SidebarPanes { notes, regions, queue, llm })
+    }
+
+    fn sidebar_pane_rect(&self, pane: Focus) -> Option<Rect> {
+        let panes = self.sidebar_panes()?;
+        Some(match pane {
+            Focus::Editor => panes.notes,
+            Focus::Regions => panes.regions,
+            Focus::Queue => panes.queue,
+            Focus::Llm => panes.llm,
+            Focus::Image => return None,
+        })
+    }
+
+    fn notes_rect(&self) -> Option<Rect> {
+        self.sidebar_pane_rect(Focus::Editor)
+    }
+
+    fn sidebar_pane_at(&self, pos_x: u16, pos_y: u16) -> Option<Focus> {
+        let panes = self.sidebar_panes()?;
+        for (focus, rect) in [
+            (Focus::Editor, panes.notes),
+            (Focus::Regions, panes.regions),
+            (Focus::Queue, panes.queue),
+            (Focus::Llm, panes.llm),
+        ] {
+            if rect.contains(pos_x, pos_y) {
+                return Some(focus);
+            }
+        }
+        None
+    }
+
+    fn llm_lines(&self, width: usize) -> Vec<String> {
+        let analysis = &self.current().analysis;
+        if analysis.trim().is_empty() {
+            return vec!["(no llm notes)".to_string()];
+        }
+        if !self.current().analysis_expanded {
+            return vec![format!(
+                "({} lines hidden — ^a to show)",
+                analysis.lines().count()
+            )];
+        }
+        let width = width.max(1);
+        let mut lines = Vec::new();
+        for raw in analysis.lines() {
+            if raw.trim().is_empty() {
+                lines.push(String::new());
+            } else {
+                lines.extend(wrap_text(raw, width));
+            }
+        }
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines
+    }
+
+    fn scroll_pane(&mut self, pane: Focus, delta: i32) {
+        let Some(rect) = self.sidebar_pane_rect(pane) else {
+            return;
+        };
+        let inner = rect.inner();
+        let inner_h = inner.height.max(1) as usize;
+        match pane {
+            Focus::Regions => {
+                let lines = self.current().golden_regions.len().max(1);
+                let max = lines.saturating_sub(inner_h);
+                self.regions_scroll =
+                    (self.regions_scroll as i32 + delta).clamp(0, max as i32) as usize;
+                if let Some(session) = self.sessions.get_mut(self.index) {
+                    session.regions_scroll = self.regions_scroll;
+                }
+            }
+            Focus::Queue => {
+                let lines = self.views.len().max(1);
+                let max = lines.saturating_sub(inner_h);
+                self.queue_scroll =
+                    (self.queue_scroll as i32 + delta).clamp(0, max as i32) as usize;
+                if let Some(session) = self.sessions.get_mut(self.index) {
+                    session.queue_scroll = self.queue_scroll;
+                }
+            }
+            Focus::Llm => {
+                let lines = self.llm_lines(inner.width as usize).len();
+                let max = lines.saturating_sub(inner_h);
+                self.llm_scroll =
+                    (self.llm_scroll as i32 + delta).clamp(0, max as i32) as usize;
+                if let Some(session) = self.sessions.get_mut(self.index) {
+                    session.llm_scroll = self.llm_scroll;
+                }
+            }
+            Focus::Editor | Focus::Image => {}
+        }
+    }
+
+    fn clamp_sidebar_scrolls(&mut self) {
+        for pane in [Focus::Regions, Focus::Queue, Focus::Llm] {
+            self.scroll_pane(pane, 0);
+        }
+    }
+
+    fn scroll_focused_pane(&mut self, direction: i32, page: bool) -> Action {
+        match self.focus {
+            Focus::Image => Action::None,
+            Focus::Editor => {
+                let Some(rect) = self.notes_rect() else {
+                    return Action::None;
+                };
+                let width = rect.inner().width as usize;
+                let steps = if page {
+                    rect.inner().height.max(1) as usize
+                } else {
+                    1
+                };
+                let key = if direction < 0 { Key::Up } else { Key::Down };
+                let mut changed = false;
+                for _ in 0..steps {
+                    if review_ui::edit_buffer_with_width(
+                        &mut self.editor,
+                        &termion::event::Event::Key(key),
+                        Some(width),
+                    ) {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    Action::Redraw
+                } else {
+                    Action::None
+                }
+            }
+            pane => {
+                let inner_h = self
+                    .sidebar_pane_rect(pane)
+                    .map(|rect| rect.inner().height.max(1) as i32)
+                    .unwrap_or(1);
+                let delta = if page {
+                    direction * inner_h.saturating_sub(1).max(1)
+                } else {
+                    direction * 3
+                };
+                self.scroll_pane(pane, delta);
+                Action::Redraw
+            }
         }
     }
 
@@ -1785,58 +1974,6 @@ impl ReviewApp {
         self.term_height = term_height;
         self.last.clear();
         self.dirty = true;
-    }
-
-    fn wrapped_document_lines(&mut self, width: usize) -> Vec<DocumentLine> {
-        let width = width.max(1);
-        if let Some((index, cached_width, text, lines)) = &self.document_cache {
-            if *index == self.index
-                && *cached_width == width
-                && *text == self.current().document
-            {
-                return lines.clone();
-            }
-        }
-        let document = self.current().document.clone();
-        let source_lines = if self.current().document_lines.is_empty() && !document.is_empty() {
-            document
-                .lines()
-                .map(|text| DocumentLine {
-                    text: text.to_string(),
-                    style: DocStyle::Normal,
-                })
-                .collect()
-        } else {
-            self.current().document_lines.clone()
-        };
-        let lines = wrap_document_lines(&source_lines, width);
-        self.document_cache = Some((self.index, width, document, lines.clone()));
-        lines
-    }
-
-    fn document_max_scroll(&mut self) -> usize {
-        let rect = if self.context_overlay {
-            Some(self.context_overlay_rect())
-        } else {
-            let editor_rect = self.editor_rect();
-            self.document_rect(editor_rect.y)
-        };
-        let Some(rect) = rect else {
-            return 0;
-        };
-        let inner = rect.inner();
-        if inner.width == 0 || inner.height == 0 {
-            return 0;
-        }
-        let lines = self.wrapped_document_lines(inner.width as usize);
-        lines.len().saturating_sub(inner.height as usize)
-    }
-
-    fn scroll_document(&mut self, pages: i32) {
-        let page = (self.term_height as i32 / 2).max(1);
-        let max_scroll = self.document_max_scroll() as i32;
-        let next = (self.document_scroll as i32 + pages * page).clamp(0, max_scroll);
-        self.document_scroll = next as usize;
     }
 
     fn handle_event(&mut self, event: impl Into<InputEvent>) -> Action {
@@ -1908,20 +2045,44 @@ impl ReviewApp {
             }
             return Action::Redraw;
         }
-        if self.context_overlay {
+        if self.help_open {
             match event {
-                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c'))
-                | InputEvent::Key(Key::Ctrl('v')) => {
-                    self.context_overlay = false;
-                    self.notify("context closed", MessageLevel::Info);
+                InputEvent::Key(Key::Esc)
+                | InputEvent::Key(Key::Ctrl('c'))
+                | InputEvent::Key(Key::Char('?')) => {
+                    self.help_open = false;
+                    self.notify("help closed", MessageLevel::Info);
                     return Action::Redraw;
                 }
                 InputEvent::Key(Key::PageUp) => {
-                    self.scroll_document(-1);
+                    self.help_scroll = self.help_scroll.saturating_sub(8);
                     return Action::Redraw;
                 }
                 InputEvent::Key(Key::PageDown) => {
-                    self.scroll_document(1);
+                    self.help_scroll = self.help_scroll.saturating_add(8);
+                    return Action::Redraw;
+                }
+                InputEvent::Key(Key::Up) => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                    return Action::Redraw;
+                }
+                InputEvent::Key(Key::Down) => {
+                    self.help_scroll = self.help_scroll.saturating_add(1);
+                    return Action::Redraw;
+                }
+                InputEvent::Key(Key::Home) => {
+                    self.help_scroll = 0;
+                    return Action::Redraw;
+                }
+                InputEvent::Key(Key::End) => {
+                    self.help_scroll = usize::MAX / 2;
+                    return Action::Redraw;
+                }
+                InputEvent::Mouse(mouse)
+                    if matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown) =>
+                {
+                    let delta = if mouse.kind == MouseKind::WheelUp { -3 } else { 3 };
+                    self.help_scroll = (self.help_scroll as i32 + delta).max(0) as usize;
                     return Action::Redraw;
                 }
                 _ => return Action::None,
@@ -1993,22 +2154,79 @@ impl ReviewApp {
             }
         }
         if let InputEvent::Mouse(mouse) = event {
+            let pos_x = mouse.x.saturating_sub(1);
+            let pos_y = mouse.y.saturating_sub(1);
+            let over_sidebar = self.sidebar_pane_at(pos_x, pos_y);
+            if matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown) {
+                if let Some(pane) = over_sidebar {
+                    let delta = if mouse.kind == MouseKind::WheelUp { -3 } else { 3 };
+                    if pane == Focus::Editor {
+                        if self.focus != Focus::Editor {
+                            return Action::None;
+                        }
+                        let width = self
+                            .notes_rect()
+                            .map(|rect| rect.inner().width as usize)
+                            .unwrap_or(self.term_width.max(1) as usize);
+                        let key = if mouse.kind == MouseKind::WheelUp {
+                            Key::Up
+                        } else {
+                            Key::Down
+                        };
+                        for _ in 0..3 {
+                            review_ui::edit_buffer_with_width(
+                                &mut self.editor,
+                                &termion::event::Event::Key(key),
+                                Some(width),
+                            );
+                        }
+                        return Action::Redraw;
+                    }
+                    self.scroll_pane(pane, delta);
+                    return Action::Redraw;
+                }
+                return Action::None;
+            }
             if mouse.kind == MouseKind::Press && mouse.button == Some(MouseButton::Left) {
-                let editor = self.editor_rect();
-                let pos_x = mouse.x.saturating_sub(1);
-                let pos_y = mouse.y.saturating_sub(1);
-                if editor.contains(pos_x, pos_y) {
-                    self.focus = Focus::Editor;
-                    let inner = editor.inner();
-                    let click_col = pos_x.saturating_sub(inner.x as u16) as usize;
-                    let click_row = pos_y.saturating_sub(inner.y as u16) as usize;
-                    review_ui::editor_click_cursor(
-                        &mut self.editor,
-                        inner.width as usize,
-                        inner.height as usize,
-                        click_col,
-                        click_row,
-                    );
+                if let Some(pane) = over_sidebar {
+                    self.focus = pane;
+                    match pane {
+                        Focus::Editor => {
+                            if let Some(rect) = self.sidebar_pane_rect(Focus::Editor) {
+                                let inner = rect.inner();
+                                let click_col = pos_x.saturating_sub(inner.x) as usize;
+                                let click_row = pos_y.saturating_sub(inner.y) as usize;
+                                review_ui::editor_click_cursor(
+                                    &mut self.editor,
+                                    inner.width as usize,
+                                    inner.height as usize,
+                                    click_col,
+                                    click_row,
+                                );
+                            }
+                        }
+                        Focus::Regions => {
+                            if let Some(rect) = self.sidebar_pane_rect(Focus::Regions) {
+                                let inner = rect.inner();
+                                let row = pos_y.saturating_sub(inner.y) as usize
+                                    + self.regions_scroll;
+                                if row < self.current().golden_regions.len() {
+                                    self.selected_golden_region = Some(row);
+                                }
+                            }
+                        }
+                        Focus::Queue => {
+                            if let Some(rect) = self.sidebar_pane_rect(Focus::Queue) {
+                                let inner = rect.inner();
+                                let row = pos_y.saturating_sub(inner.y) as usize
+                                    + self.queue_scroll;
+                                if row < self.views.len() {
+                                    self.jump_to(row);
+                                }
+                            }
+                        }
+                        Focus::Llm | Focus::Image => {}
+                    }
                     return Action::Redraw;
                 }
             }
@@ -2028,18 +2246,62 @@ impl ReviewApp {
         if let Some(command) = keymap::command_for_event(&event, self.focus == Focus::Image) {
             return self.dispatch_command(command);
         }
-        if self.focus == Focus::Image {
-            return Action::None;
-        }
-        let inner_width = self.editor_rect().inner().width as usize;
         let InputEvent::Key(key) = event else {
             return Action::None;
         };
-        let key_event = termion::event::Event::Key(key);
-        if review_ui::edit_buffer_with_width(&mut self.editor, &key_event, Some(inner_width)) {
-            Action::Redraw
-        } else {
-            Action::None
+        match self.focus {
+            Focus::Image => Action::None,
+            Focus::Editor => {
+                let width = self
+                    .notes_rect()
+                    .map(|rect| rect.inner().width as usize)
+                    .unwrap_or(self.term_width.max(1) as usize);
+                let key_event = termion::event::Event::Key(key);
+                if review_ui::edit_buffer_with_width(&mut self.editor, &key_event, Some(width)) {
+                    Action::Redraw
+                } else {
+                    Action::None
+                }
+            }
+            Focus::Regions => match key {
+                Key::Up | Key::Char('k') => {
+                    self.cycle_region_selection(-1);
+                    Action::Redraw
+                }
+                Key::Down | Key::Char('j') => {
+                    self.cycle_region_selection(1);
+                    Action::Redraw
+                }
+                Key::Char('x') | Key::Delete | Key::Backspace => {
+                    self.dispatch_command(keymap::Command::DeleteRegion)
+                }
+                Key::Char('u') => self.dispatch_command(keymap::Command::Undo),
+                Key::Char('[') => self.dispatch_command(keymap::Command::CyclePrev),
+                Key::Char(']') => self.dispatch_command(keymap::Command::CycleNext),
+                _ => Action::None,
+            },
+            Focus::Queue => match key {
+                Key::Up | Key::Char('k') => {
+                    self.scroll_pane(Focus::Queue, -1);
+                    Action::Redraw
+                }
+                Key::Down | Key::Char('j') => {
+                    self.scroll_pane(Focus::Queue, 1);
+                    Action::Redraw
+                }
+                _ => Action::None,
+            },
+            Focus::Llm => match key {
+                Key::Up | Key::Char('k') => {
+                    self.scroll_pane(Focus::Llm, -1);
+                    Action::Redraw
+                }
+                Key::Down | Key::Char('j') => {
+                    self.scroll_pane(Focus::Llm, 1);
+                    Action::Redraw
+                }
+                _ => Action::None,
+            },
         }
     }
 
@@ -2053,24 +2315,37 @@ impl ReviewApp {
             Command::ReplaceSavedNote => {
                 if !self.current().has_persisted_note {
                     self.notify(
-                        "no saved note to replace/delete; ^s saves this draft as an appended note",
+                        "no saved note to replace/delete; edit the notes pane and ^s to save",
                         MessageLevel::Warning,
                     );
                     return Action::Redraw;
                 }
-                let delete = self.editor.text().trim().is_empty();
+                let current = self.editor.text();
+                let delete = current.trim().is_empty()
+                    || current.trim_end() == self.note_baseline.trim_end();
                 self.confirm_prompt = Some(ConfirmPrompt::ReplaceSavedNote { delete });
                 Action::Redraw
             }
-            Command::ToggleContext => {
-                self.context_overlay = !self.context_overlay;
-                self.notify(
-                    format!(
-                        "context overlay {}",
-                        if self.context_overlay { "on" } else { "off" }
-                    ),
-                    MessageLevel::Info,
-                );
+            Command::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                if !self.sidebar_open && self.focus.is_sidebar() {
+                    self.focus = Focus::Image;
+                } else if self.sidebar_open && self.focus == Focus::Image {
+                    self.focus = Focus::Editor;
+                }
+                let message = if !self.sidebar_open {
+                    "sidebar collapsed".to_string()
+                } else if self.sidebar_rect().is_some() {
+                    "sidebar opened".to_string()
+                } else {
+                    "sidebar cannot open: terminal is too narrow".to_string()
+                };
+                self.notify(message, MessageLevel::Info);
+                Action::Redraw
+            }
+            Command::ToggleHelp => {
+                self.help_open = !self.help_open;
+                self.help_scroll = 0;
                 Action::Redraw
             }
             Command::Quit => {
@@ -2141,20 +2416,14 @@ impl ReviewApp {
             Command::NewSelf => self.create_self_snapshot(),
             Command::ClearDraft => {
                 self.discard_current_edits();
-                self.notify("cleared in-memory draft edits", MessageLevel::Info);
+                self.notify("reverted unsaved draft edits", MessageLevel::Info);
                 Action::Redraw
             }
             Command::Focus => {
-                self.focus = if self.focus == Focus::Editor {
-                    Focus::Image
-                } else {
-                    Focus::Editor
-                };
+                let sidebar_visible = self.sidebar_rect().is_some();
+                self.focus = self.focus.next(sidebar_visible);
                 self.notify(
-                    match self.focus {
-                        Focus::Editor => "focus: snapshot note editor",
-                        Focus::Image => "focus: image/regions",
-                    },
+                    format!("focus: {}", self.focus_label()),
                     MessageLevel::Info,
                 );
                 Action::Redraw
@@ -2207,14 +2476,8 @@ impl ReviewApp {
                 Action::Redraw
             }
             Command::Undo => self.undo_region_edit(),
-            Command::PageUp => {
-                self.scroll_document(-1);
-                Action::Redraw
-            }
-            Command::PageDown => {
-                self.scroll_document(1);
-                Action::Redraw
-            }
+            Command::PageUp => self.scroll_focused_pane(-1, true),
+            Command::PageDown => self.scroll_focused_pane(1, true),
             Command::ToggleAnalysis => {
                 let expanded = !self.current().analysis_expanded;
                 self.current_mut().analysis_expanded = expanded;
@@ -2235,7 +2498,7 @@ impl ReviewApp {
     fn format_save_message(&self, outcome: &NoteOutcome) -> String {
         let view = self.current();
         let note = match outcome {
-            NoteOutcome::Appended { chars, .. } => format!("{chars}-char note"),
+            NoteOutcome::Saved { chars, .. } => format!("{chars}-char note"),
             NoteOutcome::Skipped { .. } => "no note".to_string(),
         };
         let destination = if view.solved {
@@ -2338,9 +2601,12 @@ impl ReviewApp {
             }
         }
 
-        let editor_rect = self.editor_rect();
-        let document_rect = self.document_rect(editor_rect.y);
-        let left_width = document_rect.map_or(self.term_width, |rect| rect.x);
+        let hint_lines = self.hint_lines();
+        let hints_height = hint_lines.len() as u16;
+        let main_bottom = self.main_bottom();
+        let sidebar = self.sidebar_rect();
+        let left_width = sidebar.map_or(self.term_width, |rect| rect.x);
+        self.clamp_sidebar_scrolls();
 
         let metrics = self.current_metrics();
         let title = self.title_for(&metrics);
@@ -2362,7 +2628,6 @@ impl ReviewApp {
             ),
             _ => (None, false),
         };
-        let _ = drag_good;
         let drag_focus_override = match self.gesture {
             Some(Gesture::Region(RegionDrag::Move { index, original, .. }))
             | Some(Gesture::Region(RegionDrag::Resize { index, original, .. })) => {
@@ -2377,7 +2642,7 @@ impl ReviewApp {
             let frame_width = reference.buffer.len();
             let frame_height = reference.buffer.first().map_or(0, Vec::len);
             let region_cols = left_width as usize;
-            let rows = editor_rect.y.saturating_sub(2) as usize;
+            let rows = main_bottom.saturating_sub(2) as usize;
             let show_diff = metrics.breakdown.total() > 0;
             let candidate_pane = if view.solved
                 && reference.kind == ReferenceKind::Approved
@@ -2402,10 +2667,6 @@ impl ReviewApp {
                 frame_height,
                 pane_count,
             );
-            // Keep the crop anchored during an active region drag so the
-            // pointer keeps mapping to the same screen squares as the region
-            // resizes/moves; recomputing focus from live bounds shifts the view
-            // under the cursor mid-drag.
             let focus = match drag_focus_override {
                 Some((index, original)) => {
                     let mut regions = view.golden_regions.clone();
@@ -2461,6 +2722,7 @@ impl ReviewApp {
                 }
                 current_pane_index = panes.len();
                 panes.push(("current".to_string(), build(&view.after)));
+                let off_view = off_crop_diff_count(reference.buffer, &view.after, &crop);
                 let diff_label = if metrics.breakdown.ignored > 0 {
                     format!(
                         "diff g{} k{} i{}",
@@ -2471,6 +2733,11 @@ impl ReviewApp {
                         "diff g{} k{}",
                         metrics.breakdown.gated, metrics.breakdown.known_bad
                     )
+                };
+                let diff_label = if off_view > 0 {
+                    format!("{diff_label} (+{off_view} off-view)")
+                } else {
+                    diff_label
                 };
                 panes.push((
                     diff_label,
@@ -2504,8 +2771,6 @@ impl ReviewApp {
             height: pane_height,
         });
 
-        // Separator borders between panes. Draw them before labels so stacked
-        // pane labels (which sit on the separator row) remain visible.
         let sep_fg = DOC_BORDER;
         let sep_bg = RGB8::new(8, 8, 16);
         let side_by_side = origins.len() > 1 && origins[1].1 == origins[0].1;
@@ -2514,7 +2779,7 @@ impl ReviewApp {
                 for i in 0..origins.len().saturating_sub(1) {
                     let x = origins[i].0 + pane_width as u16;
                     let y0 = 2;
-                    let y1 = (origins[i].1 + pane_height as u16).min(editor_rect.y);
+                    let y1 = (origins[i].1 + pane_height as u16).min(main_bottom);
                     for y in y0..y1 {
                         cells.insert((x, y), Glyph::new('│', sep_fg, sep_bg));
                     }
@@ -2522,7 +2787,7 @@ impl ReviewApp {
             } else {
                 for i in 0..origins.len().saturating_sub(1) {
                     let y = origins[i].1 + pane_height as u16;
-                    if y >= editor_rect.y {
+                    if y >= main_bottom {
                         continue;
                     }
                     for x in 0..left_width.min(self.term_width) {
@@ -2538,7 +2803,7 @@ impl ReviewApp {
             } else {
                 left_width.saturating_sub(origin.0)
             };
-            self.put_pane_label(&mut cells, label, *origin, label_width, left_width, editor_rect.y);
+            self.put_pane_label(&mut cells, label, *origin, label_width, left_width, main_bottom);
             self.put_pane(
                 &mut cells,
                 pane,
@@ -2546,47 +2811,40 @@ impl ReviewApp {
                 pane_width,
                 pane_height,
                 left_width,
-                editor_rect.y,
+                main_bottom,
             );
         }
 
-        if let Some(rect) = document_rect {
-            let lines = self.wrapped_document_lines(rect.inner().width as usize);
-            self.draw_document(&mut cells, rect, &lines);
+        if sidebar.is_some() {
+            self.draw_sidebar(&mut cells);
         }
 
-        let editor_label = if self.focus == Focus::Editor {
-            " snapshot note [editing] (Tab image, ^s append to notes.md) "
-        } else {
-            " snapshot note (Tab to edit) "
-        };
-        review_ui::draw_editor_pane_with_focus(
-            &mut cells,
-            editor_rect,
-            &self.editor,
-            editor_label,
-            EDITOR_COLORS,
-            self.focus == Focus::Editor,
-        );
-        if self.focus == Focus::Editor {
-            for origin in &origins {
-                dim_cells_rect(
-                    &mut cells,
-                    origin.0,
-                    origin.1,
-                    pane_width.min(left_width.saturating_sub(origin.0) as usize) as u16,
-                    pane_height.min(editor_rect.y.saturating_sub(origin.1) as usize) as u16,
-                );
+        if self.focus == Focus::Image {
+            if let Some(rect) = sidebar {
+                dim_cells_rect(&mut cells, rect.x, rect.y, rect.width, rect.height);
             }
         } else {
             dim_cells_rect(
                 &mut cells,
-                editor_rect.x,
-                editor_rect.y,
-                editor_rect.width,
-                editor_rect.height,
+                0,
+                1,
+                left_width.min(self.term_width),
+                main_bottom.saturating_sub(1),
             );
+            if let Some(panes) = self.sidebar_panes() {
+                for (pane, rect) in [
+                    (Focus::Editor, panes.notes),
+                    (Focus::Regions, panes.regions),
+                    (Focus::Queue, panes.queue),
+                    (Focus::Llm, panes.llm),
+                ] {
+                    if pane != self.focus {
+                        dim_cells_rect(&mut cells, rect.x, rect.y, rect.width, rect.height);
+                    }
+                }
+            }
         }
+
         let selected_detail = self.selected_golden_region.and_then(|index| {
             self.current().golden_regions.get(index).map(|region| {
                 format!(
@@ -2605,10 +2863,10 @@ impl ReviewApp {
         } else if metrics.breakdown.total() == 0
             && self.current().golden_regions.is_empty()
             && !self.current().has_persisted_note
-            && !self.current().document.contains("=== LLM ANALYSIS")
+            && self.current().analysis.trim().is_empty()
             && !self.note_dirty()
         {
-            "no visual difference — ^v context, Tab add note, ^s save, ^x delete".to_string()
+            "no visual difference — type notes, drag regions, ^s save, ? help".to_string()
         } else if self.overlay_on {
             "legend: red bad region  green good region  cyan drag  yellow selected"
                 .to_string()
@@ -2626,24 +2884,35 @@ impl ReviewApp {
             MessageLevel::Warning => (RGB8::new(255, 225, 140), RGB8::new(50, 35, 0)),
             MessageLevel::Error => (RGB8::new(255, 180, 180), RGB8::new(60, 10, 10)),
         };
-        let controls_lines = self.controls_lines();
-        let controls_height = controls_lines.len() as u16;
-        let notification_row = self.term_height.saturating_sub(controls_height + 1);
-        self.put_line(
-            &mut cells,
-            notification_row,
-            &format!(" {notification}"),
-            if self.message.is_some() { note_fg } else { DOC_FG },
-            if self.message.is_some() { note_bg } else { DOC_BG },
-        );
-        let controls_start = self.term_height.saturating_sub(controls_height);
-        let focus_bg = if self.focus == Focus::Image {
-            RGB8::new(20, 46, 70)
+        let status_height = self.status_height();
+        let status_lines: Vec<String> = if status_height > 1 {
+            wrap_text(&notification, self.term_width.saturating_sub(1).max(1) as usize)
+                .into_iter()
+                .take(status_height as usize)
+                .collect()
         } else {
-            RGB8::new(70, 44, 16)
+            vec![notification]
         };
-        for (row_offset, line) in controls_lines.iter().enumerate() {
-            let row = controls_start.saturating_add(row_offset as u16);
+        for (offset, line) in status_lines.iter().enumerate() {
+            let row = main_bottom.saturating_add(offset as u16);
+            self.put_line(
+                &mut cells,
+                row,
+                &format!(" {line}"),
+                if self.message.is_some() { note_fg } else { DOC_FG },
+                if self.message.is_some() { note_bg } else { DOC_BG },
+            );
+        }
+        let hints_start = self.term_height.saturating_sub(hints_height);
+        let focus_bg = match self.focus {
+            Focus::Image => RGB8::new(20, 46, 70),
+            Focus::Editor => RGB8::new(70, 44, 16),
+            Focus::Regions => RGB8::new(44, 34, 64),
+            Focus::Queue => RGB8::new(28, 48, 44),
+            Focus::Llm => RGB8::new(50, 36, 36),
+        };
+        for (row_offset, line) in hint_lines.iter().enumerate() {
+            let row = hints_start.saturating_add(row_offset as u16);
             self.put_line(
                 &mut cells,
                 row,
@@ -2651,14 +2920,6 @@ impl ReviewApp {
                 HELP_FG,
                 if row_offset == 0 { focus_bg } else { HELP_BG },
             );
-        }
-
-        if self.context_overlay {
-            let rect = self.context_overlay_rect();
-            if rect.width >= 4 && rect.height >= 3 {
-                let lines = self.wrapped_document_lines(rect.inner().width as usize);
-                self.draw_document(&mut cells, rect, &lines);
-            }
         }
 
         if let Some(prompt) = self.confirm_prompt {
@@ -2684,7 +2945,7 @@ impl ReviewApp {
                             "Delete saved note",
                             vec![
                                 format!("Delete the saved note for snapshot #{}?", view.number),
-                                "Current draft is empty; ^d clears only the draft.".to_string(),
+                                "The notes editor is empty; ^d reverts unsaved edits.".to_string(),
                                 "y: delete saved note   Esc: stay".to_string(),
                             ],
                         )
@@ -2692,7 +2953,7 @@ impl ReviewApp {
                         (
                             "Replace saved note",
                             vec![
-                                format!("Replace the saved note for snapshot #{} with the current draft?", view.number),
+                                format!("Replace the saved note for snapshot #{} with the notes editor?", view.number),
                                 "The original note will be overwritten.".to_string(),
                                 "y: replace saved note   Esc: stay".to_string(),
                             ],
@@ -2709,6 +2970,8 @@ impl ReviewApp {
             ui::draw_modal_box(&mut cells, self.term_width, self.term_height, "Quit with unsaved edits", &lines, 76);
         } else if let Some(queue) = self.queue_overlay.clone() {
             self.draw_queue_modal(&mut cells, &queue);
+        } else if self.help_open {
+            self.draw_help_modal(&mut cells);
         }
 
         // Emit changed cells in row-major order, coalescing cursor moves and
@@ -2740,6 +3003,287 @@ impl ReviewApp {
         }
         self.last = cells;
         out.flush().map_err(|error| error.to_string())
+    }
+
+    fn focus_label(&self) -> &'static str {
+        match self.focus {
+            Focus::Editor => "human notes",
+            Focus::Image => "image/regions",
+            Focus::Regions => "regions pane",
+            Focus::Queue => "queue pane",
+            Focus::Llm => "llm notes pane",
+        }
+    }
+
+    fn draw_sidebar_pane_box(
+        &self,
+        cells: &mut HashMap<(u16, u16), Glyph>,
+        rect: Rect,
+        title: &str,
+        focused: bool,
+    ) {
+        if rect.width < 4 || rect.height < 3 {
+            return;
+        }
+        let border = if focused {
+            RGB8::new(255, 220, 120)
+        } else {
+            DOC_BORDER
+        };
+        for row in 0..rect.height {
+            for col in 0..rect.width {
+                let (cx, cy) = (rect.x + col, rect.y + row);
+                let ch = if row == 0 || row == rect.height - 1 {
+                    if col == 0 || col == rect.width - 1 {
+                        '+'
+                    } else {
+                        '-'
+                    }
+                } else if col == 0 || col == rect.width - 1 {
+                    '|'
+                } else {
+                    ' '
+                };
+                let fg = if ch == ' ' { DOC_FG } else { border };
+                cells.insert((cx, cy), Glyph::new(ch, fg, DOC_BG));
+            }
+        }
+        for (i, ch) in format!(" {title} ").chars().enumerate() {
+            let cx = rect.x + 1 + i as u16;
+            if cx >= rect.x + rect.width - 1 {
+                break;
+            }
+            cells.insert((cx, rect.y), Glyph::new(ch, border, DOC_BG));
+        }
+    }
+
+    fn draw_sidebar(&self, cells: &mut HashMap<(u16, u16), Glyph>) {
+        let Some(panes) = self.sidebar_panes() else {
+            return;
+        };
+        let notes_title = if self.focus == Focus::Editor {
+            "human notes [editing]"
+        } else {
+            "human notes"
+        };
+        review_ui::draw_editor_pane_with_focus(
+            cells,
+            panes.notes,
+            &self.editor,
+            notes_title,
+            EDITOR_COLORS,
+            self.focus == Focus::Editor,
+        );
+
+        self.draw_sidebar_pane_box(
+            cells,
+            panes.regions,
+            &format!("regions ({})", self.current().golden_regions.len()),
+            self.focus == Focus::Regions,
+        );
+        if let Some(inner) = self.draw_sidebar_content_lines(
+            cells,
+            panes.regions,
+            self.regions_scroll,
+            self.current()
+                .golden_regions
+                .iter()
+                .enumerate()
+                .map(|(index, region)| {
+                    (
+                        format!(
+                            "#{} {} [{}:{}:{}:{}]",
+                            region.number,
+                            region.status,
+                            region.bounds[0],
+                            region.bounds[1],
+                            region.bounds[2],
+                            region.bounds[3],
+                        ),
+                        if region.status == "good" {
+                            RGB8::new(150, 230, 170)
+                        } else {
+                            RGB8::new(255, 180, 160)
+                        },
+                        Some(index) == self.selected_golden_region,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            "(no regions)",
+        ) {
+            let _ = inner;
+        }
+
+        let queue_lines: Vec<(String, RGB8, bool)> = (0..self.views.len())
+            .map(|index| {
+                let view = &self.views[index];
+                let note_dirty = self
+                    .sessions
+                    .get(index)
+                    .is_some_and(|session| session.note.text() != session.note_baseline)
+                    || (index == self.index && self.note_dirty());
+                let dirty = if view.regions_dirty() || note_dirty { " *" } else { "" };
+                let reviewed = if self.reviewed.get(index).copied().unwrap_or(false) { "*" } else { " " };
+                let marker = if index == self.index { ">" } else { " " };
+                (
+                    format!(
+                        "{marker}{reviewed} {:>4} {} {}{}",
+                        view.number,
+                        if view.solved { "SOLVED" } else { "OPEN" },
+                        if self.index == index { "current" } else { "" },
+                        dirty
+                    )
+                    .trim_end()
+                    .to_string(),
+                    if index == self.index {
+                        RGB8::new(220, 230, 255)
+                    } else {
+                        DOC_FG
+                    },
+                    index == self.index,
+                )
+            })
+            .collect();
+        self.draw_sidebar_pane_box(
+            cells,
+            panes.queue,
+            &format!(
+                "queue ({}/{})",
+                self.index + 1,
+                self.views.len().max(1)
+            ),
+            self.focus == Focus::Queue,
+        );
+        let _ = self.draw_sidebar_content_lines(
+            cells,
+            panes.queue,
+            self.queue_scroll,
+            queue_lines,
+            "(empty queue)",
+        );
+
+        let llm_title = if panes.llm.width >= 36 {
+            "llm notes (not human-approved)"
+        } else {
+            "llm notes (not human)"
+        };
+        self.draw_sidebar_pane_box(
+            cells,
+            panes.llm,
+            llm_title,
+            self.focus == Focus::Llm,
+        );
+        let inner = panes.llm.inner();
+        let llm_lines = self.llm_lines(inner.width as usize);
+        let llm_entries: Vec<(String, RGB8, bool)> = llm_lines
+            .into_iter()
+            .map(|line| (line, RGB8::new(130, 140, 160), false))
+            .collect();
+        let _ = self.draw_sidebar_content_lines(
+            cells,
+            panes.llm,
+            self.llm_scroll,
+            llm_entries,
+            "(no llm notes)",
+        );
+    }
+
+    /// Draw lines clipped/scrolled inside a sidebar pane's inner rectangle.
+    fn draw_sidebar_content_lines(
+        &self,
+        cells: &mut HashMap<(u16, u16), Glyph>,
+        rect: Rect,
+        scroll: usize,
+        lines: Vec<(String, RGB8, bool)>,
+        empty_text: &str,
+    ) -> Option<Rect> {
+        let inner = rect.inner();
+        let width = inner.width as usize;
+        let height = inner.height as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        if lines.is_empty() {
+            ui::put_text_at(
+                cells,
+                self.term_width,
+                self.term_height,
+                inner.x,
+                inner.y,
+                empty_text,
+                RGB8::new(130, 140, 160),
+                DOC_BG,
+                inner.width,
+            );
+            return Some(inner);
+        }
+        for (row, (text, fg, selected)) in lines
+            .iter()
+            .skip(scroll)
+            .take(height)
+            .enumerate()
+        {
+            let y = inner.y + row as u16;
+            let (fg, bg) = if *selected {
+                (
+                    review_ui::REGION_SELECTED_LABEL_FG,
+                    review_ui::REGION_SELECTED_LABEL_BG,
+                )
+            } else {
+                (*fg, DOC_BG)
+            };
+            for x in 0..width {
+                cells.insert((inner.x + x as u16, y), Glyph::new(' ', fg, bg));
+            }
+            ui::put_text_at(
+                cells,
+                self.term_width,
+                self.term_height,
+                inner.x,
+                y,
+                text,
+                fg,
+                bg,
+                inner.width,
+            );
+        }
+        Some(inner)
+    }
+
+    fn draw_help_modal(&mut self, cells: &mut HashMap<(u16, u16), Glyph>) {
+        let main_bottom = self.main_bottom();
+        let max_visible = main_bottom.saturating_sub(4).max(4) as usize;
+        let width = ui::modal_width(self.term_width, 86);
+        let inner_width = width.saturating_sub(2).max(1) as usize;
+        let mut lines = Vec::new();
+        for line in keymap::help_lines() {
+            if line.trim().is_empty() {
+                lines.push(String::new());
+            } else {
+                lines.extend(wrap_text(&line, inner_width));
+            }
+        }
+        let total = lines.len();
+        let max_scroll = total.saturating_sub(max_visible);
+        self.help_scroll = self.help_scroll.min(max_scroll);
+        let start = self.help_scroll;
+        let title = format!(
+            " Help — keys & mouse ({}-{} of {}) — Esc/? closes ",
+            start + 1,
+            (start + max_visible).min(total),
+            total
+        );
+        let visible: Vec<String> = lines.into_iter().skip(start).take(max_visible).collect();
+        let height = (visible.len() as u16 + 3)
+            .min(main_bottom.saturating_sub(1))
+            .max(4);
+        let rect = Rect {
+            x: self.term_width.saturating_sub(width) / 2,
+            y: 1,
+            width,
+            height,
+        };
+        ui::draw_modal_box_at(cells, self.term_width, self.term_height, rect, &title, &visible);
     }
 
     fn queue_entry_line(&self, index: usize) -> String {
@@ -2789,62 +3333,6 @@ impl ReviewApp {
         ui::draw_modal_box(cells, self.term_width, self.term_height, "Review queue", &lines, 86);
     }
 
-    fn draw_document(
-        &self,
-        cells: &mut HashMap<(u16, u16), Glyph>,
-        rect: Rect,
-        lines: &[DocumentLine],
-    ) {
-        if rect.width < 4 || rect.height < 3 {
-            return;
-        }
-        let inner = rect.inner();
-        // Border.
-        for row in 0..rect.height {
-            for col in 0..rect.width {
-                let (cx, cy) = (rect.x + col, rect.y + row);
-                let character = if row == 0 || row == rect.height - 1 {
-                    if col == 0 || col == rect.width - 1 {
-                        '+'
-                    } else {
-                        '-'
-                    }
-                } else if col == 0 || col == rect.width - 1 {
-                    '|'
-                } else {
-                    ' '
-                };
-                let fg = if character == ' ' { DOC_FG } else { DOC_BORDER };
-                cells.insert((cx, cy), Glyph::new(character, fg, DOC_BG));
-            }
-        }
-        for (i, character) in " snapshot context ".chars().enumerate() {
-            let cx = rect.x + 1 + i as u16;
-            if cx >= rect.x + rect.width - 1 {
-                break;
-            }
-            cells.insert((cx, rect.y), Glyph::new(character, DOC_BORDER, DOC_BG));
-        }
-
-        let max_scroll = lines.len().saturating_sub(inner.height as usize);
-        let scroll = self.document_scroll.min(max_scroll);
-        for (row, line) in lines.iter().skip(scroll).take(inner.height as usize).enumerate() {
-            let cy = inner.y + row as u16;
-            let fg = match line.style {
-                DocStyle::Header => RGB8::new(150, 200, 255),
-                DocStyle::Label => RGB8::new(170, 180, 210),
-                DocStyle::Bad => RGB8::new(255, 180, 160),
-                DocStyle::Good => RGB8::new(150, 230, 170),
-                DocStyle::Muted => RGB8::new(130, 140, 160),
-                DocStyle::NoteHeading => RGB8::new(200, 210, 255),
-                DocStyle::Normal => DOC_FG,
-            };
-            for (col, character) in line.text.chars().enumerate().take(inner.width as usize) {
-                cells.insert((inner.x + col as u16, cy), Glyph::new(character, fg, DOC_BG));
-            }
-        }
-    }
-
     #[cfg(test)]
     fn title(&self) -> String {
         let metrics = self.current().metrics(self.alternate_reference);
@@ -2861,10 +3349,7 @@ impl ReviewApp {
             solved: view.solved,
             dirty_note: self.note_dirty(),
             dirty_regions: view.regions_dirty(),
-            focus_image: self.focus == Focus::Image,
             approved_flag: self.current_approved(),
-            overlay_on: self.overlay_on,
-            alternate: self.alternate_reference,
             reference_label: reference.label(),
             metrics,
         })
@@ -3198,8 +3683,7 @@ mod tests {
             next_golden_region_number: 1,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
-            document: String::new(),
-            document_lines: Vec::new(),
+            analysis: String::new(),
             analysis_expanded: false,
             state_revision: 0,
         }
@@ -3241,11 +3725,10 @@ mod tests {
     fn golden_editor_typing_and_backspace_edit_the_note() {
         let dir = temp_dir("editor_backspace");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-        assert_eq!(app.focus, Focus::Image);
-        // Clicking the editor focuses it and places the cursor.
+        assert_eq!(app.focus, Focus::Editor);
         app.term_width = 80;
         app.term_height = 24;
-        let editor = app.editor_rect();
+        let editor = app.notes_rect().expect("sidebar notes pane");
         app.handle_event(Event::Mouse(termion::event::MouseEvent::Press(
             termion::event::MouseButton::Left,
             editor.x + 3,
@@ -3545,16 +4028,14 @@ mod tests {
     }
 
     #[test]
-    fn note_appends_with_a_dated_header_and_preserves_the_original() {
+    fn note_edit_replaces_the_human_description_directly() {
         let dir = temp_dir("note");
         std::fs::write(dir.join("notes.md"), "# Issue 0042\n\noriginal body\n").unwrap();
-        let outcome = save_note(&dir, "0042", "  still wrong on the east side  ").unwrap();
+        let outcome = save_note(&dir, "0042", "  edited body  ").unwrap();
         let text = std::fs::read_to_string(dir.join("notes.md")).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert!(text.contains("original body"));
-        assert!(text.contains("## Appended note ("));
-        assert!(text.contains("still wrong on the east side"));
-        assert!(matches!(outcome, NoteOutcome::Appended { .. }));
+        assert_eq!(text, "  edited body\n");
+        assert!(matches!(outcome, NoteOutcome::Saved { .. }));
     }
 
     #[test]
@@ -3571,32 +4052,31 @@ mod tests {
     }
 
     #[test]
-    fn note_is_skipped_when_issue_md_is_absent() {
+    fn note_save_creates_notes_file_when_absent() {
         let dir = temp_dir("absent");
         let outcome = save_note(&dir, "0042", "a real note").unwrap();
+        let text = std::fs::read_to_string(dir.join("notes.md")).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert!(matches!(outcome, NoteOutcome::Skipped { .. }));
+        assert_eq!(text, "a real note\n");
+        assert!(matches!(outcome, NoteOutcome::Saved { .. }));
     }
 
     #[test]
-    fn saving_note_clears_editor_but_refreshes_document_with_saved_text() {
-        let dir = temp_dir("save_visible");
+    fn loading_a_snapshot_puts_the_human_description_in_the_editor_at_the_end() {
+        let dir = temp_dir("load_note");
         std::fs::write(dir.join("notes.md"), "# Issue 0001\n\noriginal\n").unwrap();
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.term_width = 100;
         app.term_height = 30;
-        for ch in "saved note".chars() {
-            app.handle_event(Event::Key(Key::Char(ch)));
-        }
+        assert_eq!(app.editor.text(), "# Issue 0001\n\noriginal");
+        assert!(!app.note_dirty(), "loaded description must start clean");
+        app.handle_event(Event::Key(Key::Char('!')));
+        assert!(app.editor.text().ends_with("original!"));
         let outcome = save_note(&dir, "0001", &app.editor.text()).unwrap();
-        assert!(matches!(outcome, NoteOutcome::Appended { .. }));
-        app.mark_note_saved();
-        app.refresh_document_after_save();
-        assert_eq!(app.editor.text(), "");
-        assert!(
-            app.current().document.contains("saved note"),
-            "document pane was not refreshed: {}",
-            app.current().document
+        assert!(matches!(outcome, NoteOutcome::Saved { .. }));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes.md")).unwrap(),
+            "# Issue 0001\n\noriginal!\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3653,11 +4133,10 @@ mod tests {
         app.term_width = 200;
         let primary = app.title();
         assert!(primary.contains("ref=approved"), "{primary}");
-        assert!(primary.contains("Δ4"), "{primary}");
+        assert_eq!(app.current_metrics().candidate_delta, Some(4));
         app.handle_event(Event::Key(Key::Ctrl('r')));
         let alternate = app.title();
         assert!(alternate.contains("ref=candidate"), "{alternate}");
-        assert!(alternate.contains("Δ4"), "{alternate}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3895,23 +4374,24 @@ mod tests {
     }
 
     #[test]
-    fn document_scroll_clamps_to_available_lines() {
+    fn sidebar_scroll_clamps_to_available_lines() {
         let dir = temp_dir("scroll_clamp");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.term_width = 100;
         app.term_height = 30;
-        app.current_mut().document = (0..100)
-            .map(|line| format!("line {line}"))
+        app.current_mut().analysis = (0..100)
+            .map(|line| format!("llm line {line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let max = app.document_max_scroll();
-        assert!(max > 0);
+        app.current_mut().analysis_expanded = true;
         for _ in 0..50 {
-            app.scroll_document(1);
+            app.scroll_pane(Focus::Llm, 5);
         }
-        assert_eq!(app.document_scroll, max);
-        app.scroll_document(-100);
-        assert_eq!(app.document_scroll, 0);
+        assert!(app.llm_scroll > 0);
+        let before = app.llm_scroll;
+        app.scroll_pane(Focus::Llm, -1000);
+        assert_eq!(app.llm_scroll, 0);
+        assert!(before > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3944,25 +4424,21 @@ mod tests {
     }
 
     #[test]
-    fn controls_block_lists_all_controls_and_focus_without_truncation() {
+    fn contextual_hints_are_focus_aware_and_help_lists_everything() {
         let dir = temp_dir("controls_text");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, true)]);
         for width in [80u16, 120, 200] {
             app.term_width = width;
             app.focus = Focus::Image;
-            let lines = app.controls_lines();
+            let lines = app.hint_lines();
             let joined = lines.join("\n");
             for label in [
                 "IMAGE FOCUS  new:bad",
                 "L-drag:new/move/resize",
-                "g:new=bad/good",
+                "g:toggle kind",
                 "R-drag:pan",
                 "^s:save & next",
-                "^n:next",
-                "^p:prev",
-                "^o:queue",
-                "^c:quit",
-                "^a:analysis",
+                "?:help",
             ] {
                 assert!(joined.contains(label), "width {width} omitted {label}:\n{joined}");
             }
@@ -3971,9 +4447,13 @@ mod tests {
         }
         app.term_width = 120;
         app.focus = Focus::Editor;
-        let editor = app.controls_lines().join("\n");
-        assert!(editor.contains("NOTE EDITOR FOCUS"));
-        assert!(editor.contains("type:note (editor)"));
+        let editor = app.hint_lines().join("\n");
+        assert!(editor.contains("NOTES FOCUS"));
+        assert!(editor.contains("type:edit notes"));
+        let help = keymap::help_lines().join("\n");
+        assert!(help.contains("drag"));
+        assert!(help.contains("^v"));
+        assert!(help.contains("?"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4008,7 +4488,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_all_edits_refreshes_documents_of_inactive_views() {
+    fn discard_all_edits_reverts_inactive_notes_and_regions() {
         let dir = temp_dir("discard_all_docs");
         let mut first = dummy_view(&dir, true);
         first.number = "0001".to_string();
@@ -4022,33 +4502,34 @@ mod tests {
             linked_snapshot: None,
             reason: None,
         });
-        second.document = "stale document containing stale draft note".to_string();
         let mut app = ReviewApp::new_golden(vec![first, second]);
+        app.index = 1;
+        app.sessions[1].note_baseline = "saved note".to_string();
+        app.editor = TextBuffer::from_text("stale draft");
+        app.note_baseline = "saved note".to_string();
         app.index = 0;
         app.discard_all_edits();
-        assert!(
-            !app.views[1].document.contains("stale"),
-            "inactive view kept a stale document after discarding edits: {}",
-            app.views[1].document
-        );
+        assert_eq!(app.sessions[1].note.text(), "saved note");
+        assert!(app.views[1].golden_regions.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn refreshing_a_shorter_document_clamps_scroll() {
+    fn shrinking_llm_analysis_clamps_scroll() {
         let dir = temp_dir("scroll_refresh");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.term_width = 100;
         app.term_height = 30;
-        app.current_mut().document = (0..100)
+        app.current_mut().analysis_expanded = true;
+        app.current_mut().analysis = (0..100)
             .map(|line| format!("line {line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        app.document_scroll = app.document_max_scroll();
-        assert!(app.document_scroll > 0);
-        app.current_mut().document = "short".to_string();
-        app.refresh_current_document();
-        assert_eq!(app.document_scroll, 0);
+        app.scroll_pane(Focus::Llm, 1000);
+        assert!(app.llm_scroll > 0);
+        app.current_mut().analysis = "short".to_string();
+        app.clamp_sidebar_scrolls();
+        assert_eq!(app.llm_scroll, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4097,6 +4578,7 @@ mod tests {
             }));
         };
         // `g` arms good-region creation; plain drag on empty space creates it.
+        app.focus = Focus::Image;
         app.handle_event(InputEvent::Key(Key::Char('g')));
         drag(&mut app, 6, 6, 7, 7);
         assert_eq!(app.views[0].golden_regions.len(), 1);
@@ -4176,7 +4658,7 @@ mod tests {
         assert_eq!(app.views[0].kind, SnapshotKind::SelfSnapshot);
         assert!(app.current_approved(), "empty annotation auto-approves");
         // Add a note -> approved auto flips false.
-        app.handle_event(Event::Key(Key::Char('\t')));
+        assert_eq!(app.focus, Focus::Editor);
         app.handle_event(Event::Key(Key::Char('x')));
         assert!(!app.current_approved(), "note without regions is not approved");
         let target_open = snapshots_dir.join("0002");
@@ -4383,7 +4865,7 @@ mod tests {
     }
 
     #[test]
-    fn document_distinguishes_approved_flag_from_archive_approval_and_lists_regions() {
+    fn title_and_regions_pane_distinguish_flag_from_archive_approval_and_list_regions() {
         let dir = temp_dir("document_labels");
         let mut view = dummy_view(&dir, true);
         view.approved = true;
@@ -4415,14 +4897,15 @@ mod tests {
             },
         ];
         refresh_view_document(&mut view);
-        let doc = &view.document;
-        assert!(doc.contains("Approved flag: true"), "{doc}");
-        assert!(doc.contains("Archive approval: approved by tester"), "{doc}");
-        assert!(!doc.contains("Approved flag: approved by tester"), "{doc}");
-        assert!(doc.contains("=== REGIONS ==="), "{doc}");
-        assert!(doc.contains("#1 bad [1:1:2:2]"), "{doc}");
-        assert!(!doc.contains("note: gap"), "legacy region metadata is ignored: {doc}");
-        assert!(doc.contains("#2 good [1:1:1:1]"), "{doc}");
+        let app = ReviewApp::new_golden(vec![view]);
+        let mut session = TestSession::new(app, 120, 34);
+        let screen = session.screen_text();
+        assert!(screen.contains("flag:true"), "{screen}");
+        assert!(screen.contains("#1 bad [1:1:2:2]"), "{screen}");
+        assert!(!screen.contains("note: gap"), "legacy metadata is ignored: {screen}");
+        assert!(screen.contains("#2 good [1:1:1:1]"), "{screen}");
+        session.key(Key::Ctrl('o'));
+        assert!(session.screen_contains("archive=approved by tester"), "{}", session.screen_text());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4506,7 +4989,11 @@ mod tests {
             app.handle_event(Event::Key(Key::Char(ch)));
         }
         assert!(app.save_current_snapshot().is_err());
-        assert_eq!(app.editor.text(), "new note", "failed save must keep editor text");
+        assert_eq!(
+            app.editor.text(),
+            "# old notenew note",
+            "failed save must keep editor text"
+        );
         assert!(root.exists(), "snapshot must move back after approval failure");
         assert!(!base.join("solved/0001").exists());
         assert_eq!(
@@ -4608,8 +5095,8 @@ mod tests {
         let title = app.title();
         assert!(title.chars().count() <= 80, "{title}");
         assert!(title.contains("SOLVED"), "{title}");
-        assert!(title.contains("focus:image"), "{title}");
         assert!(title.contains("flag:true"), "{title}");
+        assert!(title.contains("matches"), "{title}");
         app.editor.insert_char('x');
         let dirty = app.title();
         assert!(dirty.chars().count() <= 80, "{dirty}");
@@ -4886,12 +5373,12 @@ mod tests {
         assert_eq!(session.app.index, 1, "^s should advance to the next snapshot");
         assert!(session.frames > frames_before, "^s must draw immediately");
         let screen = session.screen_text();
-        assert!(screen.contains("saved #0001: 4-char note -> open"), "{screen}");
+        assert!(screen.contains("saved #0001: 9-char note -> open"), "{screen}");
         assert!(screen.contains("Snapshot 0002"), "{screen}");
         assert!(screen.contains("clean"), "{screen}");
-        assert_eq!(session.last_result(), Some("saved #0001: 4-char note -> open"));
+        assert_eq!(session.last_result(), Some("saved #0001: 9-char note -> open"));
         let notes = std::fs::read_to_string(base.join("0001/notes.md")).unwrap();
-        assert!(notes.contains("note"), "{notes}");
+        assert!(notes.contains("# oldnote"), "{notes}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -4900,14 +5387,17 @@ mod tests {
         let dir = temp_dir("harness_focus");
         let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         let mut session = TestSession::new(app, 100, 30);
-        // Golden mode starts in image focus: 'a' toggles the approved flag.
-        session.key_char('a');
-        assert!(session.screen_contains("flag:false"), "{}", session.screen_text());
-        // Tab moves to editor; 'a' must edit the note, not toggle the flag.
-        session.key(Key::Char('\t'));
+        // Notes focus starts as the default: 'a' edits the human notes.
+        assert_eq!(session.app.focus, Focus::Editor);
         session.key_char('a');
         assert_eq!(session.app.editor.text(), "a");
-        assert_eq!(session.app.current_approved(), false);
+        assert!(session.app.current_approved());
+        // Tab moves to image focus; 'a' toggles the approved flag.
+        session.key(Key::Char('\t'));
+        assert_eq!(session.app.focus, Focus::Image);
+        session.key_char('a');
+        assert_eq!(session.app.editor.text(), "a");
+        assert!(!session.app.current_approved());
         assert!(session.screen_contains("flag:false"), "{}", session.screen_text());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4939,7 +5429,8 @@ mod tests {
         view.candidate = frame.clone();
         view.after = frame;
         let app = ReviewApp::new_golden(vec![view]);
-        let mut session = TestSession::new(app, 120, 30);
+        let mut session = TestSession::new(app, 120, 20);
+        session.key(Key::Char('\t'));
         session.key_char('g');
         assert!(session.screen_contains("new:good"), "{}", session.screen_text());
         let from = square_term(&session.app, 2, 5);
@@ -5054,7 +5545,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_document_styles_sections_preserves_indent_and_collapses_analysis() {
+    fn sidebar_separates_editable_human_notes_regions_queue_and_collapsible_llm_notes() {
         let base = temp_dir("harness_document");
         let root = base.join("0001");
         let snapshot = root.join("snapshot");
@@ -5073,20 +5564,15 @@ mod tests {
         std::fs::write(root.join("analysis.md"), "LLM BODY line\nsecond line\n").unwrap();
         let mut view = load_view(&root).unwrap();
         refresh_view_document(&mut view);
-        assert!(view.document_lines.iter().any(|line| line.style == DocStyle::Header));
-        assert!(view.document_lines.iter().any(|line| line.style == DocStyle::NoteHeading));
-        assert!(!view.document.contains("LLM BODY"));
-        let wrapped = wrap_document_lines(&view.document_lines, 20);
-        assert!(
-            wrapped.iter().any(|line| line.text.starts_with("  indented")),
-            "leading indentation must survive wrapping: {wrapped:?}"
-        );
+        assert!(view.analysis.contains("LLM BODY"));
         let app = ReviewApp::new(vec![view]);
         let mut session = TestSession::new(app, 120, 40);
         let screen = session.screen_text();
-        assert!(screen.contains("=== STATUS ==="), "{screen}");
-        assert!(screen.contains("SNAPSHOT NOTES"), "{screen}");
-        assert!(screen.contains("LLM ANALYSIS"), "{screen}");
+        assert!(screen.contains("human notes"), "{screen}");
+        assert!(screen.contains("indented note line"), "{screen}");
+        assert!(screen.contains("regions (0)"), "{screen}");
+        assert!(screen.contains("queue (1/1)"), "{screen}");
+        assert!(screen.contains("llm notes (not human-approved)"), "{screen}");
         assert!(!screen.contains("LLM BODY"), "{screen}");
         session.key(Key::Ctrl('a'));
         assert!(session.screen_contains("LLM BODY"), "{}", session.screen_text());
@@ -5121,7 +5607,7 @@ mod tests {
     fn escape_cancels_region_drag_restoring_geometry_and_right_drag_pan() {
         let dir = temp_dir("harness_drag_cancel_restore");
         let mut view = dummy_view(&dir, true);
-        let frame = vec![vec![blank_glyph(); 20]; 20];
+        let frame = vec![vec![blank_glyph(); 40]; 40];
         view.candidate = frame.clone();
         view.after = frame;
         view.golden_regions.push(debug::GoldenRegion {
@@ -5133,7 +5619,7 @@ mod tests {
             reason: None,
         });
         let app = ReviewApp::new_golden(vec![view]);
-        let mut session = TestSession::new(app, 120, 30);
+        let mut session = TestSession::new(app, 120, 20);
         let from = square_term(&session.app, 4, 5);
         let to = square_term(&session.app, 5, 6);
         session.mouse(MouseEvent::Press(MouseButton::Left, from.0, from.1));
@@ -5304,23 +5790,24 @@ mod tests {
         let mut session = TestSession::new(app, 120, 30);
         let pane = session.app.after_pane.as_ref().unwrap();
         let image_xy = (pane.origin.0 + 2, pane.origin.1 + 2);
-        let editor = session.app.editor_rect();
-        assert_eq!(session.app.focus, Focus::Image);
-        let image_focused = *session.cells().get(&image_xy).unwrap();
-        let editor_dimmed = *session.cells().get(&(editor.x + 3, editor.y + 3)).unwrap();
+        let notes = session.app.notes_rect().unwrap();
+        assert_eq!(session.app.focus, Focus::Editor);
+        assert!(session.screen_contains("NOTES FOCUS"), "{}", session.screen_text());
+        let image_dimmed = *session.cells().get(&image_xy).unwrap();
+        let notes_focused = *session.cells().get(&(notes.x + 3, notes.y + 3)).unwrap();
 
         session.key(Key::Char('\t'));
-        assert_eq!(session.app.focus, Focus::Editor);
-        assert!(session.screen_contains("NOTE EDITOR FOCUS"), "{}", session.screen_text());
-        let image_dimmed = *session.cells().get(&image_xy).unwrap();
-        let editor_focused = *session.cells().get(&(editor.x + 3, editor.y + 3)).unwrap();
+        assert_eq!(session.app.focus, Focus::Image);
+        assert!(session.screen_contains("IMAGE FOCUS  new:bad"), "{}", session.screen_text());
+        let image_focused = *session.cells().get(&image_xy).unwrap();
+        let notes_dimmed = *session.cells().get(&(notes.x + 3, notes.y + 3)).unwrap();
         assert_ne!(image_dimmed, image_focused, "inactive image pane must change style");
-        assert_ne!(editor_dimmed, editor_focused, "active editor must brighten");
+        assert_ne!(notes_dimmed, notes_focused, "active notes pane must brighten");
         let luminance = |glyph: &Glyph| {
             glyph.bg_color.r as u32 + glyph.bg_color.g as u32 + glyph.bg_color.b as u32
         };
         assert!(luminance(&image_dimmed) < luminance(&image_focused));
-        assert!(luminance(&editor_focused) > luminance(&editor_dimmed));
+        assert!(luminance(&notes_focused) > luminance(&notes_dimmed));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5349,7 +5836,8 @@ mod tests {
             Command::ToggleAnalysis => Key::Ctrl('a'),
             Command::DeleteSnapshot => Key::Ctrl('x'),
             Command::ReplaceSavedNote => Key::Ctrl('e'),
-            Command::ToggleContext => Key::Ctrl('v'),
+            Command::ToggleSidebar => Key::Ctrl('v'),
+            Command::ToggleHelp => Key::Char('?'),
         }
     }
 
@@ -5446,26 +5934,29 @@ mod tests {
             Command::Focus => {
                 let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
                 let mut session = TestSession::new(app, 100, 30);
-                assert_eq!(session.app.focus, Focus::Image);
-                session.key(key);
                 assert_eq!(session.app.focus, Focus::Editor);
+                session.key(key);
+                assert_eq!(session.app.focus, Focus::Image);
             }
             Command::ToggleApproved => {
-                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                app.focus = Focus::Image;
                 let mut session = TestSession::new(app, 100, 30);
                 assert!(session.app.current_approved());
                 session.key(key);
                 assert!(!session.app.current_approved());
             }
             Command::ToggleOverlay => {
-                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                app.focus = Focus::Image;
                 let mut session = TestSession::new(app, 100, 30);
                 assert!(session.app.overlay_on);
                 session.key(key);
                 assert!(!session.app.overlay_on);
             }
             Command::ToggleCreateKind => {
-                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                app.focus = Focus::Image;
                 let mut session = TestSession::new(app, 100, 30);
                 assert!(!session.app.create_good);
                 session.key(key);
@@ -5483,6 +5974,7 @@ mod tests {
                     reason: None,
                 });
                 let mut app = ReviewApp::new_golden(vec![view]);
+                app.focus = Focus::Image;
                 app.selected_golden_region = Some(0);
                 let mut session = TestSession::new(app, 100, 30);
                 session.key(key);
@@ -5500,7 +5992,8 @@ mod tests {
                         reason: None,
                     });
                 }
-                let app = ReviewApp::new_golden(vec![view]);
+                let mut app = ReviewApp::new_golden(vec![view]);
+                app.focus = Focus::Image;
                 let mut session = TestSession::new(app, 100, 30);
                 session.key(key);
                 let expected = if command == Command::CycleNext { 0 } else { 1 };
@@ -5517,6 +6010,7 @@ mod tests {
                     reason: None,
                 });
                 let mut app = ReviewApp::new_golden(vec![view]);
+                app.focus = Focus::Image;
                 app.push_region_undo();
                 app.current_mut().golden_regions[0].bounds = [1, 1, 4, 4];
                 let mut session = TestSession::new(app, 100, 30);
@@ -5527,19 +6021,20 @@ mod tests {
                 let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
                 app.term_width = 100;
                 app.term_height = 30;
-                app.current_mut().document = (0..100)
+                app.focus = Focus::Llm;
+                app.current_mut().analysis_expanded = true;
+                app.current_mut().analysis = (0..100)
                     .map(|line| format!("line {line}"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let max = app.document_max_scroll();
-                app.document_scroll = if command == Command::PageDown { 0 } else { max };
-                let before = app.document_scroll;
+                app.scroll_pane(Focus::Llm, if command == Command::PageDown { -1000 } else { 1000 });
+                let before = app.llm_scroll;
                 let mut session = TestSession::new(app, 100, 30);
                 session.key(key);
                 if command == Command::PageDown {
-                    assert!(session.app.document_scroll > before);
+                    assert!(session.app.llm_scroll > before);
                 } else {
-                    assert!(session.app.document_scroll < before);
+                    assert!(session.app.llm_scroll < before);
                 }
             }
             Command::ToggleAnalysis => {
@@ -5574,14 +6069,28 @@ mod tests {
                 );
                 assert!(session.screen_contains("Delete saved note"));
             }
-            Command::ToggleContext => {
+            Command::ToggleSidebar => {
                 let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-                let mut session = TestSession::new(app, 80, 24);
+                let mut session = TestSession::new(app, 100, 30);
+                assert!(session.app.sidebar_rect().is_some());
+                assert!(session.screen_contains("human notes"), "{}", session.screen_text());
                 session.key(key);
-                assert!(session.app.context_overlay);
-                assert!(session.screen_contains("snapshot context"));
+                assert!(!session.app.sidebar_open);
+                assert_eq!(session.app.focus, Focus::Image);
+                assert!(!session.screen_contains("human notes"), "{}", session.screen_text());
                 session.key(key);
-                assert!(!session.app.context_overlay);
+                assert!(session.app.sidebar_open);
+                assert_eq!(session.app.focus, Focus::Editor);
+            }
+            Command::ToggleHelp => {
+                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert!(session.app.help_open);
+                assert!(session.screen_contains("Help"), "{}", session.screen_text());
+                assert!(session.screen_contains("^v"), "{}", session.screen_text());
+                session.key(Key::Char('?'));
+                assert!(!session.app.help_open);
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -5691,28 +6200,27 @@ mod tests {
             "replacement note\n"
         );
         assert!(session.app.current().has_persisted_note);
-        assert_eq!(session.app.editor.text(), "");
+        assert_eq!(session.app.editor.text(), "replacement note");
+        assert!(!session.app.note_dirty());
         assert!(session.screen_contains("replaced saved note"), "{}", session.screen_text());
 
+        session.key(Key::Ctrl('d'));
+        session.app.editor = TextBuffer::new();
         session.key(Key::Ctrl('e'));
         assert!(session.screen_contains("Delete saved note"), "{}", session.screen_text());
         session.key_char('y');
         assert!(!base.join("0001/notes.md").exists());
         assert!(!session.app.current().has_persisted_note);
-        assert!(session.app.current().document.contains("(no notes)"));
+        assert_eq!(session.app.editor.text(), "");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn narrow_context_overlay_shows_and_scrolls_long_saved_notes() {
-        let base = temp_dir("narrow_context");
+    fn sidebar_panes_scroll_with_mouse_wheel_and_help_opens_from_notes_focus() {
+        let base = temp_dir("sidebar_scroll");
         let root = base.join("0001");
         std::fs::create_dir_all(root.join("snapshot")).unwrap();
-        std::fs::write(
-            root.join("snapshot/screen.txt"),
-            cell_text('A'),
-        )
-        .unwrap();
+        std::fs::write(root.join("snapshot/screen.txt"), cell_text('A')).unwrap();
         std::fs::write(
             root.join("snapshot/review.json"),
             r#"{"kind":"self_snapshot","approved":false,"regions":[]}"#,
@@ -5723,20 +6231,41 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         std::fs::write(root.join("notes.md"), long_note).unwrap();
+        std::fs::write(
+            root.join("analysis.md"),
+            (0..80)
+                .map(|i| format!("llm line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
         let mut view = load_view(&root).unwrap();
         refresh_view_document(&mut view);
-        let app = ReviewApp::new_golden(vec![view]);
-        let mut session = TestSession::new(app, 70, 24);
-        assert!(session.app.document_rect(session.app.editor_rect().y).is_none());
-        session.key(Key::Ctrl('v'));
-        assert!(session.app.context_overlay);
-        assert!(session.screen_contains("snapshot context"), "{}", session.screen_text());
-        let before = session.app.document_scroll;
-        session.key(Key::PageDown);
-        assert!(session.app.document_scroll > before, "overlay must scroll");
-        let (_, exit) = session.key(Key::Esc);
-        assert!(!session.app.context_overlay);
-        assert!(!exit, "Esc closing overlay must not quit");
+        view.analysis_expanded = true;
+        let mut app = ReviewApp::new_golden(vec![view]);
+        app.term_width = 100;
+        app.term_height = 30;
+        let mut session = TestSession::new(app, 100, 30);
+        assert_eq!(session.app.focus, Focus::Editor);
+        assert!(session.app.notes_rect().is_some());
+        let llm = session.app.sidebar_pane_rect(Focus::Llm).unwrap();
+        let before = session.app.llm_scroll;
+        session.mouse_input(MouseInput {
+            kind: MouseKind::WheelDown,
+            button: Some(MouseButton::WheelDown),
+            x: llm.x + 2,
+            y: llm.y + 3,
+            modifiers: Default::default(),
+        });
+        assert!(session.app.llm_scroll > before, "wheel over llm pane must scroll");
+        session.key(Key::Char('?'));
+        assert!(session.app.help_open);
+        assert!(session.screen_contains("Help"), "{}", session.screen_text());
+        session.key(Key::Esc);
+        assert!(!session.app.help_open);
+        let (_, exit) = session.key(Key::Ctrl('v'));
+        assert!(!exit);
+        assert!(!session.app.sidebar_open);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -5760,28 +6289,184 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_mouse_wheel_scrolls_panes_and_clicks_focus_and_select() {
+        let base = temp_dir("sidebar_mouse");
+        let mut first = dummy_view(&base.join("0001"), false);
+        first.number = "0001".to_string();
+        for number in 1..=12 {
+            first.golden_regions.push(debug::GoldenRegion {
+                number,
+                bounds: [1, 1, 2, 2],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            });
+        }
+        first.analysis_expanded = true;
+        first.analysis = (0..50)
+            .map(|line| format!("analysis line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut views = vec![first];
+        for index in 2..=6 {
+            let mut view = dummy_view(&base.join(format!("{index:04}")), false);
+            view.number = format!("{index:04}");
+            views.push(view);
+        }
+        let mut app = ReviewApp::new_golden(views);
+        app.term_width = 100;
+        app.term_height = 28;
+        let mut session = TestSession::new(app, 100, 28);
+
+        let wheel = |session: &mut TestSession, pane: Focus, down: bool| {
+            let rect = session.app.sidebar_pane_rect(pane).unwrap();
+            session.mouse_input(MouseInput {
+                kind: if down { MouseKind::WheelDown } else { MouseKind::WheelUp },
+                button: Some(if down { MouseButton::WheelDown } else { MouseButton::WheelUp }),
+                x: rect.x + 2,
+                y: rect.y + 2,
+                modifiers: Default::default(),
+            });
+        };
+        wheel(&mut session, Focus::Regions, true);
+        assert!(session.app.regions_scroll > 0, "regions wheel must scroll");
+        wheel(&mut session, Focus::Llm, true);
+        assert!(session.app.llm_scroll > 0, "llm wheel must scroll");
+        wheel(&mut session, Focus::Queue, true);
+        assert!(session.app.queue_scroll > 0, "queue wheel must scroll");
+
+        session.app.regions_scroll = 0;
+        session.app.dirty = true;
+        let mut out = Vec::new();
+        session.app.draw(&mut out).unwrap();
+        let regions = session.app.sidebar_pane_rect(Focus::Regions).unwrap().inner();
+        session.mouse(MouseEvent::Press(
+            MouseButton::Left,
+            regions.x + 1,
+            regions.y + 1,
+        ));
+        assert_eq!(session.app.focus, Focus::Regions);
+        assert_eq!(session.app.selected_golden_region, Some(0));
+
+        // Clicking the second queue row jumps to the second snapshot.
+        session.app.queue_scroll = 0;
+        session.app.dirty = true;
+        let mut out = Vec::new();
+        session.app.draw(&mut out).unwrap();
+        let queue = session.app.sidebar_pane_rect(Focus::Queue).unwrap().inner();
+        session.mouse(MouseEvent::Press(
+            MouseButton::Left,
+            queue.x + 1,
+            queue.y + 2,
+        ));
+        assert_eq!(session.app.index, 1);
+        assert_eq!(session.app.focus, Focus::Queue);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn draft_revert_restores_saved_human_notes_instead_of_clearing_them() {
+        let dir = temp_dir("revert_notes");
+        std::fs::write(dir.join("notes.md"), "# saved note\n").unwrap();
+        let mut view = dummy_view(&dir, false);
+        view.golden_regions.push(debug::GoldenRegion {
+            number: 1,
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        });
+        view.golden_regions_baseline = Vec::new();
+        let mut app = ReviewApp::new(vec![view]);
+        app.term_width = 100;
+        app.term_height = 30;
+        assert_eq!(app.editor.text(), "# saved note");
+        for ch in " edited".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        assert!(app.note_dirty());
+        assert!(app.regions_dirty());
+        app.handle_event(Event::Key(Key::Ctrl('d')));
+        assert_eq!(app.editor.text(), "# saved note");
+        assert!(!app.note_dirty());
+        assert!(!app.regions_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tab_cycles_every_pane_and_skips_collapsed_sidebar() {
+        let dir = temp_dir("tab_cycle");
+        let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        let mut session = TestSession::new(app, 100, 30);
+        assert_eq!(session.app.focus, Focus::Editor);
+        for expected in [Focus::Image, Focus::Regions, Focus::Queue, Focus::Llm, Focus::Editor] {
+            session.key(Key::Char('\t'));
+            assert_eq!(session.app.focus, expected);
+        }
+        session.key(Key::Ctrl('v'));
+        assert!(!session.app.sidebar_open);
+        assert_eq!(session.app.focus, Focus::Image);
+        session.key(Key::Char('\t'));
+        assert_eq!(session.app.focus, Focus::Image, "collapsed sidebar stays out of Tab cycle");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_crop_diff_count_reports_changes_outside_the_shared_crop() {
+        let mut before = vec![vec![Glyph::new('A', RGB8::new(1, 1, 1), RGB8::new(0, 0, 0)); 4]; 6];
+        let mut after = before.clone();
+        after[5][3] = Glyph::new('B', RGB8::new(1, 1, 1), RGB8::new(0, 0, 0));
+        before[0][0] = Glyph::new('A', RGB8::new(1, 1, 1), RGB8::new(0, 0, 0));
+        let crop = Crop { x0: 0, x1: 4, y0: 0, y1: 4 };
+        assert_eq!(off_crop_diff_count(&before, &after, &crop), 1);
+        let full = Crop { x0: 0, x1: 6, y0: 0, y1: 4 };
+        assert_eq!(off_crop_diff_count(&before, &after, &full), 0);
+    }
+
+    #[test]
+    fn warning_status_wraps_to_two_rows_without_pushing_hints_off_screen() {
+        let dir = temp_dir("status_wrap");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.term_width = 60;
+        app.term_height = 24;
+        app.notify(
+            "this is a deliberately long warning that cannot fit on a single narrow status row",
+            MessageLevel::Warning,
+        );
+        let session = TestSession::new(app, 60, 24);
+        assert_eq!(session.app.status_height(), 2);
+        let hints_height = session.app.hint_lines().len() as u16;
+        let hints_start = session.height - hints_height;
+        let row1 = session.row(hints_start - 2);
+        let row2 = session.row(hints_start - 1);
+        assert!(row1.contains("deliberately long warning"), "{row1}");
+        assert!(row2.contains("single narrow status row"), "{row2}");
+        assert!(session.row(hints_start).contains("FOCUS"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tier_prominence_uses_distinct_backgrounds_and_focus_surfaces() {
         let dir = temp_dir("tier_prominence");
         let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         let mut session = TestSession::new(app, 120, 30);
         let title_bg = session.cells().get(&(0, 0)).unwrap().bg_color;
         assert_eq!(title_bg, TITLE_BG);
-        let controls_height = session.app.controls_lines().len() as u16;
-        let controls_start = session.height - controls_height;
-        let status_row = controls_start - 1;
-        let first_controls_bg = session.cells().get(&(0, controls_start)).unwrap().bg_color;
-        assert_eq!(first_controls_bg, RGB8::new(20, 46, 70));
-        let second_controls_bg = session.cells().get(&(0, controls_start + 1)).unwrap().bg_color;
-        assert_eq!(second_controls_bg, HELP_BG);
-        assert_ne!(first_controls_bg, second_controls_bg);
+        let hints_height = session.app.hint_lines().len() as u16;
+        let hints_start = session.height - hints_height;
+        let status_row = hints_start - 1;
+        let note_focus_bg = session.cells().get(&(0, hints_start)).unwrap().bg_color;
+        assert_eq!(note_focus_bg, RGB8::new(70, 44, 16));
         let status_bg = session.cells().get(&(0, status_row)).unwrap().bg_color;
         assert_eq!(status_bg, DOC_BG);
-        assert_ne!(title_bg, status_bg);
 
         session.key(Key::Char('\t'));
-        let note_focus_bg = session.cells().get(&(0, controls_start)).unwrap().bg_color;
-        assert_eq!(note_focus_bg, RGB8::new(70, 44, 16));
-        assert_ne!(note_focus_bg, first_controls_bg);
+        assert_eq!(session.app.focus, Focus::Image);
+        let image_focus_bg = session.cells().get(&(0, hints_start)).unwrap().bg_color;
+        assert_eq!(image_focus_bg, RGB8::new(20, 46, 70));
+        assert_ne!(image_focus_bg, note_focus_bg);
 
         session.key(Key::Ctrl('x'));
         let modal_bg = session

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use rgb::RGB8;
+use game::review_ui::Rect;
 use terminal_rendering::glyph::Glyph;
 
 use crate::model::{SnapshotMetrics, SnapshotView};
@@ -15,10 +16,7 @@ pub(crate) struct TitleData<'a> {
     pub(crate) solved: bool,
     pub(crate) dirty_note: bool,
     pub(crate) dirty_regions: bool,
-    pub(crate) focus_image: bool,
     pub(crate) approved_flag: bool,
-    pub(crate) overlay_on: bool,
-    pub(crate) alternate: bool,
     pub(crate) reference_label: &'a str,
     pub(crate) metrics: &'a SnapshotMetrics,
 }
@@ -40,34 +38,19 @@ pub(crate) fn title_text(data: &TitleData<'_>) -> String {
     } else {
         format!("DIRTY({})", dirty_parts.join(","))
     };
-    let diff = if data.metrics.breakdown.ignored > 0 {
-        format!(
-            "diff g{} k{} i{}",
-            data.metrics.breakdown.gated,
-            data.metrics.breakdown.known_bad,
-            data.metrics.breakdown.ignored
-        )
+    let total = data.metrics.breakdown.total();
+    let change = if total == 0 {
+        "matches".to_string()
     } else {
-        format!(
-            "diff g{} k{}",
-            data.metrics.breakdown.gated, data.metrics.breakdown.known_bad
-        )
+        format!("{total} changed")
     };
     let segments = [
         if data.solved { "SOLVED".to_string() } else { "OPEN".to_string() },
         dirty,
-        format!("focus:{}", if data.focus_image { "image" } else { "note" }),
         format!("flag:{}", data.approved_flag),
         format!("ref={}", data.reference_label),
-        format!(
-            "Δ{}",
-            data.metrics
-                .candidate_delta
-                .map_or("-".to_string(), |delta| delta.to_string())
-        ),
-        diff,
+        change,
     ];
-    let _ = (data.alternate, data.overlay_on);
     let prefix = format!("Snapshot {}{position} [", data.number);
     let width = data.term_width as usize;
     let mut title = prefix;
@@ -190,33 +173,54 @@ pub(crate) fn draw_modal_box(
     }
     let x = term_width.saturating_sub(width) / 2;
     let y = term_height.saturating_sub(height) / 2;
+    draw_modal_box_at(
+        cells,
+        term_width,
+        term_height,
+        Rect { x, y, width, height },
+        title,
+        lines,
+    );
+}
+
+pub(crate) fn draw_modal_box_at(
+    cells: &mut HashMap<(u16, u16), Glyph>,
+    term_width: u16,
+    term_height: u16,
+    rect: Rect,
+    title: &str,
+    lines: &[String],
+) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
     let fg = RGB8::new(230, 232, 242);
     let bg = RGB8::new(24, 26, 40);
     let border = RGB8::new(220, 190, 90);
-    draw_border(cells, x, y, width, height, border, bg);
+    draw_border(cells, rect.x, rect.y, rect.width, rect.height, border, bg);
     put_text_at(
         cells,
         term_width,
         term_height,
-        x + 2,
-        y,
+        rect.x + 2,
+        rect.y,
         &format!(" {title} "),
         border,
         bg,
-        width.saturating_sub(4),
+        rect.width.saturating_sub(4),
     );
-    for (index, line) in lines.iter().enumerate().take(height as usize - 2) {
-        let row = y + 1 + index as u16;
+    for (index, line) in lines.iter().enumerate().take(rect.height as usize - 2) {
+        let row = rect.y + 1 + index as u16;
         put_text_at(
             cells,
             term_width,
             term_height,
-            x + 1,
+            rect.x + 1,
             row,
             line,
             fg,
             bg,
-            width.saturating_sub(2),
+            rect.width.saturating_sub(2),
         );
     }
 }

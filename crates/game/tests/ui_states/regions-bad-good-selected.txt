@@ -1,34 +1,34 @@
-Snapshot 9001 [SOLVED | clean | focus:image | flag:true | ref=approved | Δ0 | diff g12 k48]
-approved                   current                    diff g12 k48              + snapshot context --------------------+
-##########################│##########################│##########################|=== STATUS ===                        |
- . *  +       *        + *│ . *  +       *        + *│ . *  +       *        + *|Status: SOLVED; current render DIFFERS|
-     +1:B   .   *     +  .│     +1:B   .   *     +  .│     +      .   *     +  .|from approved (60 cells)              |
-    + ┌──────────────┐ .  │    + ┌──────────────┐ .  │    +  *  .       *  + .  |Approved flag: true                   |
-   +  │ .*  2:G     +│    │   +  │ XXXX2:GXXXXX+│    │   +    XXXXXXXXXXXX+.    |Archive approval: approved by         |
-* +   │    *       + │*   │* +   │ XXXXXXXXXXXX │*   │* +   . XXXXXXXXXXXX  *   |ui-review (approved by ui-review on   |
- +* . │      *   .+  │  * │ +* . │ XXXXXXXXXXXX │  * │ +* .   XXXXXXXXXXXX    * |2026-01-01)                           |
-+ . * │        * +   │    │+ . * │ XXXXXXXXXXXX │    │+ . *   XXXXXXXXXXXX      |Reference: approved                   |
-.     └──────────────┘    │.     └──────────────┘    │.     * XXXXXXXXXXXX      |                                      |
-        *  .   +   *    . │        *  .   +   *    . │        *  .   +   *    . |=== SNAPSHOT NOTES (notes.md) ===     |
-         .*   +      *.   │         .*   +      *.   │         .*   +      *.   |(no notes)                            |
- *     .    *+      .  *  │ *     .    *+      .  *  │ *     .    *+      .  *  |                                      |
-   * .      + *   .      *│   * .      + *   .      *│   * .      + *   .      *|=== REGIONS ===                       |
-   . *     +    *         │   . *     +    *         │   . *     +    *         |#1 bad [8:3:15:8]                     |
- .     *  +   .   *       │ .     *  +   .   *       │ .     *  +   .   *       |#2 good [11:5:13:6]                   |
-         +  .       *    .│         +  .       *    .│         +  .       *    .+--------------------------------------+
-+ snapshot note (Tab to edit) -----------------------------------------------------------------------------------------+
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-|                                                                                                                      |
-+----------------------------------------------------------------------------------------------------------------------+
+Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | 60 changed]
+approved                                                                        +human notes---------------------------+
+# *        . *  +       *        + * .        *   +      * #                    |                                      |
+#   *    .     +1:B   .   *     +  . *          *+         #                    |                                      |
+#     *.      + ┌──────────────┐ .     *      . + *        #                    |                                      |
+#    .  *    +  │ .*  2:G     +│         *  .  +    *    . #                    |                                      |
+#  .      * +   │    *       + │*         .*  +       *.   #                    |                                      |
+#*         +* . │      *   .+  │  *     .    +       .  *  #                    |                                      |
+#  *      + . * │        * +   │    * .     +  *   .      *#                    |                                      |
+#    *   +.     └──────────────┘    . *    +     *         #                    |                                      |
+#      *+         *  .   +   *    .     * +    .   *       #                    |                                      |
+current─────────────────────────────────────────────────────────────────────────|                                      |
+# *        . *  +       *        + * .        *   +      * #                    |                                      |
+#   *    .     +1:B   .   *     +  . *          *+         #                    |                                      |
+#     *.      + ┌──────────────┐ .     *      . + *        #                    |                                      |
+#    .  *    +  │ XXXX2:GXXXXX+│         *  .  +    *    . #                    |                                      |
+#  .      * +   │ XXXXXXXXXXXX │*         .*  +       *.   #                    |                                      |
+#*         +* . │ XXXXXXXXXXXX │  *     .    +       .  *  #                    +--------------------------------------+
+#  *      + . * │ XXXXXXXXXXXX │    * .     +  *   .      *#                    + regions (2) -------------------------+
+#    *   +.     └──────────────┘    . *    +     *         #                    |#1 bad [8:3:15:8]                     |
+#      *+         *  .   +   *    .     * +    .   *       #                    |#2 good [11:5:13:6]                   |
+diff g12 k48────────────────────────────────────────────────────────────────────+--------------------------------------+
+# *        . *  +       *        + * .        *   +      * #                    + queue (1/1) -------------------------+
+#   *    .     +      .   *     +  . *          *+         #                    |>  9001 SOLVED current                |
+#     *.      +  *  .       *  + .     *      . + *        #                    |                                      |
+#    .  *    +    XXXXXXXXXXXX+.         *  .  +    *    . #                    |                                      |
+#  .      * +   . XXXXXXXXXXXX  *         .*  +       *.   #                    +--------------------------------------+
+#*         +* .   XXXXXXXXXXXX    *     .    +       .  *  #                    + llm notes (not human-approved) ------+
+#  *      + . *   XXXXXXXXXXXX      * .     +  *   .      *#                    |(no llm notes)                        |
+#    *   +.     * XXXXXXXXXXXX      . *    +     *         #                    |                                      |
+#      *+         *  .   +   *    .     * +    .   *       #                    +--------------------------------------+
  selected #1 bad [8,3,15,8]
- IMAGE FOCUS  new:bad  Tab/click:focus   ^s:save & next   ^n:next   ^p:prev   ^o:queue   ^c:quit   Esc:cancel/reset/quit
- PgUp/Dn:scroll   ^d:clear draft   ^v:context   ^x:delete snapshot   L-drag:new/move/resize   R-drag:pan
- M-click:delete   type:note (editor)   ^e:replace/delete note   x/Delete:delete   u:undo   [/]:select   a:approved flag
- m:overlay   g:new=bad/good   ^r:alt ref   ^k:new game   ^t:self snapshot   ^a:analysis
+ IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   [/]:select   u:undo
+ a:flag   m:overlay   Tab:next pane   ^s:save & next   ^v:collapse sidebar   ?:help

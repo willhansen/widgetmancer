@@ -1,8 +1,10 @@
-//! Single source of truth for reviewer commands, key hints, controls block,
-//! and `--help`. The controls block is always visible and lists every command.
+//! Single source of truth for reviewer commands, contextual hints, the help
+//! panel list, and `--help`.
 
 use game::input_decode::InputEvent;
 use termion::event::Key;
+
+use crate::model::Focus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -28,7 +30,8 @@ pub(crate) enum Command {
     ToggleAnalysis,
     DeleteSnapshot,
     ReplaceSavedNote,
-    ToggleContext,
+    ToggleSidebar,
+    ToggleHelp,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -55,54 +58,54 @@ pub(crate) const ALL_COMMANDS: &[Command] = &[
     Command::ToggleAnalysis,
     Command::DeleteSnapshot,
     Command::ReplaceSavedNote,
-    Command::ToggleContext,
+    Command::ToggleSidebar,
+    Command::ToggleHelp,
 ];
 
 pub(crate) struct KeyHint {
     pub key: &'static str,
     pub action: &'static str,
-    pub label: &'static str,
     #[cfg_attr(not(test), allow(dead_code))]
     pub commands: &'static [Command],
     pub group: &'static str,
 }
 
 const GROUPS: &[&str] = &[
-    "Navigate & save",
+    "Navigate & help",
+    "Panels & notes",
     "Image & regions",
-    "Note editor",
     "Mouse",
     "Extra / advanced",
 ];
 
 pub(crate) const KEY_HINTS: &[KeyHint] = &[
-    KeyHint { key: "Tab", action: "toggle image / snapshot-note focus (or click either pane)", label: "Tab/click:focus", commands: &[Command::Focus], group: "Navigate & save" },
-    // Leading `^` means Ctrl (`^s` = Ctrl+s); case respects Shift (`^S` = Ctrl+Shift+s).
-    KeyHint { key: "^s", action: "save/submit snapshot and advance (stays on last)", label: "^s:save & next", commands: &[Command::SaveAndNext], group: "Navigate & save" },
-    KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", label: "^n:next", commands: &[Command::Next], group: "Navigate & save" },
-    KeyHint { key: "^p", action: "previous snapshot", label: "^p:prev", commands: &[Command::Previous], group: "Navigate & save" },
-    KeyHint { key: "^o", action: "queue list / filters / jump", label: "^o:queue", commands: &[Command::Queue], group: "Navigate & save" },
-    KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", label: "^c:quit", commands: &[Command::Quit], group: "Navigate & save" },
-    KeyHint { key: "Esc", action: "cancel drag/modal/search, reset pan, or quit", label: "Esc:cancel/reset/quit", commands: &[Command::Quit], group: "Navigate & save" },
-    KeyHint { key: "PgUp/Dn", action: "scroll snapshot context pane", label: "PgUp/Dn:scroll", commands: &[Command::PageUp, Command::PageDown], group: "Navigate & save" },
-    KeyHint { key: "^d", action: "clear current in-memory draft", label: "^d:clear draft", commands: &[Command::ClearDraft], group: "Navigate & save" },
-    KeyHint { key: "^v", action: "open the scrollable snapshot context overlay", label: "^v:context", commands: &[Command::ToggleContext], group: "Navigate & save" },
-    KeyHint { key: "^x", action: "delete the current snapshot after confirmation", label: "^x:delete snapshot", commands: &[Command::DeleteSnapshot], group: "Navigate & save" },
-    KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", label: "L-drag:new/move/resize", commands: &[], group: "Mouse" },
-    KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", label: "R-drag:pan", commands: &[], group: "Mouse" },
-    KeyHint { key: "middle-click", action: "remove region under pointer", label: "M-click:delete", commands: &[], group: "Mouse" },
-    KeyHint { key: "type", action: "edit the snapshot note (note-editor focus only)", label: "type:note (editor)", commands: &[], group: "Note editor" },
-    KeyHint { key: "^e", action: "replace or delete the saved note from the current draft (confirmation prompt)", label: "^e:replace/delete note", commands: &[Command::ReplaceSavedNote], group: "Note editor" },
-    KeyHint { key: "x/Delete", action: "remove selected region", label: "x/Delete:delete", commands: &[Command::DeleteRegion], group: "Image & regions" },
-    KeyHint { key: "u", action: "undo region geometry edit", label: "u:undo", commands: &[Command::Undo], group: "Image & regions" },
-    KeyHint { key: "[/]", action: "cycle regions (bad and good)", label: "[/]:select", commands: &[Command::CyclePrev, Command::CycleNext], group: "Image & regions" },
-    KeyHint { key: "a", action: "toggle approved lifecycle flag", label: "a:approved flag", commands: &[Command::ToggleApproved], group: "Image & regions" },
-    KeyHint { key: "m", action: "toggle region overlays", label: "m:overlay", commands: &[Command::ToggleOverlay], group: "Image & regions" },
-    KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", label: "g:new=bad/good", commands: &[Command::ToggleCreateKind], group: "Image & regions" },
-    KeyHint { key: "^r", action: "toggle alternate reference when it differs", label: "^r:alt ref", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
-    KeyHint { key: "^k", action: "create in-memory game snapshot from current render", label: "^k:new game", commands: &[Command::NewGame], group: "Extra / advanced" },
-    KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", label: "^t:self snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
-    KeyHint { key: "^a", action: "expand / collapse LLM analysis in the context pane", label: "^a:analysis", commands: &[Command::ToggleAnalysis], group: "Extra / advanced" },
+    KeyHint { key: "Tab", action: "cycle focus: notes / image / regions / queue / llm", commands: &[Command::Focus], group: "Navigate & help" },
+    KeyHint { key: "^s", action: "save/submit snapshot and advance (stays on last)", commands: &[Command::SaveAndNext], group: "Navigate & help" },
+    KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", commands: &[Command::Next], group: "Navigate & help" },
+    KeyHint { key: "^p", action: "previous snapshot", commands: &[Command::Previous], group: "Navigate & help" },
+    KeyHint { key: "^o", action: "queue list / filters / jump", commands: &[Command::Queue], group: "Navigate & help" },
+    KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", commands: &[Command::Quit], group: "Navigate & help" },
+    KeyHint { key: "Esc", action: "cancel drag/modal, reset pan, or quit", commands: &[Command::Quit], group: "Navigate & help" },
+    KeyHint { key: "?", action: "open/close the full keyboard and mouse help list", commands: &[Command::ToggleHelp], group: "Navigate & help" },
+    KeyHint { key: "^v", action: "toggle the collapsible sidebar", commands: &[Command::ToggleSidebar], group: "Panels & notes" },
+    KeyHint { key: "PgUp/Dn", action: "scroll the focused pane (or open modal/help list)", commands: &[Command::PageUp, Command::PageDown], group: "Panels & notes" },
+    KeyHint { key: "^d", action: "revert current in-memory note and region edits", commands: &[Command::ClearDraft], group: "Panels & notes" },
+    KeyHint { key: "^x", action: "delete the current snapshot after confirmation", commands: &[Command::DeleteSnapshot], group: "Panels & notes" },
+    KeyHint { key: "type", action: "edit the human-written description directly (notes focus only)", commands: &[], group: "Panels & notes" },
+    KeyHint { key: "^e", action: "replace or delete the saved description from the editor (confirmation prompt)", commands: &[Command::ReplaceSavedNote], group: "Panels & notes" },
+    KeyHint { key: "x/Delete", action: "remove selected region", commands: &[Command::DeleteRegion], group: "Image & regions" },
+    KeyHint { key: "u", action: "undo region geometry edit", commands: &[Command::Undo], group: "Image & regions" },
+    KeyHint { key: "[/]", action: "cycle regions (bad and good)", commands: &[Command::CyclePrev, Command::CycleNext], group: "Image & regions" },
+    KeyHint { key: "a", action: "toggle approved lifecycle flag", commands: &[Command::ToggleApproved], group: "Image & regions" },
+    KeyHint { key: "m", action: "toggle region overlays", commands: &[Command::ToggleOverlay], group: "Image & regions" },
+    KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", commands: &[Command::ToggleCreateKind], group: "Image & regions" },
+    KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", commands: &[], group: "Mouse" },
+    KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", commands: &[], group: "Mouse" },
+    KeyHint { key: "middle-click", action: "remove region under pointer", commands: &[], group: "Mouse" },
+    KeyHint { key: "^r", action: "toggle alternate reference when it differs", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
+    KeyHint { key: "^k", action: "create in-memory game snapshot from current render", commands: &[Command::NewGame], group: "Extra / advanced" },
+    KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
+    KeyHint { key: "^a", action: "expand / collapse LLM analysis in the llm-notes pane", commands: &[Command::ToggleAnalysis], group: "Extra / advanced" },
 ];
 
 pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option<Command> {
@@ -121,8 +124,9 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
         Key::Ctrl('d') => Some(Command::ClearDraft),
         Key::Ctrl('x') => Some(Command::DeleteSnapshot),
         Key::Ctrl('e') => Some(Command::ReplaceSavedNote),
-        Key::Ctrl('v') => Some(Command::ToggleContext),
+        Key::Ctrl('v') => Some(Command::ToggleSidebar),
         Key::Ctrl('a') => Some(Command::ToggleAnalysis),
+        Key::Char('?') => Some(Command::ToggleHelp),
         Key::Char('\t') => Some(Command::Focus),
         Key::PageUp => Some(Command::PageUp),
         Key::PageDown => Some(Command::PageDown),
@@ -137,26 +141,18 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
     }
 }
 
-/// Always-visible compact control block: every non-modal control, wrapped to
-/// the terminal width. Nothing is hidden behind a help overlay or silently
-/// truncated with "more" counters.
-pub(crate) fn controls_lines(term_width: u16, image: bool, create_good: bool) -> Vec<String> {
-    let available = term_width.saturating_sub(1).max(10) as usize;
+fn wrap_tokens(width: usize, heading: String, tokens: &[String]) -> Vec<String> {
+    let available = width.max(10);
     let mut lines = Vec::new();
-    let mut line = if image {
-        format!("IMAGE FOCUS  new:{}", if create_good { "good" } else { "bad" })
-    } else {
-        "NOTE EDITOR FOCUS".to_string()
-    };
+    let mut line = heading;
     let mut heading_only = true;
-    for hint in KEY_HINTS {
-        let token = hint.label;
+    for token in tokens {
         let sep = if heading_only { "  " } else { "   " };
         if line.chars().count() + sep.chars().count() + token.chars().count() > available
             && !heading_only
         {
             lines.push(line);
-            line = token.to_string();
+            line = token.clone();
         } else {
             line.push_str(sep);
             line.push_str(token);
@@ -164,6 +160,103 @@ pub(crate) fn controls_lines(term_width: u16, image: bool, create_good: bool) ->
         heading_only = false;
     }
     lines.push(line);
+    lines
+}
+
+/// Compact, focus-aware hint strip. Detailed commands live in `?`/help_lines.
+pub(crate) fn contextual_lines(
+    term_width: u16,
+    focus: Focus,
+    create_good: bool,
+    sidebar_open: bool,
+) -> Vec<String> {
+    let available = term_width.saturating_sub(1).max(10) as usize;
+    let (heading, tokens): (String, Vec<&str>) = match focus {
+        Focus::Editor => (
+            "NOTES FOCUS".to_string(),
+            vec![
+                "type:edit notes",
+                "Tab:next pane",
+                "^s:save & next",
+                "^e:replace/delete note",
+                "^d:revert",
+                if sidebar_open { "^v:collapse sidebar" } else { "^v:open sidebar" },
+                "?:help",
+            ],
+        ),
+        Focus::Image => (
+            format!(
+                "IMAGE FOCUS  new:{}",
+                if create_good { "good" } else { "bad" }
+            ),
+            vec![
+                "L-drag:new/move/resize",
+                "R-drag:pan",
+                "g:toggle kind",
+                "x:delete region",
+                "[/]:select",
+                "u:undo",
+                "a:flag",
+                "m:overlay",
+                "Tab:next pane",
+                "^s:save & next",
+                if sidebar_open { "^v:collapse sidebar" } else { "^v:open sidebar" },
+                "?:help",
+            ],
+        ),
+        Focus::Regions => (
+            "REGIONS FOCUS".to_string(),
+            vec![
+                "j/k:select",
+                "x:delete",
+                "u:undo",
+                "PgUp/Dn:scroll",
+                "Tab:next pane",
+                "^s:save & next",
+                "?:help",
+            ],
+        ),
+        Focus::Queue => (
+            "QUEUE FOCUS".to_string(),
+            vec![
+                "j/k:scroll",
+                "click:open",
+                "PgUp/Dn:scroll",
+                "^o:full queue",
+                "Tab:next pane",
+                "?:help",
+            ],
+        ),
+        Focus::Llm => (
+            "LLM FOCUS".to_string(),
+            vec![
+                "^a:expand/collapse",
+                "PgUp/Dn:scroll",
+                "Tab:next pane",
+                "?:help",
+            ],
+        ),
+    };
+    let tokens: Vec<String> = tokens.into_iter().map(str::to_string).collect();
+    wrap_tokens(available, heading, &tokens)
+}
+
+/// Complete help-panel list (grouped key/action lines, plain text).
+pub(crate) fn help_lines() -> Vec<String> {
+    let mut lines = Vec::new();
+    for group in GROUPS {
+        let hints: Vec<&KeyHint> = KEY_HINTS.iter().filter(|hint| hint.group == *group).collect();
+        if hints.is_empty() {
+            continue;
+        }
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(format!("== {group} =="));
+        for hint in hints {
+            lines.push(format!("  {:<12} {}", hint.key, hint.action));
+        }
+    }
     lines
 }
 
@@ -175,7 +268,8 @@ pub(crate) fn usage_text() -> String {
          \x20     snapshot_review --help\n\n\
          Shows the saved capture/approved reference beside the current render\n\
          (cropped to show as much as the window allows), a classified diff when\n\
-         needed, a numbered region overlay, and a note editor. Numeric targets may\n\
+         needed, a numbered region overlay, and a collapsible sidebar with the\n\
+         editable human notes, regions, queue, and LLM notes. Numeric targets may\n\
          omit leading zeros and resolve to open snapshots first, then\n\
          snapshots/solved/. With no target (or --all) every open snapshot is\n\
          reviewed in turn; `goldens` opens solved goldens. `--fresh` ignores saved\n\
@@ -210,6 +304,8 @@ mod tests {
             "^p" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
             "^o" => vec![(InputEvent::Key(Key::Ctrl('o')), Command::Queue)],
             "^c" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
+            "?" => vec![(key('?'), Command::ToggleHelp)],
+            "^v" => vec![(InputEvent::Key(Key::Ctrl('v')), Command::ToggleSidebar)],
             "^a" => vec![(InputEvent::Key(Key::Ctrl('a')), Command::ToggleAnalysis)],
             "x/Delete" => vec![
                 (key('x'), Command::DeleteRegion),
@@ -230,7 +326,6 @@ mod tests {
             "^d" => vec![(InputEvent::Key(Key::Ctrl('d')), Command::ClearDraft)],
             "^x" => vec![(InputEvent::Key(Key::Ctrl('x')), Command::DeleteSnapshot)],
             "^e" => vec![(InputEvent::Key(Key::Ctrl('e')), Command::ReplaceSavedNote)],
-            "^v" => vec![(InputEvent::Key(Key::Ctrl('v')), Command::ToggleContext)],
             "^r" => vec![(InputEvent::Key(Key::Ctrl('r')), Command::ToggleAlternate)],
             "^k" => vec![(InputEvent::Key(Key::Ctrl('k')), Command::NewGame)],
             "^t" => vec![(InputEvent::Key(Key::Ctrl('t')), Command::NewSelf)],
@@ -277,34 +372,40 @@ mod tests {
     }
 
     #[test]
-    fn controls_block_lists_every_control_without_hiding_behind_help() {
-        for width in [80u16, 120, 200] {
-            let lines = controls_lines(width, true, false);
-            let joined = lines.join("\n");
-            for hint in KEY_HINTS {
-                assert!(
-                    joined.contains(hint.label),
-                    "controls at width {width} omitted {}:\n{joined}",
-                    hint.label
-                );
-            }
-            assert!(joined.contains("IMAGE FOCUS  new:bad"));
-            assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
-            assert!(!joined.contains("F1"));
+    fn help_list_contains_every_control_and_hints_are_focus_aware() {
+        let help = help_lines().join("\n");
+        for hint in KEY_HINTS {
+            assert!(help.contains(hint.key), "help omitted key {}:\n{help}", hint.key);
+            assert!(help.contains(hint.action), "help omitted action for {}:\n{help}", hint.key);
         }
-        let good = controls_lines(120, true, true).join("\n");
+        assert!(help.contains("?"));
+        assert!(!help.contains("F1"));
+        for width in [80u16, 120, 200] {
+            let image = contextual_lines(width, Focus::Image, false, true).join("\n");
+            assert!(image.contains("IMAGE FOCUS  new:bad"));
+            assert!(image.contains("^s:save & next"));
+            assert!(image.contains("?:help"));
+            let lines = contextual_lines(width, Focus::Image, false, true);
+            assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
+            let notes = contextual_lines(width, Focus::Editor, false, true).join("\n");
+            assert!(notes.contains("NOTES FOCUS"));
+            assert!(notes.contains("type:edit notes"));
+            assert!(notes.contains("^v:collapse sidebar"));
+        }
+        let good = contextual_lines(120, Focus::Image, true, true).join("\n");
         assert!(good.contains("IMAGE FOCUS  new:good"));
-        let editor = controls_lines(120, false, false).join("\n");
-        assert!(editor.contains("NOTE EDITOR FOCUS"));
-        assert!(editor.contains("g:new=bad/good"));
+        assert!(contextual_lines(120, Focus::Regions, false, true).join("\n").contains("REGIONS FOCUS"));
+        assert!(contextual_lines(120, Focus::Queue, false, true).join("\n").contains("QUEUE FOCUS"));
+        assert!(contextual_lines(120, Focus::Llm, false, true).join("\n").contains("LLM FOCUS"));
+        let collapsed = contextual_lines(120, Focus::Editor, false, false).join("\n");
+        assert!(collapsed.contains("^v:open sidebar"));
     }
 
     #[test]
     fn controls_use_caret_shorthand_with_case_for_shift() {
-        let image = controls_lines(120, true, false).join("\n");
+        let image = contextual_lines(120, Focus::Image, false, true).join("\n");
         assert!(image.contains("^s:save & next"));
-        assert!(image.contains("^n:next"));
-        assert!(image.contains("^p:prev"));
+        assert!(image.contains("^n:next") || image.contains("Tab:next pane"));
         assert!(!image.contains("Ctrl+"));
         let help = usage_text();
         assert!(help.contains("Notation: ^x = Ctrl+x; letter case respects Shift (^X = Ctrl+Shift+x)."));

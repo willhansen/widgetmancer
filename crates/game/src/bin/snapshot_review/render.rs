@@ -417,64 +417,6 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 }
 
 
-/// Wrap structured document lines while preserving each line's leading
-/// indentation and style. Blank lines and short lines pass through unchanged.
-pub(crate) fn wrap_document_lines(
-    lines: &[DocumentLine],
-    width: usize,
-) -> Vec<DocumentLine> {
-    let width = width.max(1);
-    let mut out = Vec::new();
-    for line in lines {
-        if line.text.is_empty() {
-            out.push(line.clone());
-            continue;
-        }
-        let indent_end = line
-            .text
-            .char_indices()
-            .find(|(_, ch)| *ch != ' ' && *ch != '\t')
-            .map(|(idx, _)| idx)
-            .unwrap_or(line.text.len());
-        let indent = &line.text[..indent_end];
-        let rest = &line.text[indent_end..];
-        if rest.is_empty() {
-            out.push(line.clone());
-            continue;
-        }
-        let indent_width = indent.chars().count();
-        if indent_width >= width {
-            let chars: Vec<char> = line.text.chars().collect();
-            for chunk in chars.chunks(width) {
-                out.push(DocumentLine {
-                    text: chunk.iter().collect(),
-                    style: line.style,
-                });
-            }
-            continue;
-        }
-        let content_width = width - indent_width;
-        let wrapped = wrap_text(rest, content_width);
-        if wrapped.is_empty() {
-            out.push(line.clone());
-        } else {
-            for (index, chunk) in wrapped.into_iter().enumerate() {
-                let text = if index == 0 {
-                    format!("{indent}{chunk}")
-                } else {
-                    format!("{}{}", " ".repeat(indent_width), chunk)
-                };
-                out.push(DocumentLine {
-                    text,
-                    style: line.style,
-                });
-            }
-        }
-    }
-    out
-}
-
-
 /// Apply a pan offset to a focus-centered crop and clamp it to the frame.
 /// Returns the clamped crop and the actually applied pan offset.
 pub(crate) fn pan_crop(
@@ -503,4 +445,27 @@ pub(crate) fn pan_crop(
         crop.y1 = (crop.y0 + height).min(frame_height);
     }
     (crop, (applied_x, applied_y))
+}
+
+/// Number of visibly differing character cells outside the shared crop, so the
+/// UI can warn that the current view is hiding some of the diff.
+pub(crate) fn off_crop_diff_count(
+    before: &[Vec<Glyph>],
+    after: &[Vec<Glyph>],
+    crop: &Crop,
+) -> usize {
+    let width = before.len().min(after.len());
+    let mut count = 0;
+    for x in 0..width {
+        let height = before[x].len().min(after[x].len());
+        for y in 0..height {
+            if x >= crop.x0 && x < crop.x1 && y >= crop.y0 && y < crop.y1 {
+                continue;
+            }
+            if !glyphs_visibly_equal(&before[x][y], &after[x][y]) {
+                count += 1;
+            }
+        }
+    }
+    count
 }

@@ -15,10 +15,11 @@ structural assertions for performance).
    state/messages/status, a frame is drawn after the event. This catches missing
    redraws, invisible confirmations, focus mistakes, and modal/save transitions.
 2. **Command/keymap contract.** One keymap/command registry drives dispatch,
-   the compact always-visible controls block, and `--help`. Contract tests
-   verify every advertised key maps to its command in each declared focus/mode,
-   that focus-gated keys do not silently become text, and that the controls
-   block lists every label at 80/120/200 columns without truncation or `F1`.
+   the focus-aware contextual hints strip, the plain `?` help panel list, and
+   `--help`. Contract tests verify every advertised key maps to its command in
+   each declared focus/mode, that focus-gated keys do not silently become text,
+   that contextual hints stay focus-aware and fit 80/120/200 columns without
+   truncation or `F1`, and that the `?` list includes every registry action.
 3. **Layout-level gesture matrix.** Exercise region gestures through genuinely
    rendered layouts (80x24, 120x40, larger): empty area/interior/corner/edge,
    thin (1×N, 2-wide) and 1×1 regions, thin-edge resizing, label-drag move, and g-toggle good creation,
@@ -42,7 +43,7 @@ structural assertions for performance).
    `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
    `regions-recreate-two`, `region-delete`, `note-replace-confirm`,
    `note-delete-confirm`, `delete-snapshot-confirm`, `queue-after-delete`,
-   `narrow-long-context`. `verify` runs in tests and fails on layout/copy drift;
+   `narrow-long-context`, `help-panel`, `sidebar-collapsed`. `verify` runs in tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection (or `show --all` /
    multiple names to print them sequentially with headers); `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record
@@ -74,26 +75,28 @@ structural assertions for performance).
 
 - `snapshot_review/main.rs` unit tests: domain/store/modal/gesture invariants
   plus in-process harness tests for loop/redraw/save/hotkey/focus/dimming/pan/
-  pointer capture/shared-region-numbering/controls, confirmed note/snapshot
-  deletion, no-diff guidance, context-overlay scrolling, and tier prominence
-  cell styles.
+  pointer capture/shared-region-numbering/contextual-hints, direct notes
+  editing/revert, sidebar pane click+wheel scrolling, off-crop diff counting,
+  confirmed note/snapshot deletion, no-diff guidance, warning-status wrapping,
+  and tier prominence cell styles.
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,
   semantic screen text/cell assertions, persistent result/message inspection.
-- `snapshot_review/keymap.rs` tests: keymap/command contract, focus gating, and
-  always-visible wrapped controls block.
-- `snapshot_review/model.rs`/`render.rs` tests: metrics, structured document
-  model, wrapping/width invariants, region labels/previews for bad and good.
+- `snapshot_review/keymap.rs` tests: keymap/command contract, focus gating,
+  focus-aware contextual hints, and the complete `?` help list.
+- `snapshot_review/model.rs`/`render.rs` tests: metrics, persisted note text,
+  sidebar session state, wrapping/width invariants, off-crop diff counting,
+  region labels/previews for bad and good.
 - `snapshot_review/ui_states.rs` tests + `crates/game/tests/snapshot_review_ui_states.rs`:
   deterministic state renders, key UI contracts, bless/verify/approval flow,
   CLI parsing, and checked-in snapshot verification.
 - `crates/game/src/input_decode.rs` tests: raw byte decoder, SGR mouse motion and
   modifier parsing, key sequences, escape flushing.
 - `crates/game/tests/snapshot_review_tui.rs`: focused PTY smoke tests with
-  semantic screen assertions (save redraw/message, hotkeys, focus behavior,
-  g-toggle/right SGR gestures, pan reset, controls block and ^a, confirmed
-  note/snapshot deletion, resize, clean exit) and existing persistence/note
-  tests.
+  semantic screen assertions (direct notes save/redraw, hotkeys, focus cycle,
+  g-toggle/right SGR gestures, pan reset, contextual hints and `?` help panel,
+  sidebar collapse, ^a analysis, confirmed note/snapshot deletion, resize, clean
+  exit) and existing persistence/note tests.
 - `crates/game/tests/support/pty.rs`: self-tested harness with virtual screen
   parsing and wait-for-settled helpers.
 
@@ -101,15 +104,17 @@ structural assertions for performance).
 
 1. Harness + loop redraw invariant; ^s immediate redraw, visible save
    confirmation, dirty/clean title update; save-and-next primary flow.
-2. Command/keymap registry, contract tests, focus behavior, always-visible
-   compact controls block replacing the F1 help overlay and region edit modal.
+2. Command/keymap registry, contract tests, focus behavior, focus-aware
+   contextual hints and `?` help panel replacing the exhaustive controls block,
+   F1 help overlay, and region edit modal.
 3. Region gesture state machine: threshold, corner/interior/edge/thin/1×1/label
    hit rules, g-toggle good creation anywhere, shared numbering, preview/commit equality,
    pointer capture/clamping, right-drag pan + Esc reset, real-layout matrix.
 4. Raw stdin/SGR decoder + input coalescing + metrics cache/redraw suppression;
    deterministic burst and cache tests.
-5. Structured document model (sections, styled lines, preserved notes formatting,
-   numbered regions, collapsible LLM analysis) with width/structure tests.
+5. Editable human-notes pane, separate regions/queue/LLM sidebar panes,
+   persisted baseline/direct save semantics, and collapsible LLM analysis with
+   width/scroll tests.
 6. PTY screen parser + semantic PTY tests with raw SGR modifier/right-motion
    sequences; docs/README/keymap updates.
 7. Named UI state snapshots + `ui-states` CLI and human review/approval flow.

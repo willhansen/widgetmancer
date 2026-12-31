@@ -28,9 +28,10 @@ snapshot_review --help
   `snapshots/solved/<id>` is a hard error listing both paths. Discovery,
   numeric resolution, and `goldens` refuse to load either until fixed manually.
 
-`goldens` starts in image focus; open mode starts in the snapshot-note editor
-unless the first target is a solved fixture (then image focus). A solved fixture
-opened through a numeric target still has region/approval capabilities.
+All modes start with focus in the human-notes pane of the sidebar (typing edits
+the description immediately; `Tab` cycles notes -> image -> regions -> queue ->
+llm notes). A solved fixture opened through a numeric target still has
+region/approval capabilities.
 
 ## 2. Fixtures, references, and approval
 
@@ -113,12 +114,12 @@ Both concepts still exist as derived state, but there is **one primary action**:
 `^s` saves/submits **and advances** to the next fixture (staying on the
 last). `^g` is not used.
 
-- **Approved flag** (`a` in image focus; `flag:true/false` in title;
-  `Approved flag:` in document): lifecycle/submission flag. New/in-memory
+- **Approved flag** (`a` in image focus; `flag:true/false` in title):
+  lifecycle/submission flag. New/in-memory
   snapshots default to false and auto-approve when empty (no regions, no note);
   loaded snapshots inherit explicit `review.json.approved` if present, otherwise
   auto-approve empty open snapshots (solved snapshots default true).
-- **Archive approval** (`Archive approval:` in document): writes the archival
+- **Archive approval** (`archive=...` on queue rows): writes the archival
   approved copy and `approval.json` entry for the displayed current render +
   regions. `^s` commits archive approval whenever an approved game snapshot
   is saved (in-memory or existing); self-snapshots have no archive. Legacy
@@ -140,11 +141,14 @@ last). `^g` is not used.
   then committed with one rename.
 - Existing-snapshot saves preflight move destinations and roll back note,
   `review.json`, and directory move if approval fails.
-- Notes append under `## Appended note (YYYY-MM-DD)`; empty/missing notes are
-  skipped without clearing the editor. `^e` replaces the persisted note with a
-  non-empty draft or deletes it when the draft is empty, after a confirmation
-  prompt. Replacement/deletion uses the same lock and atomic-write rules; `^d`
-  still clears only the in-memory draft.
+- The human-written description (`notes.md`, or legacy `issue.md`) is loaded
+  directly into the notes pane at startup with the cursor at the end. `^s`
+  rewrites the file with the editor's trimmed text when the editor differs from
+  its loaded baseline; unchanged or empty notes are skipped without modifying
+  the file. `^e` opens a confirmation prompt to replace the persisted note when
+  the editor has unsaved edits, or delete it when the editor is empty or still
+  matches its loaded baseline. Replacement/deletion uses the same lock and
+  atomic-write rules; `^d` reverts unsaved note and region edits in memory.
 - `^x` deletes the current snapshot only after a `y` confirmation (dirty drafts
   are called out and discarded). In-memory snapshots are removed from the queue
   without disk access; on-disk fixtures are renamed to a staging path and
@@ -158,18 +162,19 @@ last). `^g` is not used.
 
 ## 3. Navigation, drafts, undo, and quitting
 
-- Queue order and drafts are in memory. `^n`/`^p` preserve each
-  snapshot's note draft, selected region, document scroll, overlay state,
-  alternate-reference state, and view pan; navigating to a different snapshot
-  starts from its own session state (default unpanned), and approval resets the
+- Queue order and edits are in memory. `^n`/`^p` preserve each snapshot's
+  notes buffer and baseline, selected region, per-pane sidebar scroll offsets,
+  overlay state, alternate-reference state, and view pan; navigating to a
+  different snapshot starts from its own session state, and approval resets the
   current pan.
-- Regions and notes remain **dirty** until saved (`^s`), approved, or
-  discarded (`^d` clears current draft). Title and queue show
-  `DIRTY(note,regions)`.
-- Undo (`u`, image focus) covers region create/delete/move/resize. Selection
-  clicks and zero-movement drags do not create undo entries; cancelling a drag
-  with `Esc` restores the original geometry and removes its undo entry. Undo
-  stacks clear on save, approval, and discard; they are capped at 32 entries.
+- Regions and human notes remain **dirty** until saved (`^s`), approved, or
+  reverted (`^d` restores the saved baseline and clears region undo). Title and
+  queue show `DIRTY(note,regions)`.
+- Undo (`u`, image or regions focus) covers region create/delete/move/resize.
+  Selection clicks and zero-movement drags do not create undo entries;
+  cancelling a drag with `Esc` restores the original geometry and removes its
+  undo entry. Undo stacks clear on save, approval, and discard; they are capped
+  at 32 entries.
 - `^n` on the last fixture exits when clean. If there are dirty visible or
   hidden sessions, it opens the quit prompt instead of exiting.
 - Quit (`^c`, `Esc`) with any dirty session opens a prompt:
@@ -177,22 +182,23 @@ last). `^g` is not used.
     summary)
   - `d`: discard all drafts and quit
   - `Esc` / quit keys: stay
-- `^d` clears only the current snapshot's in-memory draft. `^e` acts on the
-  persisted `notes.md`/`issue.md` (replace with the current draft or delete it
-  when the draft is empty) and always confirms first. `^x` deletes the current
-  snapshot after confirmation; deleting the last fixture exits.
+- `^d` reverts the current snapshot's unsaved note and region edits to their
+  loaded baseline (in-memory snapshots revert to empty) and never touches
+  persisted files. `^e` acts on the persisted `notes.md`/`issue.md` (replace
+  with the edited buffer, or delete when the buffer is empty or unchanged) and
+  always confirms first. `^x` deletes the current snapshot after confirmation;
+  deleting the last fixture exits.
 
 ## 4. Screen anatomy
 
 ```
-row 0   Snapshot NNNN (pos/total) [status, dirty, focus, flag, ref, delta,
-                                  diff counts] (colored title background)
-row 1   pane labels (ellipsized when narrow)
-row 2.. image panes (reference / candidate / current / diff)  | context pane
-...     ----------------------------------------------------------+ (wide terminals)
-        snapshot note editor (focus border + real cursor)
-row -k  notification / selected-region detail / last result / legend
-row -m..-1 compact controls block (every control, wrapped to terminal width)
+row 0   Snapshot NNNN (pos/total) [status, dirty, flag, ref, summary]
+row 1   pane labels (ellipsized when narrow)                    | sidebar:
+row 2.. image panes (reference / candidate / current / diff)     | human notes (editable, direct editing)
+...     --------------------------------------------------------+ regions (numbered list, selectable)
+        no bottom editor; sidebar and evidence share the height   | queue (entries, click to open)
+row -k  status row (one row; warnings/errors wrap to two rows)    | llm notes (collapsed count / expandable)
+row -m.. contextual hints for the focused pane (fixed height, includes ?:help)
 ```
 
 - Panes share one crop sized to the pane, centered on the union of regions and
@@ -207,40 +213,41 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
   candidate pane when the committed candidate also differs). Otherwise show
   reference, optional candidate, current, and a diff pane. The candidate pane
   appears only when the active reference is `approved` for a solved fixture
-  whose candidate differs from both approved and current.
+  whose candidate differs from both approved and current. The diff pane label
+  appends `(+N off-view)` when changed cells exist outside the shared crop.
 - Overlay tints are precomputed once per crop/frame and shared by panes.
   Bad regions are red, good regions green, selected yellow with outline, drag
   preview cyan. Labels are `N:B` for bad regions, `N:G` for good regions, and
   `N:B`/`N:G` for active creation previews using the shared next number.
-- The right-hand context pane is titled `snapshot context` and renders a
-  structured, styled document: STATUS / SNAPSHOT NOTES / REGIONS / LLM ANALYSIS
-  sections, highlighted markdown headings, preserved leading indentation,
-  coloured bad/good region lines, and LLM analysis collapsed by default (`^a`
-  expands/collapses it). It wraps and scrolls with `PgUp`/`PgDn`. The context
-  column appears when the terminal is at least 80 columns wide, the context
-  rectangle has at least 3 rows, and the image keeps at least 40 columns;
-  otherwise it is omitted so the image keeps usable space. `^v` toggles a
-  scrollable context overlay that keeps the title, status row, and controls
-  visible while showing the full context pane above them; `PgUp`/`PgDn` scroll
-  it and `Esc`/`^c`/`^v` close it without quitting.
-- The editor height is bounded to `4..12` rows and reserves the always-visible
-  status row and controls block, so chrome never covers editable content.
+- The collapsible right-hand sidebar is toggled with `^v` and omitted when the
+  terminal is narrower than 64 columns or cannot keep at least 40 columns for
+  image evidence or enough height for the panes. It contains four panes:
+  `human notes` (directly editable `notes.md`/`issue.md`, cursor at the end on
+  load, focus border/cursor), `regions` (numbered list with selection styling),
+  `queue` (compact entries; clicking a row jumps), and `llm notes`
+  (`analysis.md`, muted, marked not human-approved, collapsed by default with
+  `^a` expanding). Each pane scrolls with `PgUp`/`PgDn` when focused and with
+  the mouse wheel while hovered (the notes pane wheel moves the editor cursor
+  by rows).
+- Focus starts in the human-notes pane in every mode. `Tab` cycles notes ->
+  image -> regions -> queue -> llm notes -> notes; clicking a pane focuses it;
+  clicking regions selects a region and clicking a queue row opens that
+  snapshot. Focus is shown in the contextual hint heading, the pane border and
+  cursor, and strong dimming of inactive panes (image panes dim in sidebar
+  focus; non-focused sidebar panes and the image dim for other focus targets).
 - When there is no visual difference, no regions, no persisted note or LLM
   analysis, and no unsaved note draft, the status row shows next-step guidance
-  (`^v context`, `Tab add note`, `^s save`, `^x delete`) in place of the
-  region legend.
-- Focus is shown in the title (`focus:image`/`focus:note`), the first
-  controls line (`IMAGE FOCUS`/`NOTE EDITOR FOCUS`), the editor label/cursor,
-  and strong dimming of the inactive pane (image panes dim in note editor
-  focus; the editor dims in image focus).
+  (`no visual difference — type notes, drag regions, ^s save, ? help`) in place
+  of the region legend.
 - Title segments are prioritized and omitted to fit the terminal width
-  (status, dirty state, focus, approved flag, reference, candidate delta, diff
-  counts), so the essentials stay visible on narrow terminals.
-- The compact controls block always lists every control, wrapped between
-  tokens to fit the terminal width, derived from the same keymap registry as
-  dispatch and `--help`. Its first line starts with the focus label and, in
-  image focus, the active creation kind (`new:bad`/`new:good`). There is no `F1`
-  help overlay and no hidden/truncated controls counter.
+  (`OPEN`/`SOLVED`, `clean`/`DIRTY(...)`, `flag:true/false`, `ref=...`,
+  `matches` or `N changed`).
+- Contextual hints at the bottom show focus-aware primary tokens (focus label,
+  active creation kind in image focus, `?:help`, `^v` sidebar state) and never
+  truncate. The complete keyboard/mouse list lives in the plain help panel
+  opened by `?` (grouped lines, scrollable with `PgUp`/`PgDn`/wheel, closed by
+  `Esc`/`^c`/`?`), generated from the same keymap registry as dispatch and
+  `--help`. There is no `F1` help mode.
 
 ## 5. Interaction model
 
@@ -248,17 +255,18 @@ row -m..-1 compact controls block (every control, wrapped to terminal width)
 
 | Key | Action |
 |---|---|
-| `^s` | save/submit and advance (`review.json`, note, move, archive approval; stays on last) |
+| `^s` | save/submit and advance (`review.json`, changed note, move, archive approval; stays on last) |
 | `^n` / `^p` | next / previous snapshot (last dirty prompts) |
 | `^o` | queue overlay (filter, jump) |
 | `^c` / `Esc` | quit (dirty prompt) |
-| `^d` | clear current draft (not the persisted note) |
+| `^d` | revert current in-memory note and region edits to baseline |
 | `^e` | replace or delete the persisted note (confirmation prompt) |
-| `^v` | toggle the scrollable context overlay |
+| `^v` | toggle the collapsible sidebar |
 | `^x` | delete the current snapshot (confirmation prompt) |
-| `Tab` | toggle image / note-editor focus |
-| `^a` | expand / collapse LLM analysis |
-| `PgUp` / `PgDn` | scroll context pane or overlay |
+| `?` | open/close the help panel list |
+| `Tab` | cycle focus: notes / image / regions / queue / llm |
+| `^a` | expand / collapse LLM analysis in the llm-notes pane |
+| `PgUp` / `PgDn` | scroll the focused pane or open modal/help list |
 | `^k` / `^t` | create in-memory game snapshot / self-snapshot (secondary) |
 | `^r` | toggle alternate reference when available (secondary) |
 
@@ -275,7 +283,7 @@ notation for ASCII control bytes.
 | Key / gesture | Action |
 |---|---|
 | left-drag empty area | create numbered region of selected kind (`bad`/`good`) |
-| `g` | toggle new-region kind between `bad` and `good` (controls show `new:bad`/`new:good`) |
+| `g` | toggle new-region kind between `bad` and `good` (hints show `new:bad`/`new:good`) |
 | left-drag region interior | move selected region |
 | left-drag region label (`N:B`/`N:G`) | move selected region (works for thin/1×1/no-interior regions too; labels over a different region yield to that region's click target) |
 | left-drag region corner | resize both axes |
@@ -303,29 +311,42 @@ preview, move/resize restore the original region geometry and remove the undo
 entry, and a pan gesture resets pan to the origin. Selection clicks and
 zero-movement drags do not create undo entries.
 
-### 5.3 Note editor focus
+### 5.3 Human-notes pane focus
 
-Printable keys edit the snapshot note; arrows/Home/End move through soft-wrapped
-visual rows (clicking the editor positions the cursor). Typing `a` edits text,
-not the approved flag.
+The notes pane directly edits the human-written description (`notes.md` or
+legacy `issue.md`). On load the buffer contains the persisted text with the
+cursor at the end; navigating restores that snapshot's buffer/cursor. Printable
+keys edit the note; arrows/Home/End move through soft-wrapped visual rows
+(clicking the pane positions the cursor). Typing `a` edits text, not the
+approved flag. `^s` writes the edited text directly when it differs from the
+baseline.
 
-### 5.4 Modals
+### 5.4 Sidebar panes, modals, and help
 
+- Regions pane focus: `Up`/`Down` or `j`/`k` select/cycle regions, `x`/Delete/
+  Backspace delete the selected region, `u` undo, `[`/`]` cycle; click selects
+  a row; wheel or `PgUp`/`PgDn` scroll the list.
+- Queue pane focus: `Up`/`Down` or `j`/`k` and `PgUp`/`PgDn`/wheel scroll;
+  click a row opens that snapshot; `^o` still opens the full filter/jump modal.
+- LLM-notes pane focus: `PgUp`/`PgDn`, arrows, and wheel scroll; `^a` toggles
+  expanded/collapsed analysis.
 - Confirmation prompts: `^x` opens a delete-snapshot prompt (dirty warning when
   needed; `y` confirms, `Esc`/`^c` stay); `^e` opens a replace-saved-note prompt
-  when the draft is non-empty or delete-saved-note when empty. They ignore other
-  keys until confirmed or cancelled.
-- Context overlay (`^v`): full context pane in a centered box between the title
-  and status/controls rows; `PgUp`/`PgDn` scroll; `Esc`/`^c`/`^v` close.
+  when the notes buffer has edits, or delete-saved-note when the buffer is empty
+  or unchanged from baseline. Other keys are ignored until confirmed/cancelled.
+- Help panel (`?`): plain grouped key/mouse list, scrollable with `PgUp`/`PgDn`,
+  arrows, Home/End, or wheel; `Esc`/`^c`/`?` close it. It leaves the title,
+  status row, and contextual hints visible.
 - Queue overlay (`^o`): cached entry lines; `f` cycles
   `all → review-needed → dirty → approved`; `/` enters numeric jump search
   (`Enter` jumps, `Esc` exits search and keeps the overlay); `j/k` or arrows
-  select; `Enter` opens; `Esc` closes.
+  select; wheel moves selection; `Enter` opens; `Esc`/`^c` close.
 - Quit prompt: appears when quitting with dirty visible/hidden sessions; `s`
   saves all dirty snapshots and quits, `d` discards all and quits, `Esc`/quit
   keys stay.
 - Modals are sized to the terminal and clip within bounds. `--help` prints the
-  grouped key/gesture table from the same registry as the controls block.
+  grouped key/gesture table from the same registry as the help panel and
+  contextual hints.
 
 ### 5.5 Notifications
 
@@ -333,7 +354,8 @@ not the approved flag.
   prompt is active; save confirmations are success-level and persist as the
   last result.
 - Warnings/errors persist across ordinary keys and mouse holds until replaced,
-  navigation, or another notification; drag feedback is not cleared by `Hold`.
+  navigation, or another notification; they wrap to up to two status rows on
+  narrow terminals; drag feedback is not cleared by `Hold`.
 - The notification row shows the current message, else the selected-region
   detail, else the persistent last save result, else no-diff/no-rationale
   next-step guidance, else the legend (when overlays are on).
@@ -345,14 +367,19 @@ not the approved flag.
   in queue order.
 - Pane painting, overlay tints, and diff-pane classifications are bounded by
   the visible crop and computed once per screen square, not per cell per pane.
+  The off-crop diff count scans outside the visible crop only when a diff pane
+  is rebuilt.
 - `SnapshotMetrics` (diff breakdown, candidate delta/diff-vs-current, region
   counts) is cached by `(view, alternate, state_revision)` and shared by title,
   panes, and modals; preview-only drags reuse the cache while region geometry
   changes invalidate it. Full-frame comparison still scans the whole frame
-  because counts are global. The structured document wrap is cached by
-  view/width/text; persisted-note state is cached on the view instead of
-  hitting the filesystem every frame.
-- Queue entry lines are computed when the overlay opens and reused across
+  because counts are global. Persisted-note state is cached on the view instead
+  of hitting the filesystem every frame; the human-notes buffer lives in
+  per-snapshot session state.
+- Sidebar panes draw directly from the working model: human notes from the
+  session editor, regions from working regions, queue from cached review state,
+  and LLM notes from cached `analysis.md` text (wrapped only when expanded).
+  Queue entry lines are computed when the overlay opens and reused across
   selection/filter redraws.
 - Output is emitted row-major with coalesced SGR changes and cursor moves only
   when the next changed cell is not adjacent.
@@ -375,29 +402,34 @@ not the approved flag.
   Note replace/delete and snapshot deletion failures also leave the fixture and
   editor intact, report an error, and are refused while another save lock is
   live; deletion of paths outside the snapshot root is refused.
-- Existing snapshots: empty note / missing note file skips note and leaves
-  typed text untouched (unless quitting with save-all, which clears whitespace
-  drafts after saving). In-memory snapshots write `notes.md` (possibly empty)
-  and clear the editor on save.
+- Existing snapshots: unchanged or empty notes are skipped without modifying
+  the file or clearing the editor. In-memory snapshots write `notes.md`
+  (possibly empty) on save. `^d` restores the loaded baseline; `^e` explicitly
+  replaces/deletes the persisted file after confirmation.
 - Invalid regions (unknown status, non-positive number, negative/unordered
   bounds) are rejected before writing approval data.
-- Tiny terminals clip panes/modals within bounds, keep the controls block
-  wrapped, and clip modal contents without escaping the terminal.
+- Tiny terminals clip panes/modals within bounds, wrap contextual hints, keep
+  the help/queue modals inside the terminal, and hide the sidebar when it cannot
+  preserve a usable image width.
 
 ## 8. Module layout
 
 - `main.rs`: CLI parsing/unified queue entry, TUI event loop, input/action
-  handling, gesture state machine, pan/focus/dimming, and painting.
-- `model.rs`: fixture/reference/approval/session state, region normalization and
-  numbering, document build, and `SnapshotMetrics`.
+  handling, sidebar panes and focus cycle, gesture state machine,
+  pan/focus/dimming, and painting.
+- `model.rs`: fixture/reference/approval/session state (notes buffer, sidebar
+  scrolls), region normalization and numbering, persisted-note text, and
+  `SnapshotMetrics`.
 - `store.rs`: discovery/duplicate checks, fixture loading, archive validation,
-  locking, atomic writes, review-state persistence, and the single save/approval
-  transaction.
-- `render.rs`: pure crop/pan/layout, pane/overlay/diff-pane, and wrapping
-  helpers.
-- `ui.rs`: title/queue text and modal geometry/rendering.
-- `keymap.rs`: single command/key-hint registry driving dispatch, the compact
-  always-visible controls block, and `--help` usage text.
+  locking, atomic writes (including direct note replacement), review-state
+  persistence, and the single save/approval transaction.
+- `render.rs`: pure crop/pan/layout, pane/overlay/diff-pane, off-crop diff
+  counting, and wrapping helpers.
+- `ui.rs`: title/queue text and modal geometry/rendering (including positioned
+  help panels).
+- `keymap.rs`: single command/contextual-hint/help-list registry driving
+  dispatch, the focus-aware hints strip, the `?` help panel list, and `--help`
+  usage text.
 - `ui_states.rs`: named, deterministic review UI state snapshots and the
   `ui-states list|show|verify|bless` CLI.
 - `harness.rs` (`cfg(test)`): in-process `TestSession` driving `process_event`
@@ -412,32 +444,36 @@ gesture matrix, focused PTY integration, and borrowed game-test patterns) is
 documented in [`SNAPSHOT_REVIEW_TESTING.md`](SNAPSHOT_REVIEW_TESTING.md).
 
 - Unit tests (`snapshot_review/*`, `input_decode.rs`, `review_ui.rs`,
-  `snapshot.rs`): state and archive loading, hash/path validation, structured
-  document/title/controls formatting, keymap/dispatch contract, in-process
+  `snapshot.rs`): state and archive loading, hash/path validation, direct note
+  editing/title/contextual-hint/help formatting, keymap/dispatch contract, in-process
   event-loop save redraw and focus behavior, region masking/normalization/
   clamping/undo and live drag previews, shared good/bad numbering, corner/edge/
-  interior/1×1/thin-resize/label-drag-move hit rules, pointer-capture clamping, Esc cancel
-  restoring geometry/pan, focus dimming, metrics-cache reuse, mouse coalescing,
-  raw SGR decoding (right-button motion, modifiers, keys), dirty guards,
-  save-all quit, rollback, duplicate detection, lock stale/recycled handling,
-  modal wrapping, parallel load ordering, persisted region-number history,
-  delete/note-replace transactions and lock/path guards, no-diff guidance,
-  context-overlay scrolling, tier prominence cell styles, and UI state
-  snapshot rendering/verify/approval flow.
-- PTY tests (`crates/game/tests/snapshot_review_tui.rs`): note typing/save,
-  immediate ^s redraw/confirmation, focus-dependent hotkeys, raw SGR
-  left/right-button mouse gestures and `g`-toggle good creation (region persistence and pan reset),
-  compact always-visible controls block and ^a analysis, last-golden save, previous
-  navigation, queue overlay, confirmed note/snapshot deletion, clean
-  resize/exit; the shared PTY harness parses output into a semantic screen grid.
+  interior/1×1/thin-resize/label-drag-move hit rules, pointer-capture clamping,
+  Esc cancel restoring geometry/pan, focus dimming, sidebar pane scroll/click
+  behavior, mouse wheel scrolling, notes cursor-at-end/direct editing, warning
+  status wrapping, off-crop diff counting, help panel/contextual hints,
+  metrics-cache reuse, mouse coalescing, raw SGR decoding (right-button motion,
+  modifiers, keys), dirty guards, save-all quit, rollback, duplicate detection,
+  lock stale/recycled handling, modal wrapping, parallel load ordering, persisted
+  region-number history, delete/note-replace transactions and lock/path guards,
+  no-diff guidance, tier prominence cell styles, and UI state snapshot
+  rendering/verify/approval flow.
+- PTY tests (`crates/game/tests/snapshot_review_tui.rs`): direct note
+  typing/save, immediate ^s redraw/confirmation, focus-dependent hotkeys, raw
+  SGR left/right-button mouse gestures and `g`-toggle good creation (region
+  persistence and pan reset), contextual hints and `?` help panel, sidebar
+  collapse, ^a analysis, last-golden save, previous navigation, queue overlay,
+  confirmed note/snapshot deletion, clean resize/exit; the shared PTY harness
+  parses output into a semantic screen grid.
 - Named UI state snapshots (`crates/game/tests/snapshot_review_ui_states.rs`
-  and `crates/game/tests/ui_states/`): verify checked-in screens via
+  and `crates/game/tests/ui_states/`, 19 states including `help-panel` and
+  `sidebar-collapsed`): verify checked-in screens via
   `snapshot_review ui-states verify`; approve reviewed states with
   `snapshot_review ui-states bless <name> --reviewer <name> --note <what>`.
   `snapshot_review ui-states show <name>` renders truecolor for human review
   (`--plain` for text); `show --all` (or multiple names) prints states with
-  headers one after another in list order for sequential review. Because the controls block appears in every state, a
-  control-copy change touches all fixtures: inspect the per-state diff (or
+  headers one after another in list order for sequential review. Because the contextual-hint strip appears in every state, a
+  hint-copy change touches all fixtures: inspect the per-state diff (or
   bless only affected states) rather than treating `ui-states bless --all` as a
   blind refresh.
 - Commands:

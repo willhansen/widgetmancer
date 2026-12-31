@@ -82,11 +82,16 @@ Shows the saved capture or approved golden reference beside a fresh render of
 the current working tree (one shared crop), with a classified diff pane when
 they visibly differ. Identical current/reference views collapse into one pane;
 a committed candidate `screen.txt` pane appears only when it differs from both.
-On a wide terminal the split snapshot notes (`notes.md`), numbered regions, and
-LLM analysis (`analysis.md`) are shown in a scrollable column. The note editor
-and image/region view are separated by strong focus dimming and explicit focus
-labels; every control is always shown in a compact wrapped block at the bottom
-(no `F1` help mode).
+On a wide terminal a collapsible sidebar (`^v`) holds the directly editable human
+description (`notes.md`/`issue.md`) plus separate small panes for numbered
+regions, the queue, and LLM analysis (`analysis.md`, muted and marked not
+human-approved). The tool starts in the notes pane with the cursor at the end of
+the description; `Tab` cycles notes -> image -> regions -> queue -> llm notes.
+Focus is reinforced by pane borders/cursor and strong dimming. A compact
+focus-aware hint strip replaces the old exhaustive controls block, and `?` opens
+a plain grouped list of every key/gesture. Mouse wheel scrolling works in the
+scrollable panes, queue modal, and help list; the diff pane label shows
+`(+N off-view)` when changed cells are outside the shared crop.
 
 With no target (or `--all`) it sweeps every open issue; numeric/path targets are
 reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
@@ -96,22 +101,24 @@ resuming the last position; `--fresh` ignores saved state.
 Keys and gestures (notation: leading `^` = Ctrl, so `^s` = Ctrl+s; case respects Shift, so `^S` = Ctrl+Shift+s):
 
 - `^s` — save/submit and advance (stays on the last fixture): writes
-  `snapshot/review.json`, appends a non-empty note to `notes.md`, moves approved
-  snapshots to `snapshots/solved/`, commits archive approval for approved game
-  snapshots, and shows a persistent result confirmation.
+  `snapshot/review.json`, writes the edited human description directly to
+  `notes.md` when it differs from the loaded baseline, moves approved snapshots
+  to `snapshots/solved/`, commits archive approval for approved game snapshots,
+  and shows a persistent result confirmation.
 - `^n` / `^p` — next / previous fixture; drafts stay in memory. On the
   last fixture with dirty drafts it opens the quit prompt instead of exiting.
 - `^o` — queue overlay with filters, issue jumps, and resuming position;
   `--fresh` ignores saved state.
 - `^r` — toggle the alternate reference (`candidate`/`last-approved`) when
   it differs.
-- `Tab` / click — switch focus between image/regions and the snapshot-note
-  editor; `PageUp`/`PageDown` scroll the context column or overlay; `^a`
-  expands/collapses the structured context pane's LLM analysis; `^v` opens a
-  scrollable context overlay when the context column is dropped.
+- `Tab` / click — cycle/focus notes, image, regions, queue, and llm-notes panes;
+  `PageUp`/`PageDown` scroll the focused pane or open modal/help list; `^a`
+  expands/collapses the LLM-notes pane analysis; `^v` collapses/opens the
+  sidebar; `?` opens/closes the plain help panel (also scrollable with the mouse
+  wheel).
 - Image focus: left-drag empty area creates a numbered region of the currently
   selected kind (`bad` by default; `g` toggles `bad`/`good`, shown as
-  `new:bad`/`new:good` in the controls block). Drag a region interior or its
+  `new:bad`/`new:good` in the hint heading). Drag a region interior or its
   numbered `N:B`/`N:G` label to move it (labels make small/no-interior regions
   movable too), or any edge/corner to resize. Thin regions (width or height 1,
   including 1x1) resize from their edges too—when both edges of an axis
@@ -125,10 +132,11 @@ Keys and gestures (notation: leading `^` = Ctrl, so `^s` = Ctrl+s; case respects
   previous, and `^b` is deliberately unbound for tmux); dirty quit prompts
   offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
   stay.
-- `^d` clears the current draft (not the persisted note); `^e` replaces the
-  persisted note with the current draft or deletes it when the draft is empty
-  (confirmation prompt); `^x` deletes the current snapshot after confirmation.
-  `^k`/`^t` create in-memory game or self snapshots.
+- `^d` reverts the current snapshot's unsaved note and region edits back to
+  baseline (never touches persisted files); `^e` replaces the persisted note
+  when the notes buffer has edits, or deletes it when the buffer is empty or
+  unchanged (confirmation prompt); `^x` deletes the current snapshot after
+  confirmation. `^k`/`^t` create in-memory game or self snapshots.
 - `snapshot_review ui-states list|show|verify|bless` manages the named,
   human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.
 
@@ -138,10 +146,10 @@ share one stable number sequence (persisted in `review.json`
 as known-bad), while good regions mark acceptable areas and mask overlapping bad
 area back to gated. Neither kind is auto-deleted or renumbered. Region
 text notes/links from older metadata are ignored in the UI (read-compatible).
-The context pane renders structured STATUS / SNAPSHOT NOTES / REGIONS / ANALYSIS
-sections with styled lines and collapsed analysis, and mouse drag motion is
-coalesced. Input uses a custom SGR decoder so right-drag motion and modifier
-bits work (Termion 2 drops those events).
+The sidebar notes pane edits the human description directly; regions, queue, and
+LLM analysis are separate panes, and mouse drag motion is coalesced. Input uses
+a custom SGR decoder so right-drag motion, wheel events, and modifier bits work
+(Termion 2 drops those events).
 
 See [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md) for the CLI,
 module layout, screen anatomy, complete key map, and verification, and
