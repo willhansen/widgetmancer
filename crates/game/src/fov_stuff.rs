@@ -771,6 +771,7 @@ impl FieldOfViewResult {
         top_view_combined_fov
     }
 
+    #[allow(dead_code)]
     fn without_sub_views(&self) -> Self {
         FieldOfViewResult {
             center_square: self.center_square,
@@ -1997,9 +1998,11 @@ pub fn portal_aware_field_of_view_from_point_traced_with_altitude(
         .rounded_towards_full_visibility(1e-3)
 }
 
+#[allow(dead_code)]
 fn point_in_view_arc(view_arc: AngleInterval) -> WorldMove {
     unit_vector_from_angle(view_arc.center_angle()).cast_unit()
 }
+#[allow(dead_code)]
 fn visibility_of_square(
     view_arc: AngleInterval,
     rel_square: WorldStep,
@@ -2062,6 +2065,7 @@ fn merge_contiguous_arc_intervals(mut intervals: Vec<AngleInterval>) -> Vec<Angl
     intervals
 }
 
+#[allow(dead_code)]
 fn square_visibility_from_one_view_arc(
     visibility_arc: AngleInterval,
     square_relative_to_center: WorldStep,

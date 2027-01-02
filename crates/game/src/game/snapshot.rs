@@ -330,7 +330,7 @@ fn player_json(game: &Game) -> String {
     match &game.player_optional {
         None => "null".to_string(),
         Some(player) => {
-            let mut fields = vec![
+            let fields = vec![
                 ("position", square_json(player.position)),
                 ("faced_direction", step_json(player.faced_direction.step())),
                 ("blink_range", player.blink_range.to_string()),

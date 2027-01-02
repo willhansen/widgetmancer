@@ -257,7 +257,7 @@ pub(crate) fn usage_text() -> String {
         }
         out.push('\n');
     }
-    out.push_str("Run via: cargo run -p game --features debug-tools --bin snapshot_review -- <args>");
+    out.push_str("Run via: ./snapshot-review <args> (release by default; SNAPSHOT_REVIEW_DEBUG=1 for the dev build)");
     out
 }
 

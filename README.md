@@ -100,7 +100,7 @@ Ctrl+Delete word deletion, Ctrl+Left/Right word movement, Ctrl+Home/End).
 by pane borders/cursor and dimming of inactive sidebar panes while the image
 stays full color. A compact focus-aware hint strip replaces the old exhaustive
 controls block, and `?` opens a plain grouped list of every key/gesture. Mouse
-wheel scrolling works in the scrollable panes, queue modal, and help list; the
+wheel scrolling works in the scrollable panes, queue pane, and help list; the
 diff pane label shows `(+N off-view)` when changed cells are outside the shared
 crop.
 
@@ -119,8 +119,9 @@ Keys and gestures (notation: leading `^` = Ctrl):
 - `^a` — explicitly approve the current candidate render as the official
   snapshot reference (commits a new archive approval entry; the prior approved
   copy stays in history).
-- `^n` / `^p` — next / previous snapshot globally; drafts stay in memory. On the
-  last snapshot with dirty drafts it opens the quit prompt.
+- `^n` / `^p` — next / previous snapshot globally. Switching away from a
+  snapshot with unsaved notes or regions requires choosing `s` save & leave,
+  `d` abandon & leave, or `Esc` to stay.
 - `Tab` / click — cycle/focus notes, image, regions, queue, and read-only
   LLM-notes panes; drag the sidebar frame to resize. `PageUp`/`PageDown` scroll
   the focused pane/help list; `?` opens the plain help panel. `Esc` cancels a
@@ -157,8 +158,16 @@ module layout, screen anatomy, complete key map, and verification, and
 [`docs/SNAPSHOT_REVIEW_UI.md`](docs/SNAPSHOT_REVIEW_UI.md) for the UI design
 rationale.
 
-The wrapper rebuilds from source (like `./snapshot-tool`); the underlying
-command is `cargo run -p game --features debug-tools --bin snapshot_review --`.
+The wrapper rebuilds from source (like `./snapshot-tool`); it runs the release
+build by default for fast snapshot loading/rendering
+(`cargo run --release -p game --features debug-tools --bin snapshot_review --`).
+Set `SNAPSHOT_REVIEW_DEBUG=1` to use the faster-to-compile dev profile while
+editing the tool itself.
+
+Snapshots are loaded as lightweight metadata first, filtered, and then only the
+selected snapshot is rendered before the first frame; remaining views are
+hydrated lazily or by background prefetch. A zero-sized terminal report falls
+back to 120×40 until a valid resize arrives.
 
 ## Font debugging
 

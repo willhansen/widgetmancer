@@ -22,6 +22,7 @@ impl RadialShockwave {
             floor_color_enum,
         }
     }
+    #[allow(dead_code)]
     fn normalized_single_period_triangle_sine_wave(x: f32) -> f32 {
         let y = if x.abs() > 1.0 {
             0.0

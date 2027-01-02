@@ -316,6 +316,7 @@ impl PortalGeometry {
         }
     }
 
+    #[allow(dead_code)]
     fn diagonal_portal_aware_step(
         &self,
         start: SquareWithKingDir,

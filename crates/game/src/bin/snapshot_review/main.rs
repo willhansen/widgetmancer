@@ -2,9 +2,9 @@
 //!
 //! Standalone and terminal-only: it renders the current working tree beside the
 //! saved reference, shows a classified diff, and edits snapshot notes/regions.
-//! `^s` is the single save/submit action (approved snapshots move to
-//! `snapshots/solved/` and game snapshots commit archive approval); `^n`/
-//! `^p` navigate while preserving in-memory drafts. See
+//! `^s` saves annotations/candidate render (auto/updating archive approval when
+//! appropriate) and game snapshots can also commit explicit archive approval
+//! with `^a`; `^n`/`^p` navigate while preserving in-memory drafts. See
 //! `docs/SNAPSHOT_REVIEW.md`. (The repo-root `./snapshot-review` wrapper runs
 //! this bin through cargo.)
 
@@ -20,7 +20,6 @@ pub(crate) use model::*;
 pub(crate) use render::*;
 pub(crate) use store::*;
 
-use std::collections::HashMap;
 use std::io::{stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -64,6 +63,16 @@ const EDITOR_COLORS: EditorColors = EditorColors {
 fn usage() -> std::process::ExitCode {
     eprintln!("{}", keymap::usage_text());
     std::process::ExitCode::from(2)
+}
+
+fn terminal_dimensions(reported: Option<(u16, u16)>) -> (u16, u16) {
+    reported
+        .filter(|&(width, height)| width > 0 && height > 0)
+        .unwrap_or((120, 40))
+}
+
+fn current_terminal_size() -> (u16, u16) {
+    terminal_dimensions(terminal_size().ok())
 }
 
 struct CliOptions {
@@ -171,7 +180,6 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run_review(options: CliOptions) -> Result<Vec<NoteOutcome>, String> {
-    duplicate_snapshot_check(&options.base)?;
     let snapshot_roots = if options.mode == ReviewMode::Golden
         || options.all
         || options.targets.is_empty()
@@ -188,7 +196,7 @@ fn run_review(options: CliOptions) -> Result<Vec<NoteOutcome>, String> {
             .map(|target| resolve_snapshot_root(target, &options.base))
             .collect::<Result<Vec<_>, _>>()?
     };
-    let views = load_views(&snapshot_roots)?;
+    let views = load_views_metadata(&snapshot_roots)?;
     let views: Vec<SnapshotView> = views
         .into_iter()
         .filter(|view| options.filter.matches(view, false))
@@ -201,6 +209,7 @@ fn run_review(options: CliOptions) -> Result<Vec<NoteOutcome>, String> {
     }
     let mut app =
         ReviewApp::new_with_mode(views, options.mode, Some(options.base.clone()), options.fresh);
+    app.ensure_current_hydrated()?;
     run_tui(&mut app)
 }
 
@@ -258,6 +267,15 @@ enum Gesture {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingLeave {
+    Next,
+    Previous,
+    Jump(usize),
+    NewGame,
+    NewSelf,
+}
+
 #[derive(Clone, Copy)]
 struct PaneGeometry {
     origin: (u16, u16),
@@ -290,7 +308,7 @@ struct ReviewApp {
     message_level: MessageLevel,
     term_width: u16,
     term_height: u16,
-    last: HashMap<(u16, u16), Glyph>,
+    last: CellGrid,
     dirty: bool,
     focus: Focus,
     selected_golden_region: Option<usize>,
@@ -302,6 +320,7 @@ struct ReviewApp {
     create_good: bool,
     pan: (i32, i32),
     quit_prompt: bool,
+    leave_prompt: Option<PendingLeave>,
     sidebar_width: Option<u16>,
     sidebar_expanded: Focus,
     sidebar_resizing: bool,
@@ -340,7 +359,7 @@ impl ReviewApp {
         base: Option<PathBuf>,
         fresh: bool,
     ) -> Self {
-        let (term_width, term_height) = terminal_size().unwrap_or((120, 40));
+        let (term_width, term_height) = current_terminal_size();
         let session_count = views.len();
         let sessions: Vec<SessionState> = views
             .iter()
@@ -366,7 +385,7 @@ impl ReviewApp {
             message_level: MessageLevel::Info,
             term_width,
             term_height,
-            last: HashMap::new(),
+            last: CellGrid::empty(),
             dirty: true,
             focus: Focus::Editor,
             selected_golden_region: None,
@@ -376,6 +395,7 @@ impl ReviewApp {
             create_good: false,
             pan: (0, 0),
             quit_prompt: false,
+            leave_prompt: None,
             sidebar_width: None,
             sidebar_expanded: Focus::Editor,
             sidebar_resizing: false,
@@ -404,6 +424,32 @@ impl ReviewApp {
     #[cfg(test)]
     fn new_golden(views: Vec<SnapshotView>) -> Self {
         Self::new_with_mode(views, ReviewMode::Golden, None, true)
+    }
+
+    fn ensure_current_hydrated(&mut self) -> Result<(), String> {
+        let root = self.current().snapshot_root.clone();
+        hydrate_view(&mut self.views[self.index])
+            .map_err(|error| format!("{}: {error}", root.display()))
+    }
+
+    fn apply_hydrated(&mut self, root: PathBuf, result: Result<SnapshotView, String>) {
+        let Some(index) = self
+            .views
+            .iter()
+            .position(|view| view.snapshot_root == root && !view.hydrated)
+        else {
+            return;
+        };
+        match result {
+            Ok(mut view) => {
+                view.state_revision = self.views[index].state_revision.wrapping_add(1);
+                self.views[index] = view;
+                self.metrics_cache = None;
+            }
+            Err(error) => {
+                self.views[index].hydration_error = Some(error);
+            }
+        }
     }
 
     fn load_state(&mut self) {
@@ -665,6 +711,8 @@ impl ReviewApp {
             approval: ApprovalInfo::default(),
             analysis: String::new(),
             state_revision: 0,
+            hydrated: true,
+            hydration_error: None,
         };
         refresh_view_document(&mut view);
         let id = view.number.clone();
@@ -688,7 +736,7 @@ impl ReviewApp {
         let w = self.term_width.max(1) as usize;
         let h = self.term_height.max(1) as usize;
         let mut buffer = vec![vec![blank_glyph(); h]; w];
-        for (&(x, y), &glyph) in &self.last {
+        for (x, y, glyph) in self.last.iter() {
             if (x as usize) < w && (y as usize) < h {
                 buffer[x as usize][y as usize] = glyph;
             }
@@ -713,6 +761,8 @@ impl ReviewApp {
             approval: ApprovalInfo::default(),
             analysis: String::new(),
             state_revision: 0,
+            hydrated: true,
+            hydration_error: None,
         };
         refresh_view_document(&mut view);
         let id = view.number.clone();
@@ -826,6 +876,7 @@ impl ReviewApp {
         self.gesture = None;
         self.after_pane = None;
         self.quit_prompt = false;
+        self.leave_prompt = None;
         self.help_open = false;
         self.help_scroll = 0;
         self.sidebar_resizing = false;
@@ -835,16 +886,28 @@ impl ReviewApp {
 
     /// Move to the next issue; `false` when the queue is exhausted.
     fn advance(&mut self) -> bool {
+        if self.index + 1 >= self.views.len() {
+            self.store_session();
+            if self.index < self.reviewed.len() {
+                self.reviewed[self.index] = true;
+            }
+            let _ = self.save_state();
+            return false;
+        }
+        let target = self.index + 1;
+        if let Err(error) = hydrate_view(&mut self.views[target]) {
+            let root = self.views[target].snapshot_root.clone();
+            self.notify(
+                format!("could not load {}: {error}", root.display()),
+                MessageLevel::Error,
+            );
+            return true;
+        }
         self.store_session();
         if self.index < self.reviewed.len() {
             self.reviewed[self.index] = true;
         }
-        self.index += 1;
-        if self.index >= self.views.len() {
-            self.index = self.views.len() - 1;
-            let _ = self.save_state();
-            return false;
-        }
+        self.index = target;
         self.load_session();
         self.reset_transient_state();
         self.ensure_current_queue_visible();
@@ -859,8 +922,17 @@ impl ReviewApp {
         if self.index == 0 {
             return false;
         }
+        let target = self.index - 1;
+        if let Err(error) = hydrate_view(&mut self.views[target]) {
+            let root = self.views[target].snapshot_root.clone();
+            self.notify(
+                format!("could not load {}: {error}", root.display()),
+                MessageLevel::Error,
+            );
+            return false;
+        }
         self.store_session();
-        self.index -= 1;
+        self.index = target;
         self.load_session();
         self.reset_transient_state();
         self.ensure_current_queue_visible();
@@ -1523,6 +1595,22 @@ impl ReviewApp {
         if index >= self.views.len() {
             return;
         }
+        if index != self.index && self.has_unsaved_edits() {
+            self.leave_prompt = Some(PendingLeave::Jump(index));
+            self.notify(
+                "unsaved snapshot changes: s save & leave, d abandon & leave, Esc stay",
+                MessageLevel::Warning,
+            );
+            return;
+        }
+        if let Err(error) = hydrate_view(&mut self.views[index]) {
+            let root = self.views[index].snapshot_root.clone();
+            self.notify(
+                format!("could not load {}: {error}", root.display()),
+                MessageLevel::Error,
+            );
+            return;
+        }
         if index != self.index {
             self.store_session();
             self.index = index;
@@ -1533,6 +1621,7 @@ impl ReviewApp {
         self.message = None;
         self.message_level = MessageLevel::Info;
         self.quit_prompt = false;
+        self.leave_prompt = None;
         self.help_open = false;
         self.help_scroll = 0;
         self.sidebar_resizing = false;
@@ -1593,9 +1682,26 @@ impl ReviewApp {
         if target == self.index {
             return Action::None;
         }
+        let before = self.index;
         self.jump_to(target);
+        if self.index == before {
+            return Action::Redraw;
+        }
         self.ensure_current_queue_visible();
         Action::Redraw
+    }
+
+    fn finish_pending_leave(&mut self, pending: PendingLeave) -> Action {
+        match pending {
+            PendingLeave::Next => Action::Next,
+            PendingLeave::Previous => Action::Previous,
+            PendingLeave::Jump(index) => {
+                self.jump_to(index);
+                Action::Redraw
+            }
+            PendingLeave::NewGame => self.create_game_snapshot(),
+            PendingLeave::NewSelf => self.create_self_snapshot(),
+        }
     }
 
     fn hint_lines(&self) -> Vec<String> {
@@ -1900,6 +2006,31 @@ impl ReviewApp {
     }
 
     fn handle_event_inner(&mut self, event: InputEvent) -> Action {
+        if let Some(pending) = self.leave_prompt {
+            match event {
+                InputEvent::Key(Key::Char('s')) => match self.save_current_snapshot() {
+                    Ok(outcome) => {
+                        self.pending_outcomes.push(outcome);
+                        self.leave_prompt = None;
+                        return self.finish_pending_leave(pending);
+                    }
+                    Err(error) => {
+                        self.notify(format!("save failed: {error}"), MessageLevel::Error);
+                    }
+                },
+                InputEvent::Key(Key::Char('d')) => {
+                    self.discard_current_edits();
+                    self.leave_prompt = None;
+                    return self.finish_pending_leave(pending);
+                }
+                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
+                    self.leave_prompt = None;
+                    self.notify("leave cancelled", MessageLevel::Info);
+                }
+                _ => {}
+            }
+            return Action::Redraw;
+        }
         if self.quit_prompt {
             match event {
                 InputEvent::Key(Key::Char('s')) => {
@@ -2312,12 +2443,12 @@ impl ReviewApp {
             Command::SaveAndNext => Action::SaveAndNext,
             Command::ApproveCurrent => self.approve_current_render(),
             Command::Next => {
-                if self.index + 1 >= self.views.len()
-                    && (self.has_unsaved_edits() || self.has_hidden_unsaved_edits())
-                {
-                    self.quit_prompt = true;
-                    let message = self.quit_prompt_message();
-                    self.notify(message, MessageLevel::Warning);
+                if self.has_unsaved_edits() {
+                    self.leave_prompt = Some(PendingLeave::Next);
+                    self.notify(
+                        "unsaved snapshot changes: s save & leave, d abandon & leave, Esc stay",
+                        MessageLevel::Warning,
+                    );
                     Action::Redraw
                 } else {
                     Action::Next
@@ -2326,6 +2457,13 @@ impl ReviewApp {
             Command::Previous => {
                 if self.index == 0 {
                     self.notify("already at first snapshot", MessageLevel::Info);
+                    Action::Redraw
+                } else if self.has_unsaved_edits() {
+                    self.leave_prompt = Some(PendingLeave::Previous);
+                    self.notify(
+                        "unsaved snapshot changes: s save & leave, d abandon & leave, Esc stay",
+                        MessageLevel::Warning,
+                    );
                     Action::Redraw
                 } else {
                     Action::Previous
@@ -2345,8 +2483,30 @@ impl ReviewApp {
                 }
                 Action::Redraw
             }
-            Command::NewGame => self.create_game_snapshot(),
-            Command::NewSelf => self.create_self_snapshot(),
+            Command::NewGame => {
+                if self.has_unsaved_edits() {
+                    self.leave_prompt = Some(PendingLeave::NewGame);
+                    self.notify(
+                        "unsaved snapshot changes: s save & fork, d abandon & fork, Esc stay",
+                        MessageLevel::Warning,
+                    );
+                    Action::Redraw
+                } else {
+                    self.create_game_snapshot()
+                }
+            }
+            Command::NewSelf => {
+                if self.has_unsaved_edits() {
+                    self.leave_prompt = Some(PendingLeave::NewSelf);
+                    self.notify(
+                        "unsaved snapshot changes: s save & snapshot, d abandon & snapshot, Esc stay",
+                        MessageLevel::Warning,
+                    );
+                    Action::Redraw
+                } else {
+                    self.create_self_snapshot()
+                }
+            }
             Command::ClearDraft => {
                 self.discard_current_edits();
                 self.notify("reverted unsaved draft edits", MessageLevel::Info);
@@ -2496,13 +2656,7 @@ impl ReviewApp {
             return Ok(());
         }
 
-        let mut cells: HashMap<(u16, u16), Glyph> = HashMap::new();
-        for x in 0..self.term_width {
-            for y in 0..self.term_height {
-                cells.insert((x, y), blank_glyph());
-            }
-        }
-
+        let mut cells = CellGrid::new(self.term_width, self.term_height);
         let hint_lines = self.hint_lines();
         let hints_height = hint_lines.len() as u16;
         let main_bottom = self.main_bottom();
@@ -2678,7 +2832,7 @@ impl ReviewApp {
                     let y0 = 2;
                     let y1 = (origins[i].1 + pane_height as u16).min(main_bottom);
                     for y in y0..y1 {
-                        cells.insert((x, y), Glyph::new('│', sep_fg, sep_bg));
+                        cells.insert(x, y, Glyph::new('│', sep_fg, sep_bg));
                     }
                 }
             } else {
@@ -2688,7 +2842,7 @@ impl ReviewApp {
                         continue;
                     }
                     for x in 0..left_width.min(self.term_width) {
-                        cells.insert((x, y), Glyph::new('─', sep_fg, sep_bg));
+                        cells.insert(x, y, Glyph::new('─', sep_fg, sep_bg));
                     }
                 }
             }
@@ -2814,7 +2968,25 @@ impl ReviewApp {
             );
         }
 
-        if self.quit_prompt {
+        if let Some(pending) = self.leave_prompt {
+            let view = self.current();
+            let action = match pending {
+                PendingLeave::Next | PendingLeave::Previous | PendingLeave::Jump(_) => "leave",
+                PendingLeave::NewGame | PendingLeave::NewSelf => "create a new snapshot",
+            };
+            let lines = vec![
+                format!("Snapshot #{} has unsaved note or region changes.", view.number),
+                format!("s: save & {action}   d: abandon & {action}   Esc: stay"),
+            ];
+            ui::draw_modal_box(
+                &mut cells,
+                self.term_width,
+                self.term_height,
+                "Leave with unsaved changes?",
+                &lines,
+                82,
+            );
+        } else if self.quit_prompt {
             let lines = vec![
                 "Unsubmitted in-memory edits will be lost if discarded.".to_string(),
                 "s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay".to_string(),
@@ -2831,10 +3003,10 @@ impl ReviewApp {
         let mut wrote_any = false;
         for y in 0..self.term_height {
             for x in 0..self.term_width {
-                let Some(glyph) = cells.get(&(x, y)).copied() else {
+                let Some(glyph) = cells.get(x, y).copied() else {
                     continue;
                 };
-                if self.last.get(&(x, y)) == Some(&glyph) {
+                if self.last.get(x, y) == Some(&glyph) {
                     continue;
                 }
                 if !wrote_any {
@@ -2867,7 +3039,7 @@ impl ReviewApp {
 
     fn draw_sidebar_pane_box(
         &self,
-        cells: &mut HashMap<(u16, u16), Glyph>,
+        cells: &mut CellGrid,
         rect: Rect,
         title: &str,
         focused: bool,
@@ -2895,7 +3067,7 @@ impl ReviewApp {
                     ' '
                 };
                 let fg = if ch == ' ' { DOC_FG } else { border };
-                cells.insert((cx, cy), Glyph::new(ch, fg, DOC_BG));
+                cells.insert(cx, cy, Glyph::new(ch, fg, DOC_BG));
             }
         }
         for (i, ch) in format!(" {title} ").chars().enumerate() {
@@ -2903,11 +3075,11 @@ impl ReviewApp {
             if cx >= rect.x + rect.width - 1 {
                 break;
             }
-            cells.insert((cx, rect.y), Glyph::new(ch, border, DOC_BG));
+            cells.insert(cx, rect.y, Glyph::new(ch, border, DOC_BG));
         }
     }
 
-    fn draw_sidebar(&self, cells: &mut HashMap<(u16, u16), Glyph>) {
+    fn draw_sidebar(&self, cells: &mut CellGrid) {
         let Some(panes) = self.sidebar_panes() else {
             return;
         };
@@ -3066,7 +3238,7 @@ impl ReviewApp {
     /// Draw lines clipped/scrolled inside a sidebar pane's inner rectangle.
     fn draw_sidebar_content_lines(
         &self,
-        cells: &mut HashMap<(u16, u16), Glyph>,
+        cells: &mut CellGrid,
         rect: Rect,
         scroll: usize,
         lines: Vec<(String, RGB8, bool)>,
@@ -3108,7 +3280,7 @@ impl ReviewApp {
                 (*fg, DOC_BG)
             };
             for x in 0..width {
-                cells.insert((inner.x + x as u16, y), Glyph::new(' ', fg, bg));
+                cells.insert(inner.x + x as u16, y, Glyph::new(' ', fg, bg));
             }
             ui::put_text_at(
                 cells,
@@ -3125,7 +3297,7 @@ impl ReviewApp {
         Some(inner)
     }
 
-    fn draw_help_modal(&mut self, cells: &mut HashMap<(u16, u16), Glyph>) {
+    fn draw_help_modal(&mut self, cells: &mut CellGrid) {
         let main_bottom = self.main_bottom();
         let max_visible = main_bottom.saturating_sub(4).max(4) as usize;
         let width = ui::modal_width(self.term_width, 86);
@@ -3181,18 +3353,18 @@ impl ReviewApp {
         })
     }
 
-    fn put_line(&self, cells: &mut HashMap<(u16, u16), Glyph>, row: u16, text: &str, fg: RGB8, bg: RGB8) {
+    fn put_line(&self, cells: &mut CellGrid, row: u16, text: &str, fg: RGB8, bg: RGB8) {
         if row >= self.term_height {
             return;
         }
         for (x, character) in (0..self.term_width).zip(text.chars().chain(std::iter::repeat(' '))) {
-            cells.insert((x, row), Glyph::new(character, fg, bg));
+            cells.insert(x, row, Glyph::new(character, fg, bg));
         }
     }
 
     fn put_pane_label(
         &self,
-        cells: &mut HashMap<(u16, u16), Glyph>,
+        cells: &mut CellGrid,
         label: &str,
         origin: (u16, u16),
         max_width: u16,
@@ -3216,13 +3388,13 @@ impl ReviewApp {
             if x >= right || row >= self.term_height {
                 break;
             }
-            cells.insert((x, row), Glyph::new(character, TITLE_FG, TITLE_BG));
+            cells.insert(x, row, Glyph::new(character, TITLE_FG, TITLE_BG));
         }
     }
 
     fn put_pane(
         &self,
-        cells: &mut HashMap<(u16, u16), Glyph>,
+        cells: &mut CellGrid,
         pane: &[Vec<Glyph>],
         origin: (u16, u16),
         pane_width: usize,
@@ -3237,7 +3409,7 @@ impl ReviewApp {
                     continue;
                 }
                 if let Some(glyph) = pane.get(x).and_then(|column| column.get(y)) {
-                    cells.insert((cx, cy), *glyph);
+                    cells.insert(cx, cy, *glyph);
                 }
             }
         }
@@ -3284,7 +3456,7 @@ fn dim_glyph(glyph: Glyph) -> Glyph {
 }
 
 fn dim_cells_rect(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+    cells: &mut CellGrid,
     x: u16,
     y: u16,
     width: u16,
@@ -3292,17 +3464,60 @@ fn dim_cells_rect(
 ) {
     for cx in x..x.saturating_add(width) {
         for cy in y..y.saturating_add(height) {
-            if let Some(glyph) = cells.get_mut(&(cx, cy)) {
+            if let Some(glyph) = cells.get_mut(cx, cy) {
                 *glyph = dim_glyph(*glyph);
             }
         }
     }
 }
 
+fn is_deferrable_text_event(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::Key(Key::Char(_)))
+}
+
 enum TuiEvent {
     Input(InputEvent),
     Resize,
     InputClosed,
+    Hydrated {
+        root: PathBuf,
+        result: Result<SnapshotView, String>,
+    },
+}
+
+fn spawn_prefetch(app: &ReviewApp, tx: mpsc::Sender<TuiEvent>) {
+    let targets: Vec<PathBuf> = app
+        .views
+        .iter()
+        .filter(|view| !view.hydrated && view.hydration_error.is_none())
+        .map(|view| view.snapshot_root.clone())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get().saturating_sub(1))
+        .unwrap_or(1)
+        .clamp(1, 4)
+        .min(targets.len());
+    let targets = std::sync::Arc::new(targets);
+    let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..workers {
+        let targets = std::sync::Arc::clone(&targets);
+        let next = std::sync::Arc::clone(&next);
+        let tx = tx.clone();
+        std::thread::spawn(move || loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= targets.len() {
+                break;
+            }
+            let root = targets[index].clone();
+            let result = load_view(&root);
+            if tx.send(TuiEvent::Hydrated { root, result }).is_err() {
+                break;
+            }
+        });
+    }
 }
 
 fn coalesce_input_events(events: Vec<InputEvent>) -> Vec<InputEvent> {
@@ -3383,6 +3598,7 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
     } else {
         None
     };
+    spawn_prefetch(app, tx.clone());
     drop(tx);
 
     let result = (|| -> Result<Vec<NoteOutcome>, String> {
@@ -3395,17 +3611,21 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
             batch.extend(rx.try_iter());
             let mut input = Vec::new();
             let mut closed = false;
+            let mut hydrated = Vec::new();
             for message in batch {
                 match message {
                     TuiEvent::Resize => {}
                     TuiEvent::InputClosed => closed = true,
                     TuiEvent::Input(event) => input.push(event),
+                    TuiEvent::Hydrated { root, result } => hydrated.push((root, result)),
                 }
             }
-            if let Ok((width, height)) = terminal_size() {
-                if (width, height) != (app.term_width, app.term_height) {
-                    app.resize(width, height);
-                }
+            for (root, result) in hydrated {
+                app.apply_hydrated(root, result);
+            }
+            let (width, height) = current_terminal_size();
+            if (width, height) != (app.term_width, app.term_height) {
+                app.resize(width, height);
             }
             if app.dirty {
                 app.draw(out)?;
@@ -3414,14 +3634,21 @@ fn tui_loop(app: &mut ReviewApp, out: &mut impl Write) -> Result<Vec<NoteOutcome
                 if matches!(event, InputEvent::Unsupported) {
                     continue;
                 }
+                // Non-text events (navigation, mouse, chords) can depend on
+                // geometry computed by draw(), so flush pending text frames
+                // before dispatching them.
+                if app.dirty && !is_deferrable_text_event(&event) {
+                    app.draw(out)?;
+                }
                 let (new_outcomes, should_exit) = app.process_event(event);
                 outcomes.extend(new_outcomes);
                 if should_exit {
                     return Ok(outcomes);
                 }
-                if app.dirty {
-                    app.draw(out)?;
-                }
+            }
+            // Coalesce a burst of text input (e.g. paste) into one frame paint.
+            if app.dirty {
+                app.draw(out)?;
             }
             if closed {
                 break;
@@ -3508,6 +3735,8 @@ mod tests {
             approval: ApprovalInfo::default(),
             analysis: String::new(),
             state_revision: 0,
+            hydrated: true,
+            hydration_error: None,
         }
     }
 
@@ -3536,10 +3765,13 @@ mod tests {
     fn put_pane_does_not_panic_when_layout_exceeds_pane_data() {
         let dir = temp_dir("pane_bounds");
         let app = ReviewApp::new(vec![dummy_view(&dir, false)]);
-        let mut cells = HashMap::new();
-        let pane = vec![vec![blank_glyph(); 1]; 1];
+        let mut cells = CellGrid::new(80, 40);
+        let mut pane = vec![vec![blank_glyph(); 1]; 1];
+        let marker = Glyph::new('X', RGB8::new(255, 0, 0), RGB8::new(0, 0, 0));
+        pane[0][0] = marker;
         app.put_pane(&mut cells, &pane, (0, 2), 4, 4, 80, 40);
-        assert_eq!(cells.len(), 1);
+        assert_eq!(cells.get(0, 2), Some(&marker));
+        assert_ne!(cells.get(1, 2), Some(&marker));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3994,7 +4226,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_keeps_in_memory_draft_without_discard() {
+    fn leaving_dirty_snapshot_requires_save_or_abandon() {
         let dir = temp_dir("dirty_guard");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
         app.handle_event(Event::Key(Key::Char('h')));
@@ -4002,16 +4234,44 @@ mod tests {
         assert!(app.note_dirty());
         assert!(matches!(
             app.handle_event(Event::Key(Key::Ctrl('n'))),
+            Action::Redraw
+        ));
+        assert!(app.leave_prompt.is_some(), "dirty leave must prompt");
+        assert_eq!(app.index, 0);
+        // Esc stays on the dirty snapshot.
+        app.handle_event(Event::Key(Key::Esc));
+        assert!(app.leave_prompt.is_none());
+        assert_eq!(app.index, 0);
+        assert_eq!(app.editor.text(), "hi");
+        // d abandons and leaves.
+        app.handle_event(Event::Key(Key::Ctrl('n')));
+        assert!(matches!(
+            app.handle_event(Event::Key(Key::Char('d'))),
             Action::Next
         ));
         app.advance();
         assert_eq!(app.index, 1);
+        // Going back is clean and immediate.
         assert!(matches!(
             app.handle_event(Event::Key(Key::Ctrl('p'))),
             Action::Previous
         ));
         app.retreat();
-        assert_eq!(app.editor.text(), "hi");
+        assert_eq!(app.editor.text(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dirty_jump_click_and_keep_prompt_then_abandon_leaves() {
+        let dir = temp_dir("dirty_jump");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
+        app.handle_event(Event::Key(Key::Char('x')));
+        app.jump_to(1);
+        assert_eq!(app.index, 0);
+        assert_eq!(app.leave_prompt, Some(PendingLeave::Jump(1)));
+        app.handle_event(Event::Key(Key::Char('d')));
+        assert_eq!(app.index, 1);
+        assert!(app.leave_prompt.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4075,11 +4335,11 @@ mod tests {
         let label_row = (0..app.term_height)
             .find(|&y| {
                 (0..80)
-                    .map(|x| app.last.get(&(x, y)).map(|g| g.character).unwrap_or(' '))
+                    .map(|x| app.last.get(x, y).map(|g| g.character).unwrap_or(' '))
                     .collect::<String>()
                     .starts_with("current")
             })
-            .unwrap_or_else(|| panic!("stacked pane label was overwritten:\n{}", (0..app.term_height).map(|y| (0..80).map(|x| app.last.get(&(x,y)).map(|g| g.character).unwrap_or(' ')).collect::<String>()).collect::<Vec<_>>().join("\n")));
+            .unwrap_or_else(|| panic!("stacked pane label was overwritten:\n{}", (0..app.term_height).map(|y| (0..80).map(|x| app.last.get(x,y).map(|g| g.character).unwrap_or(' ')).collect::<String>()).collect::<Vec<_>>().join("\n")));
         let _ = label_row;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4133,10 +4393,12 @@ mod tests {
         app.dirty = true;
         let mut out = Vec::new();
         app.draw(&mut out).unwrap();
+        assert_eq!(app.last.width(), app.term_width);
+        assert_eq!(app.last.height(), app.term_height);
         assert!(
             app.last
-                .keys()
-                .all(|&(x, y)| x < app.term_width && y < app.term_height),
+                .iter()
+                .all(|(x, y, _)| x < app.term_width && y < app.term_height),
             "draw emitted cells outside the terminal"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4304,6 +4566,7 @@ mod tests {
             linked_snapshot: None,
             reason: None,
         });
+        app.views[0].golden_regions_baseline = app.views[0].golden_regions.clone();
         app.views[0].next_golden_region_number = 2;
         app.handle_event(Event::Key(Key::Ctrl('k')));
         assert_eq!(app.views.len(), 2);
@@ -4782,12 +5045,10 @@ mod tests {
     }
 
     #[test]
-    fn quit_guards_dirty_edits_in_other_sessions() {
-        let dir = temp_dir("hidden_dirty");
-        let mut app = ReviewApp::new(vec![dummy_view(&dir, false), dummy_view(&dir, false)]);
+    fn quit_guards_current_dirty_edits() {
+        let dir = temp_dir("quit_dirty");
+        let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.editor.insert_char('x');
-        app.jump_to(1);
-        assert!(app.has_hidden_unsaved_edits());
         assert!(matches!(
             app.handle_event(Event::Key(Key::Ctrl('c'))),
             Action::Redraw
@@ -4805,7 +5066,7 @@ mod tests {
             app.handle_event(Event::Key(Key::Char('d'))),
             Action::Cancel
         ));
-        assert!(app.sessions[0].note.text().is_empty());
+        assert!(app.editor.text().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4846,7 +5107,7 @@ mod tests {
         ];
         refresh_view_document(&mut view);
         let app = ReviewApp::new_golden(vec![view]);
-        let mut session = TestSession::new(app, 120, 34);
+        let session = TestSession::new(app, 120, 34);
         let screen = session.screen_text();
         assert!(screen.contains("#1 bad [1:1:2:2]"), "{screen}");
         assert!(!screen.contains("note: gap"), "legacy metadata is ignored: {screen}");
@@ -4865,28 +5126,23 @@ mod tests {
             app.handle_event(Event::Key(Key::Ctrl('n'))),
             Action::Redraw
         ));
-        assert!(app.quit_prompt);
+        assert_eq!(app.leave_prompt, Some(PendingLeave::Next));
         assert_eq!(app.editor.text(), "x");
         app.handle_event(Event::Key(Key::Esc));
-        assert!(!app.quit_prompt);
+        assert!(app.leave_prompt.is_none());
         assert_eq!(app.editor.text(), "x");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn quit_save_all_saves_visible_and_hidden_dirty_snapshots() {
-        let base = temp_dir("quit_save_all");
-        let first_root = base.join("0001");
-        let second_root = base.join("0002");
-        for root in [&first_root, &second_root] {
-            std::fs::create_dir_all(root.join("snapshot")).unwrap();
-            std::fs::write(root.join("notes.md"), "# old\n").unwrap();
-        }
-        let mut first = dummy_view(&first_root, true);
-        first.number = "0001".to_string();
-        let mut second = dummy_view(&second_root, true);
-        second.number = "0002".to_string();
-        let mut app = ReviewApp::new_golden(vec![first, second]);
+    fn leave_prompt_save_writes_note_and_continues() {
+        let base = temp_dir("leave_save_all");
+        let root = base.join("0001");
+        std::fs::create_dir_all(root.join("snapshot")).unwrap();
+        std::fs::write(root.join("notes.md"), "# old\n").unwrap();
+        let mut view = dummy_view(&root, true);
+        view.number = "0001".to_string();
+        let mut app = ReviewApp::new(vec![view]);
         app.base_dir = Some(base.clone());
         app.term_width = 80;
         app.term_height = 24;
@@ -4894,24 +5150,16 @@ mod tests {
         for ch in "first note".chars() {
             app.handle_event(Event::Key(Key::Char(ch)));
         }
-        app.jump_to(1);
-        for ch in "second note".chars() {
-            app.handle_event(Event::Key(Key::Char(ch)));
-        }
         assert!(matches!(
-            app.handle_event(Event::Key(Key::Ctrl('c'))),
+            app.handle_event(Event::Key(Key::Ctrl('n'))),
             Action::Redraw
         ));
-        assert!(app.quit_prompt);
-        assert!(matches!(
-            app.handle_event(Event::Key(Key::Char('s'))),
-            Action::Cancel
-        ));
-        assert_eq!(app.pending_outcomes.len(), 2);
-        let first_notes = std::fs::read_to_string(first_root.join("notes.md")).unwrap();
-        let second_notes = std::fs::read_to_string(second_root.join("notes.md")).unwrap();
+        assert_eq!(app.leave_prompt, Some(PendingLeave::Next));
+        let (outcomes, exit) = app.process_event(Event::Key(Key::Char('s')));
+        assert_eq!(outcomes.len(), 1);
+        assert!(exit, "leaving the last snapshot after save exits");
+        let first_notes = std::fs::read_to_string(root.join("notes.md")).unwrap();
         assert!(first_notes.contains("first note"), "{first_notes}");
-        assert!(second_notes.contains("second note"), "{second_notes}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -5156,6 +5404,77 @@ mod tests {
         let views = load_views(&roots).unwrap();
         let numbers: Vec<&str> = views.iter().map(|view| view.number.as_str()).collect();
         assert_eq!(numbers, vec!["0003", "0001", "0002"]);
+        let metadata = load_views_metadata(&roots).unwrap();
+        let metadata_numbers: Vec<&str> = metadata.iter().map(|view| view.number.as_str()).collect();
+        assert_eq!(metadata_numbers, vec!["0003", "0001", "0002"]);
+        assert!(metadata.iter().all(|view| !view.hydrated && view.after.is_empty()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zero_sized_terminal_reports_fall_back_to_default_dimensions() {
+        assert_eq!(terminal_dimensions(Some((0, 0))), (120, 40));
+        assert_eq!(terminal_dimensions(Some((0, 40))), (120, 40));
+        assert_eq!(terminal_dimensions(Some((120, 0))), (120, 40));
+        assert_eq!(terminal_dimensions(None), (120, 40));
+        assert_eq!(terminal_dimensions(Some((90, 30))), (90, 30));
+    }
+
+    #[test]
+    fn metadata_load_defers_screen_and_render_until_hydration() {
+        let base = temp_dir("lazy_hydrate");
+        let root = base.join("0001");
+        let snapshot = root.join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("screen.txt"), cell_text('A')).unwrap();
+        std::fs::write(snapshot.join("review.json"), r#"{"kind":"self_snapshot"}"#).unwrap();
+        let mut metadata = load_view_metadata(&root).unwrap();
+        assert!(!metadata.hydrated);
+        assert!(metadata.candidate.is_empty());
+        assert!(metadata.after.is_empty());
+        hydrate_view(&mut metadata).unwrap();
+        assert!(metadata.hydrated);
+        assert!(!metadata.candidate.is_empty());
+        assert!(!metadata.after.is_empty());
+        let full = load_view(&root).unwrap();
+        assert_eq!(metadata.candidate, full.candidate);
+        assert_eq!(metadata.after, full.after);
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Metadata loading must not perform the game render; an invalid game
+        // state is reported only when that view is actually hydrated.
+        let base = temp_dir("lazy_game_error");
+        let root = base.join("0001");
+        let snapshot = root.join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("screen.txt"), cell_text('A')).unwrap();
+        std::fs::write(snapshot.join("game_state.json"), "not json").unwrap();
+        let mut metadata = load_view_metadata(&root).unwrap();
+        assert!(!metadata.hydrated);
+        assert!(hydrate_view(&mut metadata).is_err());
+        assert!(metadata.hydration_error.is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_hydrated_fills_background_view_without_overwriting_hydrated_views() {
+        let base = temp_dir("apply_hydrated");
+        let root = base.join("0001");
+        let snapshot = root.join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("screen.txt"), cell_text('A')).unwrap();
+        std::fs::write(snapshot.join("review.json"), r#"{"kind":"self_snapshot"}"#).unwrap();
+        let metadata = load_view_metadata(&root).unwrap();
+        let full = load_view(&root).unwrap();
+        let mut app = ReviewApp::new(vec![metadata]);
+        app.apply_hydrated(root.clone(), Ok(full));
+        assert!(app.views[0].hydrated);
+        assert!(!app.views[0].candidate.is_empty());
+        let marker = vec![vec![blank_glyph(); 2]; 2];
+        let mut replacement = load_view(&root).unwrap();
+        replacement.after = marker.clone();
+        app.apply_hydrated(root.clone(), Ok(replacement));
+        assert_ne!(app.views[0].after, marker, "hydrated views must not be replaced");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -5305,6 +5624,20 @@ mod tests {
         assert!(!session.app.overlay_on);
         assert_eq!(session.app.editor.text(), "am");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_plain_text_events_may_defer_a_pending_frame() {
+        assert!(is_deferrable_text_event(&InputEvent::Key(Key::Char('a'))));
+        assert!(!is_deferrable_text_event(&InputEvent::Key(Key::Ctrl('n'))));
+        assert!(!is_deferrable_text_event(&InputEvent::Key(Key::Esc)));
+        assert!(!is_deferrable_text_event(&InputEvent::Mouse(MouseInput {
+            kind: MouseKind::Press,
+            button: Some(MouseButton::Left),
+            x: 1,
+            y: 1,
+            modifiers: Default::default(),
+        })));
     }
 
     #[test]
@@ -5471,7 +5804,7 @@ mod tests {
         refresh_view_document(&mut view);
         assert!(view.analysis.contains("LLM BODY"));
         let app = ReviewApp::new(vec![view]);
-        let mut session = TestSession::new(app, 120, 40);
+        let session = TestSession::new(app, 120, 40);
         let screen = session.screen_text();
         assert!(screen.contains("human notes"), "{screen}");
         assert!(screen.contains("indented note line"), "{screen}");
@@ -5697,14 +6030,14 @@ mod tests {
         let notes = session.app.notes_rect().unwrap();
         assert_eq!(session.app.focus, Focus::Editor);
         assert!(session.screen_contains("NOTES FOCUS"), "{}", session.screen_text());
-        let image_in_notes_focus = *session.cells().get(&image_xy).unwrap();
-        let notes_focused = *session.cells().get(&(notes.x + 3, notes.y + 3)).unwrap();
+        let image_in_notes_focus = *session.cells().get(image_xy.0, image_xy.1).unwrap();
+        let notes_focused = *session.cells().get(notes.x + 3, notes.y + 3).unwrap();
 
         session.key(Key::Char('\t'));
         assert_eq!(session.app.focus, Focus::Image);
         assert!(session.screen_contains("IMAGE FOCUS  new:bad"), "{}", session.screen_text());
-        let image_focused = *session.cells().get(&image_xy).unwrap();
-        let notes_dimmed = *session.cells().get(&(notes.x + 3, notes.y + 3)).unwrap();
+        let image_focused = *session.cells().get(image_xy.0, image_xy.1).unwrap();
+        let notes_dimmed = *session.cells().get(notes.x + 3, notes.y + 3).unwrap();
         assert_eq!(
             image_in_notes_focus, image_focused,
             "image view must stay full color while sidebar has focus"
@@ -5715,6 +6048,13 @@ mod tests {
         };
         assert!(luminance(&notes_focused) > luminance(&notes_dimmed));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_registered_command_dispatches() {
+        for &command in keymap::ALL_COMMANDS {
+            exercise_command(command);
+        }
     }
 
     fn key_for_command(command: keymap::Command) -> Key {
@@ -6034,6 +6374,7 @@ mod tests {
                 reason: None,
             });
         }
+        first.golden_regions_baseline = first.golden_regions.clone();
         first.analysis = (0..50)
             .map(|line| format!("analysis line {line}"))
             .collect::<Vec<_>>()
@@ -6249,7 +6590,7 @@ mod tests {
         session.app.draw(&mut out).unwrap();
         let cursor_cell = session
             .cells()
-            .get(&(notes.x, notes.y + 1))
+            .get(notes.x, notes.y + 1)
             .expect("virtual cursor cell");
         assert_eq!(cursor_cell.bg_color, RGB8::new(150, 150, 60));
         session.key_char('x');
@@ -6335,19 +6676,19 @@ mod tests {
         let dir = temp_dir("tier_prominence");
         let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         let mut session = TestSession::new(app, 120, 30);
-        let title_bg = session.cells().get(&(0, 0)).unwrap().bg_color;
+        let title_bg = session.cells().get(0, 0).unwrap().bg_color;
         assert_eq!(title_bg, TITLE_BG);
         let hints_height = session.app.hint_lines().len() as u16;
         let hints_start = session.height - hints_height;
         let status_row = hints_start - 1;
-        let note_focus_bg = session.cells().get(&(0, hints_start)).unwrap().bg_color;
+        let note_focus_bg = session.cells().get(0, hints_start).unwrap().bg_color;
         assert_eq!(note_focus_bg, RGB8::new(70, 44, 16));
-        let status_bg = session.cells().get(&(0, status_row)).unwrap().bg_color;
+        let status_bg = session.cells().get(0, status_row).unwrap().bg_color;
         assert_eq!(status_bg, DOC_BG);
 
         session.key(Key::Char('\t'));
         assert_eq!(session.app.focus, Focus::Image);
-        let image_focus_bg = session.cells().get(&(0, hints_start)).unwrap().bg_color;
+        let image_focus_bg = session.cells().get(0, hints_start).unwrap().bg_color;
         assert_eq!(image_focus_bg, RGB8::new(20, 46, 70));
         assert_ne!(image_focus_bg, note_focus_bg);
 
@@ -6355,7 +6696,7 @@ mod tests {
         session.key(Key::Ctrl('c'));
         let modal_bg = session
             .cells()
-            .get(&(session.width / 2, session.height / 2))
+            .get(session.width / 2, session.height / 2)
             .unwrap()
             .bg_color;
         assert_eq!(modal_bg, RGB8::new(24, 26, 40));

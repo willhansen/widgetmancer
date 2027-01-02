@@ -1028,7 +1028,7 @@ pub struct ClassGrid {
 /// `inside`/`outside` partition by the ideal square, `filled` by the
 /// render.
 #[derive(Default)]
-struct PixelStats {
+pub struct PixelStats {
     filled: usize,
     over: usize,
     under: usize,

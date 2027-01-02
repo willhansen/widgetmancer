@@ -9,6 +9,30 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Speed up snapshot_review build, startup, and drawing
+
+### tooling: speed up snapshot_review build, startup, and drawing
+
+- Default `./snapshot-review` to the release profile for fast loading/rendering; set `SNAPSHOT_REVIEW_DEBUG=1` for the faster-to-compile dev profile while iterating on the tool. Updated wrapper docs, README, and `--help` text. Measured `--all` time-to-first-frame: debug ~4.8s -> ~0.86s, release ~0.33s -> ~0.09s; binary size 70MB -> 4.8MB.
+- Load lightweight metadata for the queue first, apply `--filter` before rendering, hydrate/render only the selected snapshot before the first frame, and prefetch remaining views in background workers with on-demand hydration on navigation. Metadata loads skip screen parsing, archive-buffer parsing, headless rendering, and analysis parsing; errors surface when a broken view is opened.
+- Replace the per-frame sparse `HashMap` terminal buffer with a dense indexed `CellGrid` (with a shared `CellSink` trait so the in-game report overlay keeps its `HashMap`); coalesce bursts of plain text input into one frame paint while flushing before geometry-dependent events.
+- Treat zero-sized `terminal_size()` reports as unavailable and fall back to 120x40 until a valid resize arrives.
+- Clean compiler warnings: gate test-only helpers with `#[cfg(test)]`, remove the no-op duplicate-snapshot check and unused metric fields, and silence/remove remaining warnings in `game` and `terminal_rendering` that were replayed on every `cargo run`. Refresh stale docs (old `solved/` path, removed UI-state fixtures, queue-modal references, region precedence).
+- Added regression/contract tests for metadata deferral + hydration, background hydration application, zero-sized terminal fallback, text-event redraw deferral, and dispatching every registered command. Verified with `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`, `cargo test -p game --features debug-tools --bin snapshot_review`, the `snapshot_review_tui`/`snapshot_review_ui_states` tests, and `./snapshot-review ui-states verify`.
+
+---
+
+## 2027-01-02 — Require save or abandon before leaving a dirty snapshot
+
+### tooling: require save or abandon before leaving a dirty snapshot
+
+- Switching snapshots (global `^n`/`^p`, queue browsing, queue click/jump, and creating a new snapshot with `^k`/`^t`) while notes or regions are dirty now opens a leave prompt: `s` save and leave, `d` abandon and leave, `Esc`/`^c` stay. No unsaved draft is carried away to a hidden session.
+- The guard is centralized in queue jumps and navigation dispatch; saved leave outcomes are included in the exit summary when leaving the last snapshot.
+- Added unit coverage for save/abandon/cancel leave flows, dirty queue jumps, and new-snapshot creation dirty guard; updated README and snapshot review docs.
+- Tests: `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`, `cargo test -p game --features game/debug-tools --bin snapshot_review`, `cargo test -p game --features game/debug-tools --test snapshot_review_tui`, `./snapshot-review ui-states verify` (7 golden fixtures remain pending human approval).
+
+---
+
 ## 2027-01-02 — Separate annotation saves from explicit render approval
 
 ### tooling: separate annotation saves from explicit render approval

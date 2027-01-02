@@ -178,10 +178,12 @@ impl Piece {
         }
     }
 
+    #[allow(dead_code)]
     fn piece_type(&self) -> PieceType {
         self.piece_type
     }
 
+    #[allow(dead_code)]
     fn faction(&self) -> Faction {
         self.faction
     }

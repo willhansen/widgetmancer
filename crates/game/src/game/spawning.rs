@@ -8,8 +8,6 @@ use std::collections::HashMap;
 
 use euclid::{vec2, Angle};
 use itertools::Itertools;
-use rand::rngs::StdRng;
-use rand::Rng;
 
 use super::{DeathCube, FloatingEntityId, FloatingHunterDrone};
 

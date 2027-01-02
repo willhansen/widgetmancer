@@ -120,6 +120,7 @@ pub(crate) fn window_crop_in(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn window_crop(
     frame_width: usize,
     frame_height: usize,
@@ -524,24 +525,6 @@ pub(crate) fn pan_crop_in(
     (crop, (applied_x, applied_y))
 }
 
-pub(crate) fn pan_crop(
-    crop: Crop,
-    frame_width: usize,
-    frame_height: usize,
-    pan: (i32, i32),
-) -> (Crop, (i32, i32)) {
-    pan_crop_in(
-        crop,
-        Crop {
-            x0: 0,
-            x1: frame_width,
-            y0: 0,
-            y1: frame_height,
-        },
-        pan,
-    )
-}
-
 /// Compute the new scroll offset for a list so `selection` remains visible,
 /// scrolling only when it comes within `margin` rows of the viewport edge.
 pub(crate) fn scroll_with_margin(
@@ -589,6 +572,7 @@ pub(crate) fn off_crop_diff_count_in(
     count
 }
 
+#[cfg(test)]
 pub(crate) fn off_crop_diff_count(
     before: &[Vec<Glyph>],
     after: &[Vec<Glyph>],

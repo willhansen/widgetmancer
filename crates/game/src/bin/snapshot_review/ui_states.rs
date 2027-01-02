@@ -180,6 +180,8 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
         approval,
         analysis: String::new(),
         state_revision: 0,
+        hydrated: true,
+        hydration_error: None,
     };
     refresh_view_document(&mut view);
     view
@@ -379,7 +381,7 @@ pub(crate) fn render_plain(name: &str) -> Result<String, String> {
         let mut row: String = (0..app.term_width)
             .map(|x| {
                 app.last
-                    .get(&(x, y))
+                    .get(x, y)
                     .map(|glyph| glyph.character)
                     .unwrap_or(' ')
             })
@@ -397,7 +399,7 @@ pub(crate) fn render_ansi(name: &str) -> Result<String, String> {
     let mut out = String::new();
     for y in 0..app.term_height {
         for x in 0..app.term_width {
-            let glyph = app.last.get(&(x, y)).copied().unwrap_or_else(blank_glyph);
+            let glyph = app.last.get(x, y).copied().unwrap_or_else(blank_glyph);
             out.push_str(&format!(
                 "\x1b[48;2;{};{};{}m\x1b[38;2;{};{};{}m{}",
                 glyph.bg_color.r,

@@ -7,10 +7,96 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use game::game::snapshot::debug;
-use game::review_ui::TextBuffer;
+use game::review_ui::{self, blank_glyph, TextBuffer};
 use terminal_rendering::glyph::Glyph;
 
 use crate::store::snapshot_note_path;
+
+
+/// Dense indexed terminal cell grid used by `snapshot_review` drawing.
+/// `empty()` represents "nothing painted yet" so the next delta draw emits
+/// every cell; `new()` allocates a blank frame of the requested size.
+#[derive(Clone, Debug)]
+pub(crate) struct CellGrid {
+    width: u16,
+    height: u16,
+    cells: Vec<Glyph>,
+}
+
+impl CellGrid {
+    pub(crate) fn empty() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            cells: Vec::new(),
+        }
+    }
+
+    pub(crate) fn new(width: u16, height: u16) -> Self {
+        let len = width as usize * height as usize;
+        Self {
+            width,
+            height,
+            cells: vec![blank_glyph(); len],
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.width = 0;
+        self.height = 0;
+        self.cells.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn width(&self) -> u16 {
+        self.width
+    }
+
+    #[cfg(test)]
+    pub(crate) fn height(&self) -> u16 {
+        self.height
+    }
+
+    pub(crate) fn insert(&mut self, x: u16, y: u16, glyph: Glyph) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let index = y as usize * self.width as usize + x as usize;
+        if let Some(slot) = self.cells.get_mut(index) {
+            *slot = glyph;
+        }
+    }
+
+    pub(crate) fn get(&self, x: u16, y: u16) -> Option<&Glyph> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let index = y as usize * self.width as usize + x as usize;
+        self.cells.get(index)
+    }
+
+    pub(crate) fn get_mut(&mut self, x: u16, y: u16) -> Option<&mut Glyph> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let index = y as usize * self.width as usize + x as usize;
+        self.cells.get_mut(index)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u16, u16, Glyph)> + '_ {
+        let width = self.width as usize;
+        self.cells
+            .iter()
+            .enumerate()
+            .map(move |(index, glyph)| ((index % width) as u16, (index / width) as u16, *glyph))
+    }
+}
+
+impl review_ui::CellSink for CellGrid {
+    fn put(&mut self, x: u16, y: u16, glyph: Glyph) {
+        self.insert(x, y, glyph);
+    }
+}
 
 /// What happened to one issue's note.
 #[derive(Clone, Debug)]
@@ -31,6 +117,7 @@ impl std::fmt::Display for NoteOutcome {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ApprovalState {
     Unapproved,
     Approved { reviewer: String },
@@ -39,6 +126,7 @@ pub(crate) enum ApprovalState {
 }
 
 impl ApprovalState {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn short_label(&self) -> String {
         match self {
             ApprovalState::Unapproved => "unapproved".to_string(),
@@ -159,6 +247,11 @@ pub(crate) struct SnapshotView {
     /// Bumped whenever model state affecting derived metrics changes so frame
     /// caches can be reused during preview-only drags.
     pub(crate) state_revision: u64,
+    /// False for metadata-only queue entries whose screen/render has not been
+    /// loaded yet; the current view is hydrated before drawing or editing.
+    pub(crate) hydrated: bool,
+    /// Cached failure from a previous hydration attempt, if any.
+    pub(crate) hydration_error: Option<String>,
 }
 
 impl SnapshotView {
@@ -221,8 +314,6 @@ pub(crate) struct SnapshotMetrics {
     pub(crate) breakdown: debug::DiffBreakdown,
     pub(crate) candidate_delta: Option<usize>,
     pub(crate) same_as_current: bool,
-    pub(crate) bad: usize,
-    pub(crate) good: usize,
 }
 
 impl SnapshotView {
@@ -231,18 +322,10 @@ impl SnapshotView {
         let breakdown = diff_breakdown_for(&self.golden_regions, reference.buffer, &self.after);
         let candidate_delta = self.candidate_delta_vs_approved();
         let same_as_current = diff_pane_count(&self.after, &self.candidate) == 0;
-        let bad = self.golden_regions.iter().filter(|r| r.status == "bad").count();
-        let good = self
-            .golden_regions
-            .iter()
-            .filter(|r| r.status == "good")
-            .count();
         SnapshotMetrics {
             breakdown,
             candidate_delta,
             same_as_current,
-            bad,
-            good,
         }
     }
 }

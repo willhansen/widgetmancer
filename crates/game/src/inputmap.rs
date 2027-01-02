@@ -138,6 +138,7 @@ impl InputMap {
         }
     }
 
+    #[allow(dead_code)]
     fn screen_to_world(&self, terminal_position: &(u16, u16)) -> WorldSquare {
         // terminal indexes from 1, and the y axis goes top to bottom
         WorldSquare::new(

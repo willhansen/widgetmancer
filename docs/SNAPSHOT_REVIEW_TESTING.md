@@ -39,11 +39,9 @@ structural assertions for performance).
    renders deterministic synthetic UI states through the normal draw path into
    checked-in plain-text screens (`crates/game/tests/ui_states/`):
    `image-focus-clean`, `note-editor-dirty`, `regions-bad-good-selected`,
-   `good-drag-preview`, `save-confirmation`, `queue-modal`, `quit-prompt`,
+   `good-drag-preview`, `save-confirmation`, `quit-prompt`,
    `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
-   `regions-recreate-two`, `region-delete`, `note-replace-confirm`,
-   `note-delete-confirm`, `delete-snapshot-confirm`, `queue-after-delete`,
-   `narrow-long-context`, `help-panel`. `verify` runs in tests and fails on layout/copy drift;
+   `regions-recreate-two`, `region-delete`, `narrow-long-context`, `help-panel`. `verify` runs in tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection (or `show --all` /
    multiple names to print them sequentially with headers); `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record
@@ -107,15 +105,14 @@ structural assertions for performance).
 1. Harness + loop redraw invariant; ^s immediate redraw, visible save
    confirmation, dirty/clean title update; save-and-next primary flow.
 2. Command/keymap registry, contract tests, focus behavior, focus-aware
-   contextual hints and `?` help panel replacing the exhaustive controls block,
-   F1 help overlay, and region edit modal.
+   contextual hints and `?` help panel replacing the exhaustive controls block.
 3. Region gesture state machine: threshold, corner/interior/edge/thin/1×1/label
    hit rules, g-toggle good creation anywhere, shared numbering, preview/commit equality,
    pointer capture/clamping, right-drag pan + Esc reset, real-layout matrix.
 4. Raw stdin/SGR decoder + input coalescing + metrics cache/redraw suppression;
    deterministic burst and cache tests.
 5. Editable human-notes pane, separate regions/queue/LLM sidebar panes,
-   persisted baseline/direct save semantics, and collapsible LLM analysis with
+   persisted baseline/direct save semantics, and read-only LLM analysis with
    width/scroll tests.
 6. PTY screen parser + semantic PTY tests with raw SGR modifier/right-motion
    sequences; docs/README/keymap updates.

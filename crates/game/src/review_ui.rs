@@ -483,10 +483,22 @@ pub struct EditorColors {
     pub cursor_bg: RGB8,
 }
 
+/// Destination for terminal cell painting. The in-game report keeps its
+/// sparse `HashMap` grid, while `snapshot_review` uses a dense indexed grid.
+pub trait CellSink {
+    fn put(&mut self, x: u16, y: u16, glyph: Glyph);
+}
+
+impl CellSink for HashMap<(u16, u16), Glyph> {
+    fn put(&mut self, x: u16, y: u16, glyph: Glyph) {
+        self.insert((x, y), glyph);
+    }
+}
+
 /// Draw the built-in text editor into `rect`: border, title, scrolled lines
 /// and an inverted cursor cell. `title` is shown on the top border.
-pub fn draw_editor_pane(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+pub fn draw_editor_pane<C: CellSink + ?Sized>(
+    cells: &mut C,
     rect: Rect,
     buffer: &TextBuffer,
     title: &str,
@@ -497,8 +509,8 @@ pub fn draw_editor_pane(
 
 /// Draw the editor pane, optionally hiding the cursor when another pane owns
 /// input. `focus_border` tints the border when focused.
-pub fn draw_editor_pane_with_focus(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+pub fn draw_editor_pane_with_focus<C: CellSink + ?Sized>(
+    cells: &mut C,
     rect: Rect,
     buffer: &TextBuffer,
     title: &str,
@@ -511,8 +523,8 @@ pub fn draw_editor_pane_with_focus(
 /// Like [`draw_editor_pane_with_focus`], with an optional virtual tail cursor
 /// row after a non-empty final line. The buffer is not modified until the user
 /// actually types.
-pub fn draw_editor_pane_with_tail(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+pub fn draw_editor_pane_with_tail<C: CellSink + ?Sized>(
+    cells: &mut C,
     rect: Rect,
     buffer: &TextBuffer,
     title: &str,
@@ -545,7 +557,7 @@ pub fn draw_editor_pane_with_tail(
                 ' '
             };
             let fg = if character == ' ' { colors.fg } else { border_color };
-            cells.insert((cx, cy), Glyph::new(character, fg, colors.bg));
+            cells.put(cx, cy, Glyph::new(character, fg, colors.bg));
         }
     }
 
@@ -554,7 +566,7 @@ pub fn draw_editor_pane_with_tail(
         if cx >= rect.x + rect.width - 1 {
             break;
         }
-        cells.insert((cx, rect.y), Glyph::new(character, border_color, colors.bg));
+        cells.put(cx, rect.y, Glyph::new(character, border_color, colors.bg));
     }
 
     let inner_width = inner.width as usize;
@@ -588,7 +600,7 @@ pub fn draw_editor_pane_with_tail(
         for (col, &(character, is_newline)) in row_cells.iter().enumerate() {
             let cx = inner.x + col as u16;
             let fg = if is_newline { newline_fg } else { colors.fg };
-            cells.insert((cx, row), Glyph::new(character, fg, colors.bg));
+            cells.put(cx, row, Glyph::new(character, fg, colors.bg));
         }
     }
 
@@ -609,8 +621,9 @@ pub fn draw_editor_pane_with_tail(
                 .map(|&(character, _)| character)
                 .unwrap_or(' ')
         };
-        cells.insert(
-            (cursor_col, cursor_row),
+        cells.put(
+            cursor_col,
+            cursor_row,
             Glyph::new(character, colors.bg, colors.cursor_bg),
         );
     }

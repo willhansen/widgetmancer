@@ -18,6 +18,7 @@ use crate::*;
 use super::Game;
 
 impl Game {
+    #[allow(dead_code)]
     pub(crate) fn non_arrow_piece_squares(&self) -> SquareSet {
         self.pieces
             .iter()

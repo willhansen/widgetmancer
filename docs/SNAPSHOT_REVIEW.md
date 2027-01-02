@@ -25,6 +25,12 @@ snapshot_review --help
   (anything not currently `approved`), `dirty`, or `approved`. `dirty` is
   normally empty at startup because unsaved drafts are in-memory only.
 - `--snapshots-dir DIR` (legacy alias `--issues-dir`): alternate fixture root.
+- Startup loads lightweight metadata for queue/filtering, hydrates/renders only
+  the selected queue entry before the first frame, and prefetches the remaining
+  views in the background; navigating to an unhydrated entry hydrates it on
+  demand. `--filter` is applied before any view is rendered.
+- `./snapshot-review` uses the release build by default; set
+  `SNAPSHOT_REVIEW_DEBUG=1` for the dev profile.
 
 All modes start with focus in the human-notes pane of the sidebar, with the
 notes pane expanded first (typing edits the description immediately; `Tab`
@@ -83,9 +89,9 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 - **good** (`status: "good"`): acceptable area; tinted green, numbered, and
   masks overlapping bad areas back to gated.
 - Region numbers are stable and never reused (`max_region_number` persisted).
-- `review.json` stores `{ "kind", "max_region_number", "regions" }`. Approval
-  regions take precedence over `review.json`, which takes precedence over legacy
-  `flags.json`.
+- `review.json` stores `{ "kind", "max_region_number", "regions" }`. Live
+  `review.json` regions take precedence over `approval.json` manifest regions,
+  which take precedence over legacy `flags.json`.
 
 ### Save and approval
 
@@ -112,8 +118,11 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 
 - Queue order and edits are in memory. `^n`/`^p` move globally; queue-pane focus
   uses `j`/`k`, arrows (including Left/Right), and the mouse wheel to browse
-  directly, with `PgUp`/`PgDn` paging and click-to-open. Each snapshot preserves
-  its session state (notes, regions, pan, scroll, alternate reference).
+  directly, with `PgUp`/`PgDn` paging and click-to-open. Leaving a snapshot
+  with unsaved note or region changes requires `s` to save and leave, `d` to
+  abandon the draft and leave, or `Esc` to stay; switching navigation, queue
+  jumps/clicks, and `^k`/`^t` all enforce this guard. Each snapshot preserves
+  non-draft session state (pan, scroll, alternate reference).
 - `^z` undoes the most recent snapshot-affecting edit LIFO: note edits (bursts of
   typing within ~1 second coalesce into one undo step) and region
   create/move/resize/delete actions. Region delete via `x`/Delete or

@@ -9,8 +9,10 @@ use std::ops::Mul;
 // NOTE: geometry2::FPoint/IPoint are [f32;2]/[i32;2] arrays, deliberately
 // shadowing the euclid-based aliases re-exported by `pub use utility::*`.
 // Untangling this is roadmap item 4.
+#[allow(hidden_glob_reexports)]
 use geometry2::FPoint;
 use geometry2::FPointExt;
+#[allow(hidden_glob_reexports)]
 use geometry2::IPoint;
 pub use glyph::*;
 pub use drawable_glyph::*;

@@ -1,10 +1,7 @@
 //! In-process test harness: drives the same `process_event` + `draw` path as the
 //! TUI loop, using an in-memory terminal grid instead of a real terminal.
 
-use std::collections::HashMap;
-
 use termion::event::{Event, Key, MouseButton, MouseEvent};
-use terminal_rendering::glyph::Glyph;
 
 use super::*;
 
@@ -106,7 +103,7 @@ impl TestSession {
         self.mouse(MouseEvent::Release(to.0, to.1));
     }
 
-    pub(crate) fn cells(&self) -> &HashMap<(u16, u16), Glyph> {
+    pub(crate) fn cells(&self) -> &CellGrid {
         &self.app.last
     }
 
@@ -117,7 +114,7 @@ impl TestSession {
                 .map(|x| {
                     self.app
                         .last
-                        .get(&(x, y))
+                        .get(x, y)
                         .map(|glyph| glyph.character)
                         .unwrap_or(' ')
                 })
@@ -132,7 +129,7 @@ impl TestSession {
             .map(|x| {
                 self.app
                     .last
-                    .get(&(x, y))
+                    .get(x, y)
                     .map(|glyph| glyph.character)
                     .unwrap_or(' ')
             })

@@ -155,6 +155,113 @@ pub(crate) fn load_approval_info(
     })
 }
 
+/// Lightweight approval state for queue metadata: validates manifest/hash and
+/// archive name without parsing the archived screen buffer. Full hydration
+/// reparses and dimension-checks the archive before display.
+pub(crate) fn load_approval_metadata(
+    snapshot_dir: &Path,
+    candidate_text: &str,
+) -> Result<ApprovalInfo, String> {
+    let (entry_opt, max_region_number) = debug::approval_history_summary(snapshot_dir);
+    let Some(entry) = entry_opt else {
+        return Ok(ApprovalInfo {
+            max_region_number,
+            ..ApprovalInfo::default()
+        });
+    };
+    let saved_hash = debug::golden_screen_hash(candidate_text);
+    let approved_hash = entry
+        .get("screen_hash")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let reviewer = entry
+        .get("reviewer")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let approved_at = entry
+        .get("approved_at")
+        .and_then(|value| value.as_str())
+        .unwrap_or("?");
+    let note = entry
+        .get("note")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let note_suffix = if note.is_empty() {
+        String::new()
+    } else {
+        format!(" — {note}")
+    };
+    let saved_copy = entry
+        .get("saved_copy")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let regions = debug::approval_regions(&entry);
+    let archive_check: Result<(), String> = (|| {
+        if saved_copy.trim().is_empty() {
+            return Err("approval has no saved archived copy".to_string());
+        }
+        let path = safe_archive_path(snapshot_dir, saved_copy).ok_or_else(|| {
+            format!("approval archive path {saved_copy:?} escapes the snapshot directory")
+        })?;
+        let archived_text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("could not read {saved_copy}: {error}"))?;
+        let archived_hash = debug::golden_screen_hash(&archived_text);
+        if !approved_hash.is_empty() && archived_hash != approved_hash {
+            return Err(format!(
+                "archived copy hash {archived_hash} does not match manifest hash {approved_hash}"
+            ));
+        }
+        let expected_name = format!("screen-{approved_hash}.txt");
+        if approved_hash.is_empty()
+            || path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str())
+        {
+            return Err(format!(
+                "archived copy {saved_copy:?} does not match manifest screen hash {approved_hash:?}"
+            ));
+        }
+        Ok(())
+    })();
+    Ok(match archive_check {
+        Err(reason) => ApprovalInfo {
+            state: ApprovalState::InvalidArchive {
+                reviewer: reviewer.clone(),
+            },
+            detail: format!(
+                "approval archive invalid ({reason}); last approved copy: {saved_copy}{note_suffix}"
+            ),
+            regions,
+            archived: None,
+            max_region_number,
+        },
+        Ok(()) => {
+            if approved_hash == saved_hash {
+                ApprovalInfo {
+                    state: ApprovalState::Approved {
+                        reviewer: reviewer.clone(),
+                    },
+                    detail: format!("approved by {reviewer} on {approved_at}{note_suffix}"),
+                    regions,
+                    archived: None,
+                    max_region_number,
+                }
+            } else {
+                ApprovalInfo {
+                    state: ApprovalState::ChangedSince {
+                        reviewer: reviewer.clone(),
+                    },
+                    detail: format!(
+                        "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
+                    ),
+                    regions,
+                    archived: None,
+                    max_region_number,
+                }
+            }
+        }
+    })
+}
+
 pub(crate) fn is_self_snapshot(snapshot_dir: &Path) -> bool {
     std::fs::read_to_string(snapshot_dir.join("review.json"))
         .ok()
@@ -167,10 +274,6 @@ pub(crate) fn is_snapshot_root(root: &Path) -> bool {
     let snapshot_dir = root.join("snapshot");
     snapshot_dir.join("game_state.json").exists()
         || (is_self_snapshot(&snapshot_dir) && snapshot_dir.join("screen.txt").exists())
-}
-
-pub(crate) fn duplicate_snapshot_check(_base: &Path) -> Result<(), String> {
-    Ok(())
 }
 
 pub(crate) fn resolve_snapshot_root(target: &str, base: &Path) -> Result<PathBuf, String> {
@@ -221,9 +324,23 @@ pub(crate) fn discover_open_snapshots(base: &Path) -> Result<Vec<PathBuf>, Strin
 
 /// Load and headlessly render views in parallel; results are returned in queue
 /// order and the first load error in that order is reported.
+#[cfg(test)]
 pub(crate) fn load_views(roots: &[PathBuf]) -> Result<Vec<SnapshotView>, String> {
+    load_views_with(roots, load_view)
+}
+
+/// Load lightweight metadata for the queue without parsing screens or
+/// rendering current trees. Full views are hydrated lazily/on demand.
+pub(crate) fn load_views_metadata(roots: &[PathBuf]) -> Result<Vec<SnapshotView>, String> {
+    load_views_with(roots, load_view_metadata)
+}
+
+fn load_views_with(
+    roots: &[PathBuf],
+    loader: fn(&Path) -> Result<SnapshotView, String>,
+) -> Result<Vec<SnapshotView>, String> {
     if roots.len() <= 1 {
-        return roots.iter().map(|root| load_view(root)).collect();
+        return roots.iter().map(|root| loader(root)).collect();
     }
     let workers = std::thread::available_parallelism()
         .map(|count| count.get())
@@ -243,7 +360,7 @@ pub(crate) fn load_views(roots: &[PathBuf]) -> Result<Vec<SnapshotView>, String>
                 if index >= roots.len() {
                     break;
                 }
-                let result = load_view(&roots[index]);
+                let result = loader(&roots[index]);
                 *results[index].lock().unwrap() = Some(result);
             });
         }
@@ -256,6 +373,28 @@ pub(crate) fn load_views(roots: &[PathBuf]) -> Result<Vec<SnapshotView>, String>
         }
     }
     Ok(views)
+}
+
+/// Fill in screen buffers, approval archive, game state, and analysis for a
+/// metadata-only view. Already-hydrated views are left untouched.
+pub(crate) fn hydrate_view(view: &mut SnapshotView) -> Result<(), String> {
+    if view.hydrated {
+        return Ok(());
+    }
+    if let Some(error) = view.hydration_error.as_ref() {
+        return Err(error.clone());
+    }
+    match load_view(&view.snapshot_root) {
+        Ok(mut full) => {
+            full.state_revision = view.state_revision.wrapping_add(1);
+            *view = full;
+            Ok(())
+        }
+        Err(error) => {
+            view.hydration_error = Some(error.clone());
+            Err(error)
+        }
+    }
 }
 
 /// Read `flags.json`, accepting both schemas: the newer `world`/`screen` pair
@@ -334,6 +473,16 @@ pub(crate) fn cells_to_buffer(rows: &[Vec<debug::Cell>]) -> Vec<Vec<Glyph>> {
 /// Load one capture: read its flags, parse the saved screen, and render the
 /// current tree as "after". Cropping happens at draw time.
 pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
+    load_view_with_mode(snapshot_root, true)
+}
+
+/// Metadata-only view for queue/filter setup: skips screen parse, headless
+/// render, archive buffer parse, and analysis text.
+pub(crate) fn load_view_metadata(snapshot_root: &Path) -> Result<SnapshotView, String> {
+    load_view_with_mode(snapshot_root, false)
+}
+
+fn load_view_with_mode(snapshot_root: &Path, full: bool) -> Result<SnapshotView, String> {
     let snapshot_dir = snapshot_root.join("snapshot");
     let number = snapshot_root
         .file_name()
@@ -374,30 +523,39 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
 
     let saved_text = std::fs::read_to_string(snapshot_dir.join("screen.txt"))
         .map_err(|error| format!("could not read {}: {error}", snapshot_dir.join("screen.txt").display()))?;
-    let before_rows = debug::parse_screen_text(&saved_text)?;
-    let candidate = cells_to_buffer(&before_rows);
-    let after = if kind == SnapshotKind::SelfSnapshot {
-        candidate.clone()
+    let (candidate, after, approval) = if full {
+        let before_rows = debug::parse_screen_text(&saved_text)?;
+        let candidate = cells_to_buffer(&before_rows);
+        let after = if kind == SnapshotKind::SelfSnapshot {
+            candidate.clone()
+        } else {
+            debug::render_snapshot_headless_buffer(&snapshot_dir)?
+        };
+        let candidate_dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
+        let after_dims = (after.len(), after.first().map_or(0, Vec::len));
+        if candidate_dims != after_dims || candidate_dims.0 == 0 || candidate_dims.1 == 0 {
+            return Err(format!(
+                "{}: capture size {}x{} does not match the render {}x{}",
+                snapshot_root.display(),
+                candidate_dims.0,
+                candidate_dims.1,
+                after_dims.0,
+                after_dims.1,
+            ));
+        }
+        let approval = if kind == SnapshotKind::SelfSnapshot {
+            ApprovalInfo::default()
+        } else {
+            load_approval_info(&snapshot_dir, &saved_text, Some(candidate_dims))?
+        };
+        (candidate, after, approval)
     } else {
-        debug::render_snapshot_headless_buffer(&snapshot_dir)?
-    };
-    let candidate_dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
-    let after_dims = (after.len(), after.first().map_or(0, Vec::len));
-    if candidate_dims != after_dims || candidate_dims.0 == 0 || candidate_dims.1 == 0 {
-        return Err(format!(
-            "{}: capture size {}x{} does not match the render {}x{}",
-            snapshot_root.display(),
-            candidate_dims.0,
-            candidate_dims.1,
-            after_dims.0,
-            after_dims.1,
-        ));
-    }
-    let dims = candidate_dims;
-    let approval = if kind == SnapshotKind::SelfSnapshot {
-        ApprovalInfo::default()
-    } else {
-        load_approval_info(&snapshot_dir, &saved_text, Some(dims))?
+        let approval = if kind == SnapshotKind::SelfSnapshot {
+            ApprovalInfo::default()
+        } else {
+            load_approval_metadata(&snapshot_dir, &saved_text)?
+        };
+        (Vec::new(), Vec::new(), approval)
     };
     let review_regions_value = review_value
         .as_ref()
@@ -424,8 +582,14 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         .map(|text| text.trim().is_empty())
         .unwrap_or(true);
     let has_persisted_note = !note_empty;
-    let game_state_text = std::fs::read_to_string(snapshot_dir.join("game_state.json")).ok();
-    let input_history_text = std::fs::read_to_string(snapshot_dir.join("input_history.json")).ok();
+    let (game_state_text, input_history_text) = if full {
+        (
+            std::fs::read_to_string(snapshot_dir.join("game_state.json")).ok(),
+            std::fs::read_to_string(snapshot_dir.join("input_history.json")).ok(),
+        )
+    } else {
+        (None, None)
+    };
     let review_max_region_number = review_value
         .as_ref()
         .and_then(|value| value.get("max_region_number"))
@@ -461,8 +625,12 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         approval,
         analysis: String::new(),
         state_revision: 0,
+        hydrated: full,
+        hydration_error: None,
     };
-    refresh_view_document(&mut view);
+    if full {
+        refresh_view_document(&mut view);
+    }
     Ok(view)
 }
 

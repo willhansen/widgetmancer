@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Run snapshot_review through cargo so the binary always matches the current
-# sources. Extra args are forwarded, e.g.:
+# sources. Uses an optimized build by default because snapshot loading and
+# headless rendering are ~15x faster than the debug build; set
+# SNAPSHOT_REVIEW_DEBUG=1 to use the faster-to-compile dev profile while
+# iterating on the tool itself. Extra args are forwarded, e.g.:
 #   ./snapshot-review 0027
 #   ./snapshot-review --all
 #   ./snapshot-review --snapshots-dir /path/to/checkout/snapshots
+#   SNAPSHOT_REVIEW_DEBUG=1 ./snapshot-review --help
 set -euo pipefail
 
 # Re-exec inside the nix dev shell when cargo isn't on PATH (e.g. invoked
@@ -15,4 +19,8 @@ if ! command -v cargo >/dev/null 2>&1 && [[ -z "${_DEV_SHELL_GUARD:-}" ]]; then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
-exec cargo run -p game --features debug-tools --bin snapshot_review -- "$@"
+if [[ -n "${SNAPSHOT_REVIEW_DEBUG:-}" ]]; then
+  exec cargo run -p game --features debug-tools --bin snapshot_review -- "$@"
+else
+  exec cargo run --release -p game --features debug-tools --bin snapshot_review -- "$@"
+fi

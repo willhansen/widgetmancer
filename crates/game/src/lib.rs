@@ -317,7 +317,7 @@ pub fn do_everything(
 
     // The one place real time enters the simulation. Everything downstream
     // consumes `LogicalTime` derived from this epoch (roadmap W.A).
-    let mut epoch = Instant::now();
+    let epoch = Instant::now();
     let mut prev_logical_time = LogicalTime::ZERO;
     let mut input_history: Vec<InputRecord> = Vec::new();
     // The issue-report overlay, if open. While it is, gameplay is frozen and

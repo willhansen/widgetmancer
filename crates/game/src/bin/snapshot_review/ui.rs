@@ -1,13 +1,11 @@
 //! Pure text/layout builders for the reviewer UI: title, queue rows, and modal
 //! form geometry. Terminal painting stays in `main.rs`.
 
-use std::collections::HashMap;
-
 use rgb::RGB8;
 use game::review_ui::Rect;
 use terminal_rendering::glyph::Glyph;
 
-use crate::model::SnapshotMetrics;
+use crate::model::{CellGrid, SnapshotMetrics};
 
 pub(crate) struct TitleData<'a> {
     pub(crate) term_width: u16,
@@ -73,7 +71,7 @@ pub(crate) fn modal_width(term_width: u16, desired_width: u16) -> u16 {
 }
 
 pub(crate) fn put_text_at(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+    cells: &mut CellGrid,
     term_width: u16,
     term_height: u16,
     x: u16,
@@ -91,12 +89,12 @@ pub(crate) fn put_text_at(
         if offset as u16 >= max_width || cx >= term_width {
             break;
         }
-        cells.insert((cx, y), Glyph::new(ch, fg, bg));
+        cells.insert(cx, y, Glyph::new(ch, fg, bg));
     }
 }
 
 fn draw_border(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+    cells: &mut CellGrid,
     x: u16,
     y: u16,
     width: u16,
@@ -117,13 +115,13 @@ fn draw_border(
             } else {
                 ' '
             };
-            cells.insert((x + col, y + row), Glyph::new(ch, border, bg));
+            cells.insert(x + col, y + row, Glyph::new(ch, border, bg));
         }
     }
 }
 
 pub(crate) fn draw_modal_box(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+    cells: &mut CellGrid,
     term_width: u16,
     term_height: u16,
     title: &str,
@@ -151,7 +149,7 @@ pub(crate) fn draw_modal_box(
 }
 
 pub(crate) fn draw_modal_box_at(
-    cells: &mut HashMap<(u16, u16), Glyph>,
+    cells: &mut CellGrid,
     term_width: u16,
     term_height: u16,
     rect: Rect,

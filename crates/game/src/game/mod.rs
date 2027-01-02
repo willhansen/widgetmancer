@@ -174,6 +174,7 @@ pub struct Game {
     widgets: HashMap<WorldSquare, Widget>,
     floor_push_arrows: HashMap<WorldSquare, OrthogonalWorldStep>,
     turn_count: u32,
+    #[allow(dead_code)]
     selectors: Vec<SelectorAnimation>,
     selected_square: Option<WorldSquare>,
     incubating_pawns: HashMap<WorldSquare, IncubatingPawn>,
@@ -364,6 +365,7 @@ impl Game {
 
     // TODO: test
 
+    #[allow(dead_code)]
     fn point_in_extent(&self, point: WorldPoint) -> bool {
         point.x >= -0.5
             && point.x < self.grid_extent().width as f32 - 0.5
@@ -578,6 +580,7 @@ impl Game {
             .expect(&("failed move player to ".to_owned() + &point_to_string(square)));
     }
 
+    #[allow(dead_code)]
     fn floor_color_at_square(&self, square: WorldSquare) -> RGB8 {
         self.graphics.floor_color_at_square(square)
     }
@@ -782,6 +785,7 @@ impl Game {
         return &mut self.pieces;
     }
 
+    #[allow(dead_code)]
     fn find_pieces(&self, target_piece: Piece) -> SquareSet {
         self.pieces
             .iter()
@@ -1899,6 +1903,7 @@ impl Game {
 
     // TODO: fix
 
+    #[allow(dead_code)]
     fn place_rotation_portal_square(&mut self, top_left: WorldSquare, side_length: u32) {
         let mut entrance_step = SquareWithOrthogonalDir::from_square_and_worldstep(
             top_left + STEP_LEFT,

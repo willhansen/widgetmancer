@@ -16,7 +16,7 @@ use crate::fov_stuff::{
 use crate::render_trace::{FrameTrace, LayerAction, LayerKind, TraceEvent, TraceViewFrame};
 use crate::game::{
     ConveyorBelt, DeathCube, FloatingEntityId, FloatingEntityTrait, FloatingHunterDrone, VoxelGrid,
-    VoxelMaterial, FLOOR_LAYER_Z, FLOOR_TOP,
+    VoxelMaterial, FLOOR_LAYER_Z,
 };
 use crate::graphics::drawable::{
     ArrowDrawable, BrailleDrawable, ConveyorBeltDrawable, Drawable, DrawableEnum,
@@ -585,6 +585,7 @@ impl Graphics {
         self.current_time = time;
     }
 
+    #[allow(dead_code)]
     fn count_braille_dots_in_square(&self, square: WorldSquare) -> u32 {
         return if self
             .screen
@@ -609,6 +610,7 @@ impl Graphics {
         self.floating_entity_altitudes.clear();
     }
 
+    #[allow(dead_code)]
     fn draw_braille_point(&mut self, pos: WorldPoint, color: RGB8) {
         self.draw_naive_braille_line(pos, pos, color);
     }
@@ -2216,6 +2218,7 @@ impl Graphics {
         self.draw_transparent_glyphs_at_squares(glyph_map);
     }
 
+    #[allow(dead_code)]
     fn draw_animations(&mut self, animations: AnimationList, time: LogicalTime) {
         animations
             .into_iter()
