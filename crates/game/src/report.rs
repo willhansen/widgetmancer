@@ -884,8 +884,9 @@ fn screen_rect_to_review_rect(rect: ScreenRect) -> Rect {
 }
 
 /// File the issue: create the numbered dir, write the snapshot (with the
-/// un-altered screen), then wrap the typed description and the flagged regions
-/// into `notes.md` and `flags.json`.
+/// un-altered screen), then write the typed description to `notes.md` and the
+/// flagged regions to `flags.json`. Notes stay plain human text; metadata lives
+/// in the snapshot files.
 pub fn finish_snapshot(
     game: &Game,
     input_history: &[InputRecord],
@@ -976,47 +977,22 @@ fn snapshot_number_of(dir: &std::path::Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// Build the issue markdown: template header, the reporter's description, then
-/// a compact list of the flagged regions (bounds only — the per-square detail
-/// is re-derivable when the issue is investigated).
+/// Render the reporter's description as plain `notes.md` text. Snapshot
+/// metadata stays in the snapshot files and flagged regions are stored in
+/// `flags.json`/`review.json`, so human notes are never wrapped or rewritten
+/// with generated headers.
 pub fn render_snapshot_markdown(
-    number: u32,
-    map: &str,
+    _number: u32,
+    _map: &str,
     description: &str,
-    regions: &[Region],
+    _regions: &[Region],
 ) -> String {
-    let mut out = format!(
-        "# Snapshot {number:04}\n\nMap: {map}\nCaptured: {}\n\n## Description\n\n",
-        crate::game::snapshot::today_utc()
-    );
     let trimmed = description.trim_end();
     if trimmed.is_empty() {
-        out.push_str("(no description)\n");
+        String::new()
     } else {
-        out.push_str(trimmed);
-        out.push('\n');
+        format!("{trimmed}\n")
     }
-
-    out.push_str("\n## Flagged regions\n\n");
-    if regions.is_empty() {
-        out.push_str("(none)\n");
-    } else {
-        for region in regions.iter() {
-            out.push_str(&format!(
-                "{}. world({}, {})..({}, {}) — screen({}, {})..({}, {})\n",
-                region.number,
-                region.world_min.x,
-                region.world_min.y,
-                region.world_max.x,
-                region.world_max.y,
-                region.screen_min.x,
-                region.screen_min.y,
-                region.screen_max.x,
-                region.screen_max.y,
-            ));
-        }
-    }
-    out
 }
 
 fn flags_json(regions: &[Region]) -> String {
@@ -1124,20 +1100,19 @@ mod tests {
     }
 
     #[test]
-    fn markdown_lists_regions_without_explain_detail() {
+    fn markdown_keeps_only_the_human_description() {
         let note = render_snapshot_markdown(42, "cubes", "the tint is wrong", &[region((4, 8), (5, 9))]);
-        assert!(note.starts_with("# Snapshot 0042\n\nMap: cubes\n"));
-        assert!(note.contains("## Description\n\nthe tint is wrong\n"));
-        assert!(note.contains("## Flagged regions"));
-        assert!(note.contains("1. world(4, 8)..(5, 9) — screen(4, 8)..(5, 9)"));
-        assert!(!note.contains("```"), "per-square explain blocks are not duplicated");
+        assert_eq!(note, "the tint is wrong\n");
+        assert!(!note.contains("Snapshot 0042"));
+        assert!(!note.contains("Map:"));
+        assert!(!note.contains("Captured:"));
+        assert!(!note.contains("Flagged regions"));
     }
 
     #[test]
     fn markdown_handles_empty_description_and_no_regions() {
         let note = render_snapshot_markdown(1, "cubes", "   \n", &[]);
-        assert!(note.contains("(no description)"));
-        assert!(note.contains("(none)"));
+        assert!(note.is_empty());
     }
 
     #[test]
@@ -1169,10 +1144,7 @@ mod tests {
         assert!(json.contains("\"number\": 4"));
         assert!(!json.contains("\"number\": 2"));
         let markdown = render_snapshot_markdown(1, "cubes", "note", session.regions());
-        assert!(markdown.contains("1. world(10, 8)"));
-        assert!(markdown.contains("3. world(12, 8)"));
-        assert!(markdown.contains("4. world(13, 8)"));
-        assert!(!markdown.contains("2. world"));
+        assert_eq!(markdown, "note\n");
 
         let draft = session.into_draft();
         let mut reopened = ReportSession::open_with_draft(&game, Some(draft));

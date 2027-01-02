@@ -68,21 +68,20 @@ fn snapshot_number_names(issues: &Path) -> Vec<String> {
 }
 
 /// Create a fresh, sequentially numbered snapshot directory containing an empty
-/// `snapshot/` subdirectory and a templated `notes.md`. Returns the snapshot root.
-pub fn create_new_snapshot(map_name: Option<&str>) -> Result<PathBuf, String> {
+/// `snapshot/` subdirectory and an empty `notes.md` for the human description.
+pub fn create_new_snapshot(_map_name: Option<&str>) -> Result<PathBuf, String> {
     let issues = snapshots_dir();
     let number = next_snapshot_number(snapshot_number_names(&issues));
     let issue_dir = issues.join(format!("{number:04}"));
     std::fs::create_dir_all(issue_dir.join("snapshot"))
         .map_err(|error| format!("Could not create issue dir {}: {error}", issue_dir.display()))?;
-    write_file(&issue_dir.join("notes.md"), &snapshot_note_template(number, map_name));
+    write_file(&issue_dir.join("notes.md"), "");
     Ok(issue_dir)
 }
 
 /// Create a fresh, sequentially numbered snapshot directory with an empty
 /// `snapshot/` subdirectory but **no** `notes.md` yet. Used by the report
-/// overlay (issue 0021), which edits a plain note file first and only then
-/// wraps it with the template.
+/// overlay (issue 0021), which writes the plain description afterward.
 pub fn create_snapshot_dir() -> Result<PathBuf, String> {
     let issues = snapshots_dir();
     let number = next_snapshot_number(snapshot_number_names(&issues));
@@ -90,44 +89,6 @@ pub fn create_snapshot_dir() -> Result<PathBuf, String> {
     std::fs::create_dir_all(issue_dir.join("snapshot"))
         .map_err(|error| format!("Could not create issue dir {}: {error}", issue_dir.display()))?;
     Ok(issue_dir)
-}
-
-/// The stub written before the editor opens. A short header so the saved note
-/// is self-describing even if left mostly empty.
-fn snapshot_note_template(number: u32, map_name: Option<&str>) -> String {
-    let map = map_name.unwrap_or(crate::DEFAULT_MAP_NAME);
-    format!(
-        "# Snapshot {number:04}\n\n\
-         Map: {map}\n\
-         Captured: {}\n\n\
-         ## Description\n\n",
-        today_utc()
-    )
-}
-
-/// Today's date as `YYYY-MM-DD` (UTC), so the template needs no date crate.
-pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
-    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to (year, month,
-/// day). Valid across the whole `i64` range.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 pub fn write_snapshot(game: &Game, input_history: &[InputRecord], map_name: Option<&str>) {
@@ -1161,21 +1122,6 @@ mod tests {
         std::fs::create_dir_all(dir.join("0001")).unwrap();
         assert_eq!(next_snapshot_number(snapshot_number_names(&dir)), 3);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn snapshot_note_template_is_self_describing() {
-        let note = snapshot_note_template(7, Some("racetrack"));
-        assert!(note.contains("# Snapshot 0007"));
-        assert!(note.contains("Map: racetrack"));
-        assert!(note.contains("## Description"));
-    }
-
-    #[test]
-    fn civil_from_days_handles_epoch_and_rollover() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(365), (1971, 1, 1));
-        assert_eq!(civil_from_days(-1), (1969, 12, 31));
     }
 
     #[test]

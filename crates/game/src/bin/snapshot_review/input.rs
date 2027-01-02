@@ -522,17 +522,12 @@ impl ReviewApp {
         self.active.selected_region = Some(next_pos);
         self.ensure_selected_region_visible();
         let region = &self.current().golden_regions[next_pos];
-        let label = format!(
-            "#{} {} ({}/{})",
-            region.number,
-            region.status,
-            next_pos + 1,
-            count
-        );
         self.notify(
             format!(
-                "{} [{},{},{},{}]",
-                label,
+                "selected #{} ({}/{}) [{},{},{},{}]",
+                region.number,
+                next_pos + 1,
+                count,
                 region.bounds[0],
                 region.bounds[1],
                 region.bounds[2],

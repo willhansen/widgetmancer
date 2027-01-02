@@ -42,7 +42,8 @@ structural assertions for performance).
    `image-focus-clean`, `note-editor-dirty`, `regions-selected`,
    `region-drag-preview`, `save-confirmation`, `quit-prompt`,
    `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
-   `regions-recreate-two`, `region-delete`, `narrow-long-context`, `help-panel`. `verify` runs in tests and fails on layout/copy drift;
+   `regions-recreate-two`, `region-delete`, `narrow-long-context`, `help-panel`,
+   `queue-status-colors`. `verify` runs in tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection (or `show --all` /
    multiple names to print them sequentially with headers); `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record
@@ -97,7 +98,7 @@ structural assertions for performance).
   modifier parsing, key sequences, escape flushing.
 - `crates/game/tests/snapshot_review_tui.rs`: focused PTY smoke tests with
   semantic screen assertions (direct notes save/redraw, hotkeys, focus cycle,
-  g-toggle/right SGR gestures, pan reset, contextual hints/help panel and
+  region delete/right SGR gestures, pan reset, contextual hints/help panel and
   default-visible LLM notes, sidebar frame drag, dirty quit prompt, resize,
   clean exit) and persistence/note tests.
 - `crates/game/tests/support/pty.rs`: self-tested harness with virtual screen

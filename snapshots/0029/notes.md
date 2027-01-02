@@ -1,10 +1,3 @@
-# Issue 0029
-
-Map: cubes
-Captured: 2026-10-20 (consolidates 0020, 0022, 0024)
-
-## Description
-
 Direct cube columns are shadowed by portals: where a portal's depth-1 sub-view
 resolves a cell, the directly-visible cube (top or side) is lost, or the side
 the reporter expects never lands where they read the cube's edge.

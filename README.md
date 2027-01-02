@@ -23,7 +23,9 @@ writes the current game state, rendered screen, and input history into a new
 sequentially numbered issue directory (`snapshots/0001/snapshot/`, `0002/`, ...),
 opens `$VISUAL`/`$EDITOR` (falling back to `vi`) on that issue's `notes.md` for
 a description, and resumes when the editor exits. This is meant for capturing
-transient rendering bugs from a live session.
+transient rendering bugs from a live session. `notes.md` holds only the plain
+human description; map/capture metadata stays in the snapshot files and flagged
+regions live in `flags.json`/`review.json`.
 
 Load a snapshot back and keep playing with
 `cargo run --release -- --load snapshots/0001/snapshot` (or `--load <dir>`). The
@@ -130,9 +132,10 @@ Keys and gestures (notation: leading `^` = Ctrl):
   help; it does not quit.
 - Queue pane focus: `j`/`k`, arrows (including Left/Right), and the mouse wheel
   browse previous/next snapshot directly; clicking a row opens it. Queue rows
-  use headed columns (`ID STATUS REG DRTY`) with full status words
-  (`approved`/`changed`/`pending`/`invalid`), region count, and dirty marker;
-  the current row is highlighted. The regions pane uses headed columns
+  use headed columns (`ID STATUS CHARS REG DIRTY`) with color-coded full status
+  words (`approved`/`changed`/`pending`/`invalid`), the number of differing
+  character cells in the diff (`?` until hydrated), region count, and dirty
+  marker; the current row is highlighted. The regions pane uses headed columns
   (`# X0 Y0 X1 Y1`).
 - Image focus: left-drag creates/moves/resizes numbered regions (`#N` labels),
   `x`/Delete/Backspace or middle-click removes, `m` toggles overlays, right-drag

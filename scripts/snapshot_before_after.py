@@ -7,7 +7,7 @@ before/after/marked image triple the reporter can approve or reject:
     scripts/snapshot_before_after.py \
         --before snapshots/0026/snapshot/screen.txt \
         --after  /tmp/after.ansi \
-        --flags  snapshots/solved/0026/flags.json \
+        --flags  snapshots/0026/flags.json \
         --out    /tmp/0026
 
 Writes <out>.before.png, <out>.before-marked.png (flagged squares outlined) and

@@ -20,8 +20,8 @@ approved = current                                                              
 ############################################################                    |#2   9   4  11   6                    |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
-                                                                                |  ID STATUS   REG DRTY                |
-                                                                                |9001 approved   2 D(reg)              |
+                                                                                |  ID STATUS   CHARS REG DIRTY         |
+                                                                                |9001 approved     0   2 D(reg)        |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
                                                                                 + llm notes (not human-approved) ------+

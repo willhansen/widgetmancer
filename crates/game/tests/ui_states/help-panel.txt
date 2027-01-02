@@ -1,5 +1,5 @@
 Snapshot 9001 [clean | ref=approved | matches]
-approve+-  Help — keys & mouse (1-23 of 32) — Esc/? closes  --------------------------------+------+
+approve+-  Help — keys & mouse (1-23 of 31) — Esc/? closes  --------------------------------+------+
 #######|== Navigate & help ==                                                               |      |
 # *    |Tab cycle focus: notes / image / regions / queue / llm                              |      |
 #   *  |^s save annotations/candidate and advance (stays on last)                           |      |
@@ -17,12 +17,12 @@ approve+-  Help — keys & mouse (1-23 of 32) — Esc/? closes  ----------------
 #  +  *|^z undo note or region edit (typing coalesced to ~1s)                               |      |
 # +    |                                                                                    |------+
 #+     |== Image & regions ==                                                               |------+
-#######|x/Delete remove selected region                                                     |      |
+#######|x/Delete remove selected region                                                     |IRTY  |
        |m toggle region overlays                                                            |      |
        |                                                                                    |      |
        |== Mouse ==                                                                         |------+
-       |drag empty area: create selected kind; region interior or label: move; edge/corner: |------+
-       |resize                                                                              |      |
+       |drag empty area: create region; region interior or label: move; edge/corner: resize |------+
+       |R-drag pan the shared viewport (Esc resets pan)                                     |      |
        |                                                                                    |      |
        +------------------------------------------------------------------------------------+------+
  no visual difference — type notes, drag regions, ^s save, ? help

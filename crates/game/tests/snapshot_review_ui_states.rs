@@ -42,6 +42,7 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
         "region-delete",
         "narrow-long-context",
         "help-panel",
+        "queue-status-colors",
     ] {
         assert!(stdout.contains(&format!("ok {name}")), "verify omitted {name}:\n{stdout}");
     }

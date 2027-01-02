@@ -9,6 +9,40 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Keep human notes freeform
+
+### tooling: stop generating headers and flagged-region lists in notes.md
+
+- Removed the generated `# Snapshot`/`# Issue` title, `Map`, `Captured`/`Solved`/`Type`, `## Description`, and `## Flagged regions`/`## Flagged squares` wrappers from capture paths: `report::finish_snapshot` now writes only the typed description to `notes.md`, `create_new_snapshot` writes an empty `notes.md`, and `render_snapshot_markdown` ignores metadata/regions (which remain in snapshot JSON and `flags.json`). Removed the unused note template/date helpers.
+- Migrated 64 existing fixtures to plain human descriptions (dropping generated metadata and flagged-section blocks while preserving existing appended reviewer notes); the 3 already-freeform notes were unchanged.
+- Updated README, `snapshots/README.md`, `docs/SNAPSHOT_REVIEW.md`, and `docs/SNAPSHOT_REVIEW_UI.md` decision log; updated report unit tests to assert notes contain no generated headers or region lists.
+- Tests: `cargo test -p game --features debug-tools --lib report::tests`, `--lib game::snapshot::tests`, plus the snapshot_review unit/UI/PTY tests and workspace suite.
+
+---
+
+## 2027-01-02 — Color-code queue statuses and add diff character counts
+
+### tooling: color-code queue statuses and add diff character counts
+
+- Queue approval statuses (`approved`, `changed`, `pending`, `invalid`) now use distinct foreground colors (green, amber, blue, red) while keeping their full text labels; the current-row yellow selection highlight still overrides the color for legibility.
+- Added a `CHARS` column showing the number of differing character cells between the primary reference and current render, matching the title/diff pane count; unhydrated background rows show `?` until prefetch completes and background hydration now requests a redraw when it fills in queue data. Widened the default sidebar minimum to fit the queue header at 80 columns, and added `^s:save & next` to the queue focus hints.
+- Added the `queue-status-colors` UI-state fixture covering all four status colors, dirty markers, different diff counts, and an unhydrated row; re-blessed all UI-state fixtures (pending human approval) and updated README/behavior/testing docs.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (113), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states` (14 + 2), and `./snapshot-review ui-states verify`.
+
+---
+
+## 2027-01-02 — Audit snapshot_review UI and tighten labels
+
+### tooling: audit snapshot_review UI and tighten labels
+
+- Simplification audit of tracked fixtures: 106 regions across 37 snapshots are all `bad`; zero use of legacy `linked_snapshot`/`note`/`reason` fields; 66 notes, 58 LLM analyses, 46 approvals, and 42 legacy `flags.json` files confirm the sidebar panes and approval states earn their space.
+- Cold-walkthrough fixes: diff pane label now reads `diff: gated N, known-bad K` (plus `, ignored I` when present) instead of `diff gN kN`; queue header `DRTY` became `DIRTY`; `?`/`--help` drag action says `create region` instead of stale `create selected kind`; the color legend only appears when regions exist; selection status is `selected #N (pos/total) [x0,y0,x1,y1]` (or `selected #N [x0,y0,x1,y1]` from the status fallback) without redundant `bad`.
+- Deletion pass retained queue `REG`/`DIRTY` columns and the LLM pane (real fixture use); updated stale open/solved, appended-note, `flags.json`, and `g-toggle` wording in `snapshots/README.md`, `README.md`, `docs/ARCHITECTURE.md`, `docs/SNAPSHOT_REVIEW.md`, `docs/SNAPSHOT_REVIEW_TESTING.md`, and the before/after script example. Re-blessed 13 UI-state fixtures (pending human approval) and added screen-contract assertions for the new labels/legend/help copy.
+- Follow-up from evidence: 42 fixtures still carry legacy `flags.json` files and unused region metadata fields.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (112), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states` (14 + 2), `./snapshot-review ui-states verify`, and `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`.
+
+---
+
 ## 2027-01-02 — Slim snapshot_review UI design doc and add review checklists
 
 ### docs: slim snapshot_review UI design doc and add review checklists

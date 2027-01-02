@@ -12,8 +12,8 @@ the reference the review tool compares against current renders.
 
 Rendering bugs are hard to judge from a diff. The standalone `snapshot_review`
 tool shows the reference/current/diff panes beside a note editor. It records a
-free-form snapshot note, supports region annotation on solved goldens, and can
-approve golden references.
+free-form snapshot note, supports numbered known-bad region annotation, and
+records human approval.
 
 ```
 ./snapshot-review --all
@@ -21,29 +21,28 @@ approve golden references.
 ./snapshot-review 0027
 ```
 
-With no target (or `--all`) it sweeps every open snapshot in turn; a number or
-path reviews just that one. `goldens` is an alias for the full snapshot queue.
+With no target (or `--all`) it sweeps every snapshot in number order; a number
+or path reviews just that one. `goldens` is an alias for the full snapshot
+queue.
 
-The tool renders the **current working tree** as "current", reads the capture
-or approved reference as the reference, and overlays flagged regions (`flags.json`)
-and golden regions. The sidebar holds the editable notes (`notes.md`), regions,
+The tool renders the **current working tree** as "current", reads the candidate
+or approved reference as the reference, and overlays numbered known-bad regions.
+The sidebar holds the editable notes (`notes.md` or legacy `issue.md`), regions,
 queue, and read-only `analysis.md` panes.
 
 Editing keys are the standard line-editor keys (characters, `Enter`,
 `Backspace`/`Delete`, arrows, `Home`/`End`), shared with the in-game report
 overlay. `^s` saves notes/regions/candidate and advances (new snapshots are
 auto-approved; changed candidates leave the prior approval intact), while `^a`
-explicitly promotes the current render to official approval. `^c` quits; `Esc`
-cancels without quitting.
+explicitly promotes the current render to official approval. `^c` quits with a
+dirty prompt; `Esc` cancels a drag/pan or closes help without quitting.
 
-A saved note is appended as:
-
-```
-## Appended note (YYYY-MM-DD)
-
-<your text>
-```
+Saving writes the editor text directly to `notes.md` (or the legacy `issue.md`
+path), replacing the file; an empty note leaves any existing file untouched.
+`notes.md` is plain human text: capture metadata and numeric region bounds live
+in `snapshot/*.json` and `flags.json`, not in generated note headers.
 
 Options: `--snapshots-dir DIR` (base for discovery; default `snapshots/`;
 legacy `--issues-dir` is accepted as an alias). `scripts/snapshot_before_after.py`
-remains for offline PNG/HTML review of open and solved captures.
+remains for offline PNG/HTML review of screen captures, optionally outlining
+regions from a legacy `flags.json`.

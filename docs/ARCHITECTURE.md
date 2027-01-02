@@ -196,18 +196,19 @@ The actual game. Modules:
   binary always matches the sources; `snapshot_tool` can `diff`/`bless`
   captures, `explain` a cell, dump `fov-trace`, `heights`, `invariants`, and
   `minimize` a repro.
-- Live bug captures are the numbered `snapshots/NNNN/` directories (solved ones
-  under `snapshots/solved/`), each a snapshot plus a note; the `verify-issues`
-  subcommand checks every solved capture against its blessed `screen.txt` and
-  pre-fix render. In-game, `Ctrl+P` opens the report overlay: flag regions
-  (mouse click/drag or a keyboard cursor), type the description in the built-in
-  editor (`Tab` swaps focus; `Esc` leaves the editor rather than cancelling),
-  and press `Enter` to file `notes.md` + `flags.json` + the snapshot. `Ctrl+P`
-  again cancels. The standalone `snapshot_review` bin (also `debug-tools`) reads a
-  filed capture back, renders the current tree as the "after" picture, and shows
-  a before / before-marked / after triple with a shared crop beside a note
-  editor; `Ctrl+S` appends the note to the issue's `notes.md` and advances (or
-  sweeps every open issue when given no target). It never decides or moves.
+- Live bug captures are the numbered `snapshots/NNNN/` directories, each a
+  snapshot plus a note; the `verify-issues` subcommand checks every capture with
+  a `screen.pre-fix.txt` against its `screen.txt` and pre-fix render. In-game,
+  `Ctrl+P` opens the report overlay: flag regions (mouse click/drag or a
+  keyboard cursor), type the description in the built-in editor (`Tab` swaps
+  focus; `Esc` leaves the editor rather than cancelling), and press `Enter` to
+  file `notes.md` + `flags.json` + the snapshot. `Ctrl+P` again cancels. The
+  standalone `snapshot_review` bin (also `debug-tools`) reads a filed capture
+  back, renders the current tree as the "current" picture, and shows reference,
+  current, and classified diff panes beside an editable notes, regions, queue,
+  and LLM-analysis sidebar; `^s` saves the notes directly to `notes.md` and
+  advances (or sweeps every snapshot when given no target), and `^a` records
+  approval. It never moves directories.
 - `bacon.toml` — bacon watch config (incl. a `clippy` job); `flake.nix` — Nix
   dev shell; `scripts/` — test recording/printing and profiling helpers.
 

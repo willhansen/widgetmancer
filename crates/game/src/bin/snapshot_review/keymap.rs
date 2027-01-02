@@ -120,7 +120,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "x/Delete", action: "remove selected region", bindings: &[binding(Command::DeleteRegion, KeyCode::Char('x'), FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Delete, FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Backspace, FocusGate::Image)], group: "Image & regions" },
     KeyHint { key: "^z", action: "undo note or region edit (typing coalesced to ~1s)", bindings: &[binding(Command::Undo, KeyCode::Ctrl('z'), FocusGate::Any)], group: "Panels & notes" },
     KeyHint { key: "m", action: "toggle region overlays", bindings: &[binding(Command::ToggleOverlay, KeyCode::Char('m'), FocusGate::Image)], group: "Image & regions" },
-    KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", bindings: &[], group: "Mouse" },
+    KeyHint { key: "drag", action: "empty area: create region; region interior or label: move; edge/corner: resize", bindings: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", bindings: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", bindings: &[], group: "Mouse" },
     KeyHint { key: "frame-drag", action: "drag the sidebar frame to resize its width (image keeps at least 40 columns)", bindings: &[], group: "Mouse" },
@@ -230,6 +230,7 @@ pub(crate) fn contextual_lines(term_width: u16, focus: Focus) -> Vec<String> {
                 "click:open",
                 "PgUp/Dn:page",
                 "Tab:next pane",
+                "^s:save & next",
                 "?:help",
             ],
         ),
@@ -381,6 +382,7 @@ mod tests {
             assert!(help.contains(hint.key), "help omitted key {}:\n{help}", hint.key);
             assert!(help.contains(hint.action), "help omitted action for {}:\n{help}", hint.key);
         }
+        assert!(!help.contains("selected kind"), "single region kind, not a selection:\n{help}");
         assert!(help.contains("?"));
         assert!(!help.contains("^v"));
         assert!(!help.contains("F1"));

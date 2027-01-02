@@ -57,7 +57,7 @@ Each snapshot is a directory containing `snapshot/`:
 | `snapshot/review.json` | Unified metadata: `kind`, `max_region_number`, `regions` |
 | `snapshot/approval.json` | Human approval manifest history |
 | `snapshot/approved/screen-<hash>.txt` | Archived approved reference |
-| `notes.md` (or legacy `issue.md`) | Human-written description |
+| `notes.md` (or legacy `issue.md`) | Human-written description (plain text; no generated metadata/region wrapper) |
 | `analysis.md` | Read-only LLM text, explicitly not human-approved |
 | `flags.json` | Legacy capture flags, read-only and migrated to bad regions |
 
@@ -151,7 +151,7 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 ## 4. Screen anatomy
 
 ```
-row 0   Snapshot NNNN (pos/total) [clean/DIRTY, ref=..., matches/N changed]
+row 0   Snapshot NNNN [(pos/total)] [clean/DIRTY, ref=..., matches/N changed]
 row 1   pane labels                                             | sidebar:
 row 2.. image panes (reference/candidate/current/diff)           | human notes (editable)
 ...     --------------------------------------------------------+ regions (numbered list)
@@ -161,7 +161,8 @@ row -m.. contextual hints for the focused pane                   +--------------
 ```
 
 - Identical reference/current collapse to one pane; otherwise reference,
-  optional candidate, current, and diff panes appear. The diff label appends
+  optional candidate, current, and diff panes appear. The diff label reports
+  `diff: gated N, known-bad K` (plus `ignored I` when present) and appends
   `(+N off-view)` when changed cells are outside the shared crop.
 - Fully blank margins at the snapshot edges are trimmed from the frame bounds
   used for layout, cropping, and panning; right-drag panning clamps to the
@@ -172,10 +173,15 @@ row -m.. contextual hints for the focused pane                   +--------------
 - Regions tint red, selected yellow with outline; `m` hides overlays. Drag
   empty area to create, interior/label to move, edges to resize; labels use `#N`.
   Middle-click removes. Right-drag pans; `Esc` resets.
-- Queue rows use fixed columns with a header (`ID`, `STATUS`, `REG`, `DRTY`):
-  full status words (`approved`/`changed`/`pending`/`invalid`), region count,
-  and `D(note,reg)` dirty markers; the current row is highlighted by style.
-  Region rows use headed columns (`# X0 Y0 X1 Y1`).
+- Queue rows use fixed columns with a header (`ID`, `STATUS`, `CHARS`, `REG`,
+  `DIRTY`): color-coded full status words (`approved`/`changed`/`pending`/
+  `invalid` in green/amber/blue/red), the number of differing character cells
+  between the primary reference and current render (`?` until the row's view is
+  hydrated; matches the title and diff label), region count, and
+  `D(note,reg)` dirty markers. The current row is highlighted by style (which
+  overrides the status color); the text label keeps status readable without
+  color. The default sidebar width leaves room for the queue header at 80
+  columns. Region rows use headed columns (`# X0 Y0 X1 Y1`).
 
 ## 5. Interaction model
 

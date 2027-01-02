@@ -1804,7 +1804,9 @@ fn apply_hydrated_fills_background_view_without_overwriting_hydrated_views() {
     let metadata = load_view_metadata(&root).unwrap();
     let full = load_view(&root).unwrap();
     let mut app = ReviewApp::new(vec![metadata]);
+    app.dirty = false;
     app.apply_hydrated(root.clone(), Ok(full));
+    assert!(app.dirty, "background hydration must refresh queue diff counts");
     assert!(app.views[0].hydrated);
     assert!(!app.views[0].candidate.is_empty());
     let marker = vec![vec![blank_glyph(); 2]; 2];

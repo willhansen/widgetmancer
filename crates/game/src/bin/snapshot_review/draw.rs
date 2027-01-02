@@ -1,5 +1,19 @@
 use super::*;
 
+pub(crate) struct SidebarLine {
+    pub(crate) segments: Vec<(String, RGB8)>,
+    pub(crate) selected: bool,
+}
+
+impl SidebarLine {
+    pub(crate) fn plain(text: String, fg: RGB8, selected: bool) -> Self {
+        SidebarLine {
+            segments: vec![(text, fg)],
+            selected,
+        }
+    }
+}
+
 impl ReviewApp {
     pub(crate) fn draw(&mut self, out: &mut impl Write) -> Result<(), String> {
         if !self.dirty {
@@ -123,17 +137,13 @@ impl ReviewApp {
                 current_pane_index = panes.len();
                 panes.push(("current".to_string(), build(&view.after)));
                 let off_view = off_crop_diff_count_in(&frame_bounds, reference.buffer, &view.after, &crop);
-                let diff_label = if metrics.breakdown.ignored > 0 {
-                    format!(
-                        "diff g{} k{} i{}",
-                        metrics.breakdown.gated, metrics.breakdown.known_bad, metrics.breakdown.ignored
-                    )
-                } else {
-                    format!(
-                        "diff g{} k{}",
-                        metrics.breakdown.gated, metrics.breakdown.known_bad
-                    )
-                };
+                let mut diff_label = format!(
+                    "diff: gated {}, known-bad {}",
+                    metrics.breakdown.gated, metrics.breakdown.known_bad
+                );
+                if metrics.breakdown.ignored > 0 {
+                    diff_label.push_str(&format!(", ignored {}", metrics.breakdown.ignored));
+                }
                 let diff_label = if off_view > 0 {
                     format!("{diff_label} (+{off_view} off-view)")
                 } else {
@@ -238,9 +248,8 @@ impl ReviewApp {
         let selected_detail = self.active.selected_region.and_then(|index| {
             self.current().golden_regions.get(index).map(|region| {
                 format!(
-                    "#{} {} [{}:{}:{}:{}]",
+                    "selected #{} [{},{},{},{}]",
                     region.number,
-                    region.status,
                     region.bounds[0],
                     region.bounds[1],
                     region.bounds[2],
@@ -259,7 +268,7 @@ impl ReviewApp {
             && !self.note_dirty()
         {
             "no visual difference — type notes, drag regions, ^s save, ? help".to_string()
-        } else if self.active.overlay_on {
+        } else if self.active.overlay_on && !self.current().golden_regions.is_empty() {
             "legend: red known-bad region  cyan drag  yellow selected"
                 .to_string()
         } else {
@@ -443,7 +452,7 @@ impl ReviewApp {
                 .iter()
                 .enumerate()
                 .map(|(index, region)| {
-                    (
+                    SidebarLine::plain(
                         format!(
                             "{:<2} {:>3} {:>3} {:>3} {:>3}",
                             format!("#{}", region.number),
@@ -460,7 +469,7 @@ impl ReviewApp {
             "(no regions)",
         );
 
-        let queue_lines: Vec<(String, RGB8, bool)> = (0..self.views.len())
+        let queue_lines: Vec<SidebarLine> = (0..self.views.len())
             .map(|index| {
                 let view = &self.views[index];
                 let note_dirty = self.note_dirty_for_index(index);
@@ -476,23 +485,30 @@ impl ReviewApp {
                 } else {
                     format!(" D({})", dirty_parts.join(","))
                 };
-                (
-                    format!(
-                        "{:>4} {:<8} {:>3}{}",
-                        view.number,
-                        view.approval.state.status_label(),
-                        view.golden_regions.len(),
-                        dirty
-                    )
-                    .trim_end()
-                    .to_string(),
-                    if index == self.index {
-                        RGB8::new(220, 230, 255)
-                    } else {
-                        DOC_FG
-                    },
-                    index == self.index,
-                )
+                let changed = if view.hydrated {
+                    let reference = view.primary_reference();
+                    diff_pane_count(reference.buffer, &view.after).to_string()
+                } else {
+                    "?".to_string()
+                };
+                let mut segments = vec![
+                    (format!("{:>4} ", view.number), DOC_FG),
+                    (
+                        format!("{:<8}", view.approval.state.status_label()),
+                        approval_status_fg(&view.approval.state),
+                    ),
+                    (
+                        format!(" {:>5} {:>3}", changed, view.golden_regions.len()),
+                        DOC_FG,
+                    ),
+                ];
+                if !dirty.is_empty() {
+                    segments.push((dirty, DOC_FG));
+                }
+                SidebarLine {
+                    segments,
+                    selected: index == self.index,
+                }
             })
             .collect();
         self.draw_sidebar_pane_box(
@@ -527,9 +543,9 @@ impl ReviewApp {
         );
         let inner = panes.llm.inner();
         let llm_lines = self.llm_lines(inner.width as usize);
-        let llm_entries: Vec<(String, RGB8, bool)> = llm_lines
+        let llm_entries: Vec<SidebarLine> = llm_lines
             .into_iter()
-            .map(|line| (line, RGB8::new(130, 140, 160), false))
+            .map(|line| SidebarLine::plain(line, RGB8::new(130, 140, 160), false))
             .collect();
         self.draw_sidebar_content_lines(
             cells,
@@ -549,7 +565,7 @@ impl ReviewApp {
         rect: Rect,
         scroll: usize,
         header: Option<&str>,
-        lines: Vec<(String, RGB8, bool)>,
+        lines: Vec<SidebarLine>,
         empty_text: &str,
     ) {
         let inner = rect.inner();
@@ -594,33 +610,42 @@ impl ReviewApp {
             );
             return;
         }
-        for (row, (text, fg, selected)) in lines
+        for (row, line) in lines
             .iter()
             .skip(scroll)
             .take(body_height)
             .enumerate()
         {
             let y = body_y + row as u16;
-            let (fg, bg) = if *selected {
+            let (selected_fg, bg) = if line.selected {
                 (
                     review_ui::REGION_SELECTED_LABEL_FG,
                     review_ui::REGION_SELECTED_LABEL_BG,
                 )
             } else {
-                (*fg, DOC_BG)
+                (DOC_FG, DOC_BG)
             };
-            ui::fill_rect(cells, self.term_width, self.term_height, inner.x, y, inner.width, 1, fg, bg);
-            ui::put_text_at(
-                cells,
-                self.term_width,
-                self.term_height,
-                inner.x,
-                y,
-                text,
-                fg,
-                bg,
-                inner.width,
-            );
+            ui::fill_rect(cells, self.term_width, self.term_height, inner.x, y, inner.width, 1, selected_fg, bg);
+            let mut x = inner.x;
+            for (text, fg) in &line.segments {
+                let remaining = inner.width.saturating_sub(x.saturating_sub(inner.x));
+                if remaining == 0 {
+                    break;
+                }
+                let fg = if line.selected { selected_fg } else { *fg };
+                ui::put_text_at(
+                    cells,
+                    self.term_width,
+                    self.term_height,
+                    x,
+                    y,
+                    text,
+                    fg,
+                    bg,
+                    remaining,
+                );
+                x = x.saturating_add(text.chars().count() as u16);
+            }
         }
     }
 

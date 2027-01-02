@@ -33,7 +33,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "image-focus-clean",
         width: 120,
         height: 34,
-        description: "solved golden in image focus, clean reference equals current",
+        description: "approved snapshot in image focus, clean reference equals current",
     },
     UiStateDef {
         name: "note-editor-dirty",
@@ -75,7 +75,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "no-diff-confused",
         width: 120,
         height: 34,
-        description: "open snapshot with no visual difference, no notes/analysis, and next-step guidance",
+        description: "snapshot with no visual difference, no notes/analysis, and next-step guidance",
     },
     UiStateDef {
         name: "long-notes-no-regions",
@@ -106,6 +106,12 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         width: 100,
         height: 30,
         description: "plain grouped key/mouse help panel opened with ?",
+    },
+    UiStateDef {
+        name: "queue-status-colors",
+        width: 120,
+        height: 34,
+        description: "queue rows with color-coded approval statuses, changed character counts, and an unhydrated ? row",
     },
 ];
 
@@ -142,6 +148,21 @@ fn diff_frame() -> Vec<Vec<Glyph>> {
     for x in 18..30 {
         for y in 4..9 {
             frame[x][y] = Glyph::new('X', RGB8::new(255, 120, 100), RGB8::new(60, 18, 24));
+        }
+    }
+    frame
+}
+
+fn diff_frame_with(changed_chars: usize) -> Vec<Vec<Glyph>> {
+    let mut frame = pattern_frame();
+    let mut changed = 0;
+    for x in 18..54 {
+        for y in 4..16 {
+            if changed >= changed_chars {
+                return frame;
+            }
+            frame[x][y] = Glyph::new('X', RGB8::new(255, 120, 100), RGB8::new(60, 18, 24));
+            changed += 1;
         }
     }
     frame
@@ -253,7 +274,6 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app.focus = Focus::Regions;
             app.sidebar_expanded = Focus::Regions;
             app.active.selected_region = Some(0);
-            app.notify("selected #1 [8,3,15,8]", MessageLevel::Info);
             app
         }
         "region-drag-preview" => {
@@ -354,6 +374,47 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             );
             app.active.note_baseline = app.active.note.text();
             app.focus = Focus::Editor;
+            app
+        }
+        "queue-status-colors" => {
+            let approved = synthetic_view("9002", true, false);
+            let mut changed = synthetic_view("9003", true, false);
+            changed.approval.state = ApprovalState::ChangedSince;
+            changed.after = diff_frame_with(12);
+            changed.golden_regions = vec![debug::GoldenRegion {
+                number: 1,
+                bounds: [11, 5, 13, 6],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            }];
+            changed.golden_regions_baseline = Vec::new();
+            let mut pending = synthetic_view("9004", false, false);
+            pending.after = diff_frame_with(30);
+            let mut invalid = synthetic_view("9005", true, false);
+            invalid.approval.state = ApprovalState::InvalidArchive {
+                reason: "archived copy hash mismatch".to_string(),
+            };
+            invalid.after = diff_frame_with(60);
+            let mut unhydrated = synthetic_view("9006", false, false);
+            unhydrated.hydrated = false;
+            unhydrated.candidate.clear();
+            unhydrated.after.clear();
+            let views = vec![
+                synthetic_view("9001", true, false),
+                approved,
+                changed,
+                pending,
+                invalid,
+                unhydrated,
+            ];
+            let mut app = ReviewApp::new_with_mode(views, ReviewMode::Golden, None, true);
+            app.term_width = def.width;
+            app.term_height = def.height;
+            app.focus = Focus::Queue;
+            app.sidebar_expanded = Focus::Queue;
+            app.dirty = true;
             app
         }
         _ => unreachable!("all UI_STATES names are matched above"),
@@ -838,12 +899,16 @@ mod tests {
         assert!(note.contains("DIRTY(note)"));
         assert!(note.contains("human notes [editing]"));
         assert!(note.contains("stale star"));
+        assert!(!note.contains("legend:"), "no regions yet legend shown:\n{note}");
 
         let regions = render_plain("regions-selected").unwrap();
         assert!(regions.contains("#1"), "{regions}");
         assert!(regions.contains("#2"), "{regions}");
         assert!(regions.contains(REGIONS_TABLE_HEADER), "{regions}");
         assert!(regions.contains(QUEUE_TABLE_HEADER), "{regions}");
+        assert!(regions.contains("REG DIRTY"), "{regions}");
+        assert!(regions.contains("diff: gated 0, known-bad 60"), "{regions}");
+        assert!(regions.contains("selected #1 [8,3,15,8]"), "{regions}");
         let first_region = format!(
             "{:<2} {:>3} {:>3} {:>3} {:>3}",
             "#1", 8, 3, 15, 8
@@ -878,16 +943,58 @@ mod tests {
         let long = render_plain("long-notes-no-regions").unwrap();
         assert!(long.contains("human notes"), "{long}");
         assert!(long.contains("Placeholder capture"), "{long}");
+        assert!(!long.contains("legend:"), "no regions yet legend shown:\n{long}");
+
+        let recreate = render_plain("regions-recreate-two").unwrap();
+        assert!(recreate.contains("legend:"), "{recreate}");
 
         let narrow_context = render_plain("narrow-long-context").unwrap();
         assert!(narrow_context.contains("human notes"), "{narrow_context}");
         assert!(narrow_context.contains("Placeholder capture"), "{narrow_context}");
+        assert!(!narrow_context.contains("legend:"), "{narrow_context}");
 
         let help = render_plain("help-panel").unwrap();
         assert!(help.contains("Help"), "{help}");
         assert!(help.contains("Navigate & help"), "{help}");
         assert!(help.contains("Tab"), "{help}");
+        assert!(!help.contains("selected kind"), "{help}");
 
+    }
+
+    #[test]
+    fn queue_statuses_are_color_coded_and_show_diff_char_counts() {
+        let app = draw_state("queue-status-colors").unwrap();
+        let screen = render_plain("queue-status-colors").unwrap();
+        assert!(screen.contains(QUEUE_TABLE_HEADER), "{screen}");
+        assert!(screen.contains("CHARS"), "{screen}");
+        let row = |number: &str, status: &str, chars: &str, regions: &str| {
+            format!("{:>4} {:<8} {:>5} {:>3}", number, status, chars, regions)
+        };
+        assert!(screen.contains(&row("9001", "approved", "0", "0")), "{screen}");
+        assert!(screen.contains(&row("9002", "approved", "0", "0")), "{screen}");
+        assert!(
+            screen.contains(&format!("{} D(reg)", row("9003", "changed", "12", "1"))),
+            "{screen}"
+        );
+        assert!(screen.contains(&row("9004", "pending", "30", "0")), "{screen}");
+        assert!(screen.contains(&row("9005", "invalid", "60", "0")), "{screen}");
+        assert!(screen.contains(&row("9006", "pending", "?", "0")), "{screen}");
+
+        let queue = app.sidebar_pane_rect(Focus::Queue).unwrap().inner();
+        let status_cell = |row_offset: u16| {
+            app.last
+                .get(queue.x + 5, queue.y + 1 + row_offset)
+                .unwrap()
+                .clone()
+        };
+        let current = status_cell(0);
+        assert_eq!(current.fg_color, review_ui::REGION_SELECTED_LABEL_FG);
+        assert_eq!(current.bg_color, review_ui::REGION_SELECTED_LABEL_BG);
+        assert_eq!(status_cell(1).fg_color, STATUS_APPROVED_FG);
+        assert_eq!(status_cell(2).fg_color, STATUS_CHANGED_FG);
+        assert_eq!(status_cell(3).fg_color, STATUS_PENDING_FG);
+        assert_eq!(status_cell(4).fg_color, STATUS_INVALID_FG);
+        assert_eq!(status_cell(5).fg_color, STATUS_PENDING_FG);
     }
 
     #[test]

@@ -54,8 +54,21 @@ const HELP_FG: RGB8 = RGB8::new(255, 220, 220);
 const DOC_BG: RGB8 = RGB8::new(16, 18, 26);
 const DOC_FG: RGB8 = RGB8::new(210, 214, 226);
 const DOC_BORDER: RGB8 = RGB8::new(90, 90, 130);
+const STATUS_APPROVED_FG: RGB8 = RGB8::new(150, 230, 160);
+const STATUS_CHANGED_FG: RGB8 = RGB8::new(255, 215, 130);
+const STATUS_PENDING_FG: RGB8 = RGB8::new(160, 195, 240);
+const STATUS_INVALID_FG: RGB8 = RGB8::new(255, 150, 150);
 const REGIONS_TABLE_HEADER: &str = "#   X0  Y0  X1  Y1";
-const QUEUE_TABLE_HEADER: &str = "  ID STATUS   REG DRTY";
+const QUEUE_TABLE_HEADER: &str = "  ID STATUS   CHARS REG DIRTY";
+
+pub(crate) fn approval_status_fg(state: &ApprovalState) -> RGB8 {
+    match state {
+        ApprovalState::Approved => STATUS_APPROVED_FG,
+        ApprovalState::ChangedSince => STATUS_CHANGED_FG,
+        ApprovalState::Unapproved => STATUS_PENDING_FG,
+        ApprovalState::InvalidArchive { .. } => STATUS_INVALID_FG,
+    }
+}
 
 const EDITOR_COLORS: EditorColors = EditorColors {
     fg: RGB8::new(214, 218, 232),
@@ -465,14 +478,12 @@ impl ReviewApp {
                 self.views[index] = view;
                 if is_current {
                     self.metrics_cache = None;
-                    self.dirty = true;
                 }
+                self.dirty = true;
             }
             Err(error) => {
                 self.views[index].hydration_error = Some(error);
-                if is_current {
-                    self.dirty = true;
-                }
+                self.dirty = true;
             }
         }
     }
@@ -1083,7 +1094,9 @@ impl ReviewApp {
             return None;
         }
         let max_width = self.term_width.saturating_sub(40).max(20);
-        let default = (self.term_width / 3).clamp(24, 60);
+        let default = (self.term_width / 3)
+            .clamp(24, 60)
+            .max(QUEUE_TABLE_HEADER.len() as u16 + 2);
         let width = self.sidebar_width.unwrap_or(default);
         Some(width.clamp(20, max_width))
     }

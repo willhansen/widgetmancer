@@ -147,6 +147,33 @@ release):
 Newest first. Record design intent changes and simplification outcomes, not a
 full inventory of current layout.
 
+- **2027-01-02 — Human notes stay freeform:** report filing and new-snapshot
+  setup had generated title/map/capture-date/`Description`/`Flagged regions`
+  wrappers inside `notes.md`. Removed those generators so `notes.md` contains
+  only human text; snapshot metadata stays in the snapshot files and regions in
+  `flags.json`/`review.json`. Migrated 64 legacy notes to plain descriptions
+  (preserving existing appended reviewer notes); 3 already-plain notes were
+  untouched.
+- **2027-01-02 — Queue status colors and diff counts:** Queue statuses keep
+  their full text labels but gain distinct foreground colors (green approved,
+  amber changed, blue pending, red invalid); the current-row highlight still
+  wins, so selection remains unambiguous. Added `CHARS` showing differing
+  character cells between the primary reference and current render (matching
+  the title/diff pane, `?` until background hydration). The default sidebar
+  minimum width now fits the queue header at 80 columns.
+- **2027-01-02 — Simplification audit:** Tracked fixtures showed 106 regions
+  across 37 snapshots, all `bad`; zero use of legacy `linked_snapshot`/`note`/
+  `reason`; 66 notes, 58 LLM analyses, 46 approvals, and 42 legacy `flags.json`
+  files confirm the sidebar panes and approval state earn their space. Cold
+  walkthrough fixes: `diff g0 k60` became `diff: gated N, known-bad K` (with
+  `ignored I` when present); queue header `DRTY` became `DIRTY`; the drag help
+  no longer says "create selected kind"; the color legend now appears only when
+  regions exist; selection status is consistently `selected #N (pos/total)
+  [x0,y0,x1,y1]` without the redundant `bad` kind. Deletion pass checked `REG`,
+  `DIRTY`, and the LLM pane and kept them because each has real use. Updated
+  stale open/solved/appended-note wording in `snapshots/README.md` and docs;
+  follow-up: legacy `flags.json` files and unused region metadata fields still
+  exist in fixtures.
 - **2027-01-02 — Slim the design doc:** keep stable principles, checklist,
   audit practice, and decisions here; exact behavior/key/layout inventories
   belong in `SNAPSHOT_REVIEW.md`, the keymap table, and tests.
