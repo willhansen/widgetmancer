@@ -9,6 +9,19 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Separate annotation saves from explicit render approval
+
+### tooling: separate annotation saves from explicit render approval
+
+- `^s` now saves notes, `review.json`, and the candidate `screen.txt` without replacing an existing approved reference when the current render differs. Auto-approval happens only for a brand-new snapshot with no prior approval (including in-memory `^k` snapshots); when the candidate matches the current approval, edited regions update that approval metadata.
+- Added global `^a` to explicitly approve the current candidate render as the official snapshot reference, appending a new archive approval entry while retaining prior approved copies; self snapshots report that they have no game approval archive.
+- In-game snapshot filing (`^p`) now automatically archives its captured render as the initial approval with any flagged regions; new snapshot loading prefers live `review.json` regions over older approval regions.
+- `^k` now copies the current notes and regions (and next region number) into the new in-memory snapshot, leaving the source snapshot untouched, so a regression candidate can be edited as a new numbered snapshot.
+- Updated README, snapshot review docs, snapshots README, and UI-state fixtures (pending human approval).
+- Tests: `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`, `cargo test -p game --features game/debug-tools --bin snapshot_review`, and `./snapshot-review ui-states verify`. The 7 golden fixtures remain pending human approval.
+
+---
+
 ## 2027-01-02 — Trim blank snapshot margins and use near-edge list auto-scroll
 
 ### tooling: trim blank snapshot margins and use near-edge list auto-scroll

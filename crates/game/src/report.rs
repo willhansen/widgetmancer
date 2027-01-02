@@ -937,6 +937,34 @@ pub fn finish_snapshot(
         serde_json::to_string_pretty(&review).unwrap_or_default() + "\n",
     )
     .map_err(|error| format!("could not write review.json: {error}"))?;
+    // A newly filed snapshot has no prior approval; its captured render is
+    // automatically the official reference (with any flagged regions).
+    let reviewer = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "human".to_string());
+    let golden_regions: Vec<crate::game::snapshot::debug::GoldenRegion> = session
+        .regions()
+        .iter()
+        .map(|region| crate::game::snapshot::debug::GoldenRegion {
+            number: region.number,
+            bounds: [
+                region.screen_min.x,
+                region.screen_min.y,
+                region.screen_max.x,
+                region.screen_max.y,
+            ],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        })
+        .collect();
+    crate::game::snapshot::debug::approve_current_snapshot_with_regions(
+        &dir.join("snapshot"),
+        &reviewer,
+        "",
+        &golden_regions,
+    )?;
     eprintln!("Filed snapshot at {}", dir.display());
     Ok(dir)
 }

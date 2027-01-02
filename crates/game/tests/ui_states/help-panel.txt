@@ -1,28 +1,28 @@
 Snapshot 9001 [clean | ref=approved | matches]
-approve+-  Help — keys & mouse (1-23 of 32) — Esc/? closes  --------------------------------+------+
+approve+-  Help — keys & mouse (1-23 of 33) — Esc/? closes  --------------------------------+------+
 #######|== Navigate & help ==                                                               |      |
 # *    |Tab cycle focus: notes / image / regions / queue / llm                              |      |
-#   *  |^s save/submit snapshot and advance (stays on last)                                 |      |
-#     *|^n next snapshot (drafts stay in memory)                                            |      |
-#    . |^p previous snapshot                                                                |      |
-#  .   |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
-#*     |Esc cancel drag/close help, reset pan                                               |      |
-#  *   |? open/close the full keyboard and mouse help list                                  |      |
-#    * |                                                                                    |      |
-#      |== Panels & notes ==                                                                |      |
-#     .|PgUp/Dn scroll the focused pane (or open modal/help list)                           |------+
-#   . +|^d revert current in-memory note and region edits                                   |------+
-# *  + |type edit the human-written description directly (notes focus only)                 |      |
-#   +  |^z undo note or region edit (typing coalesced to ~1s)                               |      |
-#  +  *|                                                                                    |      |
-# +    |== Image & regions ==                                                               |------+
-#+     |x/Delete remove selected region                                                     |------+
-#######|m toggle region overlays                                                            |      |
+#   *  |^s save annotations/candidate and advance (stays on last)                           |      |
+#     *|^a approve current render as the official snapshot reference                        |      |
+#    . |^n next snapshot (drafts stay in memory)                                            |      |
+#  .   |^p previous snapshot                                                                |      |
+#*     |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
+#  *   |Esc cancel drag/close help, reset pan                                               |      |
+#    * |? open/close the full keyboard and mouse help list                                  |      |
+#      |                                                                                    |      |
+#     .|== Panels & notes ==                                                                |------+
+#   . +|PgUp/Dn scroll the focused pane (or open modal/help list)                           |------+
+# *  + |^d revert current in-memory note and region edits                                   |      |
+#   +  |type edit the human-written description directly (notes focus only)                 |      |
+#  +  *|^z undo note or region edit (typing coalesced to ~1s)                               |      |
+# +    |                                                                                    |------+
+#+     |== Image & regions ==                                                               |------+
+#######|x/Delete remove selected region                                                     |      |
+       |m toggle region overlays                                                            |      |
        |g toggle new-region kind for empty-area drag (bad/good)                             |      |
-       |                                                                                    |      |
+       |                                                                                    |------+
        |== Mouse ==                                                                         |------+
-       |drag empty area: create selected kind; region interior or label: move; edge/corner: |------+
-       |resize                                                                              |      |
+       |drag empty area: create selected kind; region interior or label: move; edge/corner: |      |
        |                                                                                    |      |
        +------------------------------------------------------------------------------------+------+
  no visual difference — type notes, drag regions, ^s save, ? help

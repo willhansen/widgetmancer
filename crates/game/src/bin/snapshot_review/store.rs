@@ -399,18 +399,21 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
     } else {
         load_approval_info(&snapshot_dir, &saved_text, Some(dims))?
     };
-    let review_regions = review_value
+    let review_regions_value = review_value
         .as_ref()
         .and_then(|v| v.get("regions"))
-        .and_then(|v| v.as_array())
+        .and_then(|v| v.as_array());
+    let review_regions = review_regions_value
         .map(|items| {
             debug::approval_regions(&serde_json::json!({ "regions": items.clone() }))
         })
         .unwrap_or_default();
-    let mut golden_regions = if !approval.regions.is_empty() {
-        approval.regions.clone()
-    } else if !review_regions.is_empty() {
+    let mut golden_regions = if review_regions_value.is_some() {
+        // review.json is the live annotation state (draft or updated official
+        // regions). approval.json keeps the older approved reference separate.
         review_regions
+    } else if !approval.regions.is_empty() {
+        approval.regions.clone()
     } else {
         unified_flags
     };
@@ -655,6 +658,9 @@ pub(crate) struct SaveRequest<'a> {
     pub(crate) number: &'a str,
     pub(crate) kind: SnapshotKind,
     pub(crate) in_memory: bool,
+    /// Explicit human approval action: promote this render even if it differs
+    /// from the previously approved reference.
+    pub(crate) force_approve: bool,
     pub(crate) notes_changed: bool,
     pub(crate) trimmed_note: &'a str,
     pub(crate) regions: &'a [debug::GoldenRegion],
@@ -713,8 +719,8 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                 },
             )?;
             if request.kind == SnapshotKind::Game {
-                // Approve inside the staged directory so one rename commits the
-                // complete snapshot and its archive/manifest together.
+                // A brand-new snapshot has no prior approval, so its initial
+                // render is automatically the official one.
                 debug::approve_current_screen_with_regions(
                     &temp.join("snapshot"),
                     request.reviewer,
@@ -764,6 +770,20 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
     let old_note = std::fs::read_to_string(&note_path).ok();
     let review_path = old_root.join("snapshot/review.json");
     let old_review = std::fs::read_to_string(&review_path).ok();
+    let screen_path = old_root.join("snapshot/screen.txt");
+    let old_screen = std::fs::read_to_string(&screen_path).ok();
+    let existing_hash = debug::latest_approval(&old_root.join("snapshot"))
+        .and_then(|entry| {
+            entry
+                .get("screen_hash")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        });
+    let rendered_hash = debug::golden_screen_hash(request.rendered);
+    let approval_committed = request.kind == SnapshotKind::Game
+        && (request.force_approve
+            || existing_hash.is_none()
+            || existing_hash.as_deref() == Some(rendered_hash.as_str()));
 
     let outcome = if !request.notes_changed || request.trimmed_note.trim().is_empty() {
         NoteOutcome::Skipped {
@@ -772,7 +792,6 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
     } else {
         save_note(old_root, request.number, request.trimmed_note)?
     };
-    let approval_committed = request.kind == SnapshotKind::Game;
     let commit = (|| -> Result<(), String> {
         write_review_json(old_root, request.kind, regions, max_region_number)?;
         if approval_committed {
@@ -783,6 +802,10 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                 regions,
                 request.rendered,
             )?;
+        } else {
+            // Saving annotations on a changed candidate still preserves the
+            // annotated render as the candidate screen without promoting it.
+            atomic_write(&screen_path, request.rendered)?;
         }
         Ok(())
     })();
@@ -810,6 +833,9 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                     }
                 }
             }
+        }
+        if let Some(contents) = &old_screen {
+            let _ = atomic_write(&screen_path, contents);
         }
         if rollback_errors.is_empty() {
             return Err(error);

@@ -20,5 +20,5 @@ approved = current                                    +human notes [editing]---+
 ######################################################|                        |
                                                       +------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^z:undo
- ^d:revert   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next
+ ^a:approve render   ^z:undo   ^d:revert   ?:help

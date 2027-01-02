@@ -645,6 +645,9 @@ impl ReviewApp {
         let after = self.current().after.clone();
         let game_state_text = self.current().game_state_text.clone();
         let input_history_text = self.current().input_history_text.clone();
+        let copied_note = self.editor.text();
+        let copied_regions = self.current().golden_regions.clone();
+        let copied_next = self.current().next_golden_region_number;
         let mut view = SnapshotView {
             number,
             snapshot_root: root,
@@ -654,10 +657,10 @@ impl ReviewApp {
             input_history_text,
             candidate: after.clone(),
             after,
-            has_persisted_note: false,
-            golden_regions: Vec::new(),
-            golden_regions_baseline: Vec::new(),
-            next_golden_region_number: 1,
+            has_persisted_note: !copied_note.trim().is_empty(),
+            golden_regions: copied_regions.clone(),
+            golden_regions_baseline: copied_regions,
+            next_golden_region_number: copied_next,
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
@@ -666,8 +669,16 @@ impl ReviewApp {
         refresh_view_document(&mut view);
         let id = view.number.clone();
         self.insert_new_snapshot(view);
+        self.editor = TextBuffer::from_text(&copied_note);
+        self.note_baseline = copied_note.clone();
+        self.notes_tail_cursor = false;
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.note = self.editor.clone();
+            session.note_baseline = copied_note;
+            session.note_tail_cursor = false;
+        }
         self.notify(
-            format!("created in-memory game snapshot {id}; annotate then ^s to save"),
+            format!("created in-memory snapshot {id} from current render; annotate then ^s to save"),
             MessageLevel::Info,
         );
         Action::Redraw
@@ -714,6 +725,34 @@ impl ReviewApp {
     }
 
     fn save_current_snapshot(&mut self) -> Result<NoteOutcome, String> {
+        self.save_current_snapshot_inner(false)
+    }
+
+    fn approve_current_render(&mut self) -> Action {
+        if self.current().kind != SnapshotKind::Game {
+            self.notify(
+                "self snapshots have no game approval archive to update",
+                MessageLevel::Warning,
+            );
+            return Action::Redraw;
+        }
+        let number = self.current().number.clone();
+        match self.save_current_snapshot_inner(true) {
+            Ok(_) => {
+                self.notify(
+                    format!("approved current render for #{number}"),
+                    MessageLevel::Success,
+                );
+                Action::Redraw
+            }
+            Err(error) => {
+                self.notify(format!("approval failed: {error}"), MessageLevel::Error);
+                Action::Redraw
+            }
+        }
+    }
+
+    fn save_current_snapshot_inner(&mut self, force_approve: bool) -> Result<NoteOutcome, String> {
         let idx = self.index;
         let number = self.current().number.clone();
         let kind = self.current().kind;
@@ -737,6 +776,7 @@ impl ReviewApp {
             number: &number,
             kind,
             in_memory,
+            force_approve,
             notes_changed,
             trimmed_note: trimmed,
             regions: &regions,
@@ -761,7 +801,7 @@ impl ReviewApp {
         if commit.approval_committed {
             self.refresh_after_approval()?;
         } else {
-            refresh_view_document(&mut self.views[idx]);
+            self.refresh_after_candidate_save()?;
         }
         if matches!(commit.outcome, NoteOutcome::Saved { .. }) {
             let baseline = format!("{}
@@ -866,6 +906,23 @@ impl ReviewApp {
             session.selected_region = None;
             session.pan = (0, 0);
         }
+        Ok(())
+    }
+
+    fn refresh_after_candidate_save(&mut self) -> Result<(), String> {
+        let snapshot_dir = self.current().snapshot_root.join("snapshot");
+        let saved_text = std::fs::read_to_string(snapshot_dir.join("screen.txt"))
+            .map_err(|error| format!("could not read candidate screen.txt: {error}"))?;
+        let rows = debug::parse_screen_text(&saved_text)?;
+        let candidate = cells_to_buffer(&rows);
+        let dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
+        let info = load_approval_info(&snapshot_dir, &saved_text, Some(dims))?;
+        let view = &mut self.views[self.index];
+        view.candidate = candidate;
+        view.approval = info;
+        view.undo_stack.clear();
+        self.last_note_undo = None;
+        refresh_view_document(view);
         Ok(())
     }
 
@@ -2253,6 +2310,7 @@ impl ReviewApp {
                 }
             }
             Command::SaveAndNext => Action::SaveAndNext,
+            Command::ApproveCurrent => self.approve_current_render(),
             Command::Next => {
                 if self.index + 1 >= self.views.len()
                     && (self.has_unsaved_edits() || self.has_hidden_unsaved_edits())
@@ -4157,6 +4215,107 @@ mod tests {
     }
 
     #[test]
+    fn saving_changed_candidate_preserves_approval_until_explicit_approve() {
+        let dir = temp_dir("candidate_approval");
+        let snapshot_dir = dir.join("snapshot");
+        std::fs::create_dir_all(&snapshot_dir).unwrap();
+        let old = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let new = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let old_text = serialize_screen_buffer(&vec![vec![old; 2]; 2]);
+        let new_text = serialize_screen_buffer(&vec![vec![new; 2]; 2]);
+        std::fs::write(snapshot_dir.join("screen.txt"), &old_text).unwrap();
+        debug::record_snapshot_approval(&snapshot_dir, "will", "good").unwrap();
+        let old_hash = debug::golden_screen_hash(&old_text);
+        let new_hash = debug::golden_screen_hash(&new_text);
+
+        let mut view = dummy_view(&dir, false);
+        view.kind = SnapshotKind::Game;
+        view.candidate = vec![vec![old; 2]; 2];
+        view.after = vec![vec![new; 2]; 2];
+        view.approval = load_approval_info(&snapshot_dir, &old_text, Some((2, 2))).unwrap();
+        let bad_region = debug::GoldenRegion {
+            number: 1,
+            bounds: [0, 0, 1, 1],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        };
+        view.golden_regions = vec![bad_region.clone()];
+        view.golden_regions_baseline = Vec::new();
+        view.next_golden_region_number = 2;
+        let mut app = ReviewApp::new(vec![view]);
+        app.base_dir = Some(dir.clone());
+
+        app.save_current_snapshot().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(snapshot_dir.join("screen.txt")).unwrap(),
+            new_text,
+            "candidate render is preserved"
+        );
+        let manifest = std::fs::read_to_string(snapshot_dir.join("approval.json")).unwrap();
+        assert!(manifest.contains(&old_hash), "old approval remains official: {manifest}");
+        assert!(!manifest.contains(&new_hash), "save must not approve the changed render");
+        assert!(matches!(app.current().approval.state, ApprovalState::ChangedSince { .. }));
+        let review = std::fs::read_to_string(snapshot_dir.join("review.json")).unwrap();
+        assert!(review.contains("\"status\": \"bad\""), "draft regions saved: {review}");
+
+        app.approve_current_render();
+        assert!(matches!(app.current().approval.state, ApprovalState::Approved { .. }));
+        let manifest = std::fs::read_to_string(snapshot_dir.join("approval.json")).unwrap();
+        assert!(manifest.contains(&new_hash), "explicit approval promotes new render: {manifest}");
+        assert!(manifest.contains(&old_hash), "old approval remains in history: {manifest}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_snapshot_without_approval_is_auto_approved_on_save() {
+        let dir = temp_dir("auto_approve_new");
+        let snapshot_dir = dir.join("snapshot");
+        std::fs::create_dir_all(&snapshot_dir).unwrap();
+        let glyph = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+        let text = serialize_screen_buffer(&vec![vec![glyph; 2]; 2]);
+        std::fs::write(snapshot_dir.join("screen.txt"), &text).unwrap();
+        let mut view = dummy_view(&dir, false);
+        view.candidate = vec![vec![glyph; 2]; 2];
+        view.after = view.candidate.clone();
+        let mut app = ReviewApp::new(vec![view]);
+        app.base_dir = Some(dir.clone());
+        app.save_current_snapshot().unwrap();
+        assert!(matches!(app.current().approval.state, ApprovalState::Approved { .. }));
+        assert!(snapshot_dir.join("approved").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_k_copies_notes_and_regions_into_new_snapshot() {
+        let dir = temp_dir("fork_copies_annotations");
+        let mut view = dummy_view(&dir, false);
+        view.game_state_text = Some("{}".to_string());
+        let mut app = ReviewApp::new(vec![view]);
+        app.base_dir = Some(dir.clone());
+        app.editor = TextBuffer::from_text("copied note");
+        app.note_baseline = "copied note".to_string();
+        app.views[0].golden_regions.push(debug::GoldenRegion {
+            number: 1,
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        });
+        app.views[0].next_golden_region_number = 2;
+        app.handle_event(Event::Key(Key::Ctrl('k')));
+        assert_eq!(app.views.len(), 2);
+        assert!(app.current().in_memory);
+        assert_eq!(app.editor.text(), "copied note");
+        assert_eq!(app.current().golden_regions.len(), 1);
+        assert_eq!(app.current().next_golden_region_number, 2);
+        assert!(!matches!(app.current().approval.state, ApprovalState::Approved { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ctrl_z_undoes_bursts_of_typing_and_region_actions() {
         let dir = temp_dir("undo_ctrl_z");
         let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
@@ -5563,6 +5722,7 @@ mod tests {
         match command {
             Command::Quit => Key::Ctrl('c'),
             Command::SaveAndNext => Key::Ctrl('s'),
+            Command::ApproveCurrent => Key::Ctrl('a'),
             Command::Next => Key::Ctrl('n'),
             Command::Previous => Key::Ctrl('p'),
             Command::ToggleAlternate => Key::Ctrl('r'),
@@ -5606,6 +5766,20 @@ mod tests {
                 assert_eq!(outcomes.len(), 1);
                 assert_eq!(session.app.index, 1);
                 assert!(session.screen_contains("saved #0001"));
+            }
+            Command::ApproveCurrent => {
+                let mut view = dummy_view(&dir, false);
+                view.number = "0001".to_string();
+                let mut app = ReviewApp::new(vec![view]);
+                app.base_dir = Some(dir.clone());
+                app.views[0].snapshot_root = dir.clone();
+                let mut session = TestSession::new(app, 100, 30);
+                session.key(key);
+                assert!(
+                    session.screen_contains("approved current render for #0001"),
+                    "{}",
+                    session.screen_text()
+                );
             }
             Command::Next | Command::Previous => {
                 let mut app = ReviewApp::new_golden(vec![

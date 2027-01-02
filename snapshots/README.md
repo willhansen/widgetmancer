@@ -31,8 +31,10 @@ queue, and read-only `analysis.md` panes.
 
 Editing keys are the standard line-editor keys (characters, `Enter`,
 `Backspace`/`Delete`, arrows, `Home`/`End`), shared with the in-game report
-overlay. `^s` saves notes/regions and archive-approves the current render, then
-advances. `^c` quits; `Esc` cancels without quitting.
+overlay. `^s` saves notes/regions/candidate and advances (new snapshots are
+auto-approved; changed candidates leave the prior approval intact), while `^a`
+explicitly promotes the current render to official approval. `^c` quits; `Esc`
+cancels without quitting.
 
 A saved note is appended as:
 

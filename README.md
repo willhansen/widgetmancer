@@ -111,10 +111,14 @@ loaded queue; `--fresh` ignores saved state.
 
 Keys and gestures (notation: leading `^` = Ctrl):
 
-- `^s` — save/submit and archive-approve the current render, then advance (stays
-  on the last fixture). Writes `snapshot/review.json`, notes/regions, `screen.txt`
-  and the approved archive copy. There is no separate solved directory or
-  lifecycle flag.
+- `^s` — save annotations/candidate render and advance (stays on the last
+  fixture). Writes notes, `review.json`, and the candidate `screen.txt`. If no
+  approval exists yet, or the candidate matches the current approval, it also
+  updates archive approval; a changed candidate leaves the previous approved
+  reference untouched.
+- `^a` — explicitly approve the current candidate render as the official
+  snapshot reference (commits a new archive approval entry; the prior approved
+  copy stays in history).
 - `^n` / `^p` — next / previous snapshot globally; drafts stay in memory. On the
   last snapshot with dirty drafts it opens the quit prompt.
 - `Tab` / click — cycle/focus notes, image, regions, queue, and read-only
@@ -130,8 +134,10 @@ Keys and gestures (notation: leading `^` = Ctrl):
   about one second coalesce; region deletes/edits undo individually).
 - `^d` reverts the current snapshot's unsaved note and region edits; `^c` quits
   (dirty quit prompt: `s` save all & quit, `d` discard all & quit, `Esc` stay).
-  `^k`/`^t` create in-memory game or reviewer self snapshots. `^r` toggles the
-  alternate candidate reference when it differs from the approved reference.
+  `^k` creates an in-memory snapshot from the current render, copying the
+  current notes and regions for editing; `^t` creates a reviewer self snapshot.
+  `^r` toggles the alternate candidate reference when it differs from the
+  approved reference.
 - `snapshot_review ui-states list|show|verify|bless` manages the named,
   human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.
 

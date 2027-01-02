@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 +--------------------------------------+
  unsaved edits in 1 snapshot: s=save all & quit, d=discard all & quit, Esc=stay
 
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^z:undo   ^d:revert   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   ^d:revert   ?:help
 

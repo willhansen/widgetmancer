@@ -10,6 +10,7 @@ use crate::model::Focus;
 pub(crate) enum Command {
     Quit,
     SaveAndNext,
+    ApproveCurrent,
     Next,
     Previous,
     ToggleAlternate,
@@ -30,6 +31,7 @@ pub(crate) enum Command {
 pub(crate) const ALL_COMMANDS: &[Command] = &[
     Command::Quit,
     Command::SaveAndNext,
+    Command::ApproveCurrent,
     Command::Next,
     Command::Previous,
     Command::ToggleAlternate,
@@ -63,7 +65,8 @@ const GROUPS: &[&str] = &[
 
 pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "Tab", action: "cycle focus: notes / image / regions / queue / llm", commands: &[Command::Focus], group: "Navigate & help" },
-    KeyHint { key: "^s", action: "save/submit snapshot and advance (stays on last)", commands: &[Command::SaveAndNext], group: "Navigate & help" },
+    KeyHint { key: "^s", action: "save annotations/candidate and advance (stays on last)", commands: &[Command::SaveAndNext], group: "Navigate & help" },
+    KeyHint { key: "^a", action: "approve current render as the official snapshot reference", commands: &[Command::ApproveCurrent], group: "Navigate & help" },
     KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", commands: &[Command::Next], group: "Navigate & help" },
     KeyHint { key: "^p", action: "previous snapshot", commands: &[Command::Previous], group: "Navigate & help" },
     KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", commands: &[Command::Quit], group: "Navigate & help" },
@@ -92,6 +95,7 @@ pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option
     match key {
         Key::Ctrl('c') => Some(Command::Quit),
         Key::Ctrl('s') => Some(Command::SaveAndNext),
+        Key::Ctrl('a') => Some(Command::ApproveCurrent),
         Key::Ctrl('n') => Some(Command::Next),
         Key::Ctrl('p') => Some(Command::Previous),
         Key::Ctrl('r') => Some(Command::ToggleAlternate),
@@ -146,6 +150,7 @@ pub(crate) fn contextual_lines(
                 "type:edit notes",
                 "Tab:next pane",
                 "^s:save & next",
+                "^a:approve render",
                 "^z:undo",
                 "^d:revert",
                 "?:help",
@@ -265,6 +270,7 @@ mod tests {
         match hint.key {
             "Tab" => vec![(key('\t'), Command::Focus)],
             "^s" => vec![(InputEvent::Key(Key::Ctrl('s')), Command::SaveAndNext)],
+            "^a" => vec![(InputEvent::Key(Key::Ctrl('a')), Command::ApproveCurrent)],
             "^n" => vec![(InputEvent::Key(Key::Ctrl('n')), Command::Next)],
             "^p" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
             "^c" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],

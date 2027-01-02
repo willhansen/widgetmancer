@@ -89,12 +89,18 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 
 ### Save and approval
 
-- `^s` saves the current snapshot and advances (staying on the last). For game
-  snapshots it rewrites changed notes, `review.json`, `screen.txt`, and commits
-  archive approval for the current render/regions. Self snapshots have no
-  archive approval.
-- There is no separate approved lifecycle flag and no move between open and
-  solved directories.
+- `^s` saves annotations and advances (staying on the last): notes,
+  `review.json`, and candidate `screen.txt`. A brand-new snapshot with no prior
+  approval is automatically approved with its initial render/copied regions; a
+  candidate matching the current approval updates that approval's regions.
+- If the candidate differs from an existing approval, `^s` preserves the old
+  approved reference and archives the new annotated render as candidate only
+  (`CHANGED` state).
+- `^a` explicitly approves the current render as the official snapshot
+  reference, recording a new archive entry while retaining prior approved copies
+  in history.
+- Self snapshots have no archive approval; there is no separate approved
+  lifecycle flag and no open/solved directory move.
 - Fixture writes use temp + sync + rename and a save lock
   (`snapshots/.snapshot_review.lock`). Existing-snapshot saves roll back notes,
   review metadata, and approval on failure.
@@ -154,7 +160,8 @@ row -m.. contextual hints for the focused pane                   +--------------
 
 | Key | Action |
 |---|---|
-| `^s` | save/submit and archive-approve current render, then advance |
+| `^s` | save annotations/candidate and advance; auto/update approval when appropriate |
+| `^a` | explicitly approve current render as the official reference |
 | `^n` / `^p` | next / previous snapshot globally |
 | `^z` | undo last note/region edit (typing bursts ~1s) |
 | `^d` | revert current in-memory note and region edits to baseline |
