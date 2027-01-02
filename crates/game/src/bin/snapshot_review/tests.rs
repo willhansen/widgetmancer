@@ -987,6 +987,30 @@ fn ctrl_z_undoes_save_restoring_files_and_pre_save_draft() {
 }
 
 #[test]
+fn approval_prompt_requires_confirmation_and_can_cancel() {
+    let dir = temp_dir("approve_prompt");
+    let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+    app.term_width = 100;
+    app.term_height = 30;
+    app.handle_event(Event::Key(Key::Ctrl('a')));
+    assert!(app.approve_prompt, "approval must ask for confirmation");
+    app.handle_event(Event::Key(Key::Char('n')));
+    assert!(!app.approve_prompt);
+    assert_eq!(app.message.as_deref(), Some("approval cancelled"));
+
+    app.handle_event(Event::Key(Key::Ctrl('a')));
+    assert!(app.approve_prompt);
+    app.handle_event(Event::Key(Key::Esc));
+    assert!(!app.approve_prompt);
+
+    app.handle_event(Event::Key(Key::Ctrl('a')));
+    assert!(app.approve_prompt);
+    app.handle_event(Event::Key(Key::Ctrl('c')));
+    assert!(!app.approve_prompt, "^c cancels the approval prompt");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn approval_undo_is_per_snapshot_and_survives_switching() {
     let base = temp_dir("undo_approval_switch");
     let root1 = base.join("0001");
@@ -1021,6 +1045,8 @@ fn approval_undo_is_per_snapshot_and_survives_switching() {
     app.base_dir = Some(base.clone());
 
     app.handle_event(Event::Key(Key::Ctrl('a')));
+    assert!(app.approve_prompt, "approval asks for confirmation");
+    app.handle_event(Event::Key(Key::Char('y')));
     assert!(matches!(app.current().approval.state, ApprovalState::Approved));
     assert!(new_archive.exists());
     assert_ne!(
@@ -2615,11 +2641,54 @@ fn exercise_command(command: keymap::Command) {
             app.views[0].snapshot_root = dir.clone();
             let mut session = TestSession::new(app, 100, 30);
             session.key(key);
+            assert!(session.app.approve_prompt);
+            assert!(
+                session.screen_contains("Approve current render?"),
+                "{}",
+                session.screen_text()
+            );
+        }
+        Command::ApproveConfirm => {
+            let mut view = dummy_view(&dir, false);
+            view.number = "0001".to_string();
+            let mut app = ReviewApp::new(vec![view]);
+            app.base_dir = Some(dir.clone());
+            app.views[0].snapshot_root = dir.clone();
+            app.approve_prompt = true;
+            let mut session = TestSession::new(app, 100, 30);
+            session.key(key);
             assert!(
                 session.screen_contains("approved current render for #0001"),
                 "{}",
                 session.screen_text()
             );
+        }
+        Command::PromptSave => {
+            let mut app = ReviewApp::new_golden(vec![make_note_fixture(&dir, "0001", false)]);
+            app.base_dir = Some(dir.clone());
+            app.leave_prompt = Some(LeaveTarget::Move(SnapshotMove::Next));
+            let mut session = TestSession::new(app, 100, 30);
+            let (outcomes, _) = session.key(key);
+            assert_eq!(outcomes.len(), 1);
+        }
+        Command::PromptDiscard => {
+            let mut app = ReviewApp::new_golden(vec![
+                make_note_fixture(&dir, "0001", false),
+                make_note_fixture(&dir, "0002", false),
+            ]);
+            app.base_dir = Some(dir.clone());
+            app.leave_prompt = Some(LeaveTarget::Move(SnapshotMove::Next));
+            let mut session = TestSession::new(app, 100, 30);
+            session.key(key);
+            assert_eq!(session.app.index, 1);
+            assert!(session.app.leave_prompt.is_none());
+        }
+        Command::Cancel => {
+            let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+            app.active.pan = (5, 5);
+            let mut session = TestSession::new(app, 100, 30);
+            session.key(key);
+            assert_eq!(session.app.active.pan, (0, 0));
         }
         Command::Next | Command::Previous => {
             let mut app = ReviewApp::new_golden(vec![
@@ -2756,6 +2825,38 @@ fn exercise_command(command: keymap::Command) {
             assert!(session.screen_contains("Tab"), "{}", session.screen_text());
             session.key(Key::Char('?'));
             assert!(!session.app.help_open);
+        }
+        Command::ListPrevious | Command::ListNext => {
+            let mut view = dummy_view(&dir, true);
+            for number in 1..=2 {
+                view.golden_regions.push(debug::GoldenRegion {
+                    number,
+                    bounds: [number as i32, 1, number as i32, 2],
+                    status: "bad".to_string(),
+                    note: None,
+                    linked_snapshot: None,
+                    reason: None,
+                });
+            }
+            let mut app = ReviewApp::new_golden(vec![view]);
+            app.focus = Focus::Regions;
+            let mut session = TestSession::new(app, 100, 30);
+            session.key(key);
+            let expected = if command == Command::ListPrevious { 1 } else { 0 };
+            assert_eq!(session.app.active.selected_region, Some(expected));
+        }
+        Command::ScrollStart | Command::ScrollEnd => {
+            let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+            app.focus = Focus::Image;
+            app.help_open = true;
+            app.help_scroll = 10;
+            let mut session = TestSession::new(app, 100, 30);
+            session.key(key);
+            if command == Command::ScrollStart {
+                assert_eq!(session.app.help_scroll, 0);
+            } else {
+                assert!(session.app.help_scroll > 10);
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

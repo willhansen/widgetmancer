@@ -14,13 +14,14 @@ structural assertions for performance).
    assert both state and visible output. Loop invariant: if an input changes
    state/messages/status, a frame is drawn after the event. This catches missing
    redraws, invisible confirmations, focus mistakes, and modal/save transitions.
-2. **Command/keymap contract.** One keymap table drives dispatch, the plain
-   `?` help panel list, and `--help`, while focus-aware contextual hints reuse
-   the same command vocabulary. Contract tests verify every advertised binding
-   maps to its declared command in each focus gate, that focus-gated keys do
-   not silently become text, that contextual hints stay focus-aware and fit
-   80/120/200 columns without truncation or `F1`, and that the `?` list includes
-   every registry action.
+2. **Command/keymap contract.** One keymap table drives dispatch, the complete
+   `?` help panel list, and `--help`, while focus-aware contextual hints are
+   derived from the same rows. Contract tests verify every advertised binding
+   maps to its declared command in each pane/help/prompt context, that
+   focus-gated keys do not silently become text, that key labels cover every
+   bound key token, that contextual hints stay focus-aware and fit 80/120/200
+   columns without truncation or `F1`, and that the `?` list includes every
+   registry action.
 3. **Layout-level gesture matrix.** Exercise region gestures through genuinely
    rendered layouts (80x24, 120x40, larger): empty area/interior/corner/edge,
    thin (1×N, 2-wide) and 1×1 regions, thin-edge resizing, label-drag move,
@@ -41,9 +42,10 @@ structural assertions for performance).
    checked-in plain-text screens (`crates/game/tests/ui_states/`):
    `image-focus-clean`, `note-editor-dirty`, `regions-selected`,
    `region-drag-preview`, `save-confirmation`, `quit-prompt`,
-   `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
-   `regions-recreate-two`, `region-delete`, `narrow-long-context`, `help-panel`,
-   `queue-status-colors`. `verify` runs in tests and fails on layout/copy drift;
+   `approve-prompt`, `narrow-80-controls`, `no-diff-confused`,
+   `long-notes-no-regions`, `regions-recreate-two`, `region-delete`,
+   `narrow-long-context`, `help-panel`, `queue-status-colors`. `verify` runs in
+   tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection (or `show --all` /
    multiple names to print them sequentially with headers); `bless <name>
    --reviewer NAME --note TEXT` writes an updated screen and approval record

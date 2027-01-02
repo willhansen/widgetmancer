@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 |                                      |
                                                                                 +--------------------------------------+
  removed region #1
- IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   ^z:undo   m:overlay   Tab:next pane
- ^s:save & next   ?:help
+ IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   m:overlay   Tab:next pane   ^s:save & next
+ ^a:approve render   ^z:undo   ^d:revert   PgUp/Dn:page/scroll   ?:help

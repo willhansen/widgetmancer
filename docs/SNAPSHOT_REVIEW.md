@@ -146,9 +146,10 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
   (`^s` on an in-memory `^k`/`^t` snapshot) is final and not undoable, and
   clears that snapshot's draft history. Region delete via `x`/Delete or
   middle-click is undoable.
-- `Esc` cancels an active drag/pan or closes help; it does not quit. `^c` quits;
-  with unsaved edits anywhere it prompts: `s` saves all dirty snapshots and
-  quits, `d` discards all and quits, `Esc`/`^c` stay.
+- `Esc` cancels an active drag/pan, prompt, or help; it does not quit. `^c`
+  quits; with unsaved edits anywhere it prompts: `s` saves all dirty snapshots
+  and quits, `d` discards all and quits, `Esc`/`^c` stay. `^a` opens an approval
+  confirmation prompt (`y` approves, `n`/`Esc`/`^c` cancels).
 - `Tab` cycles notes -> image -> regions -> queue -> llm notes. Sidebar panes
   scroll with `PgUp`/`PgDn` and the mouse wheel; the notes pane wheel moves the
   editor cursor. Sidebar width is draggable (image keeps at least 40 columns).
@@ -197,17 +198,17 @@ row -m.. contextual hints for the focused pane                   +--------------
 | Key | Action |
 |---|---|
 | `^s` | save annotations/candidate and advance; auto/update approval when appropriate |
-| `^a` | explicitly approve current render as the official reference |
+| `^a` | request approval of current render (confirm with `y`; `n`/`Esc`/`^c` cancels) |
 | `^n` / `^p` | next / previous snapshot globally |
 | `^z` | undo last note/region edit, save, or approval in the current snapshot (typing bursts ~1s; per-snapshot, in-memory) |
 | `^d` | revert current in-memory note and region edits to baseline |
 | `^r` | toggle alternate candidate reference when it differs |
-| `^c` | quit (dirty prompt) |
-| `?` | open/close help panel outside notes editing (types `?` in notes focus) |
+| `^c` | quit in panes (dirty prompt); cancels prompts/help |
+| `?` | open/close the complete grouped help panel outside notes editing (types `?` in notes focus) |
 | `Tab` | cycle focus: notes / image / regions / queue / llm |
-| `PgUp` / `PgDn` | scroll focused pane, page queue, or scroll help |
+| `PgUp` / `PgDn` | scroll/page the focused pane or list, or scroll help |
 | `^k` / `^t` | create in-memory game snapshot / reviewer self-snapshot |
-| `Esc` | cancel drag/pan or close help (never quits) |
+| `Esc` | cancel drag/pan/prompt or close help (never quits) |
 
 ### Focus keys
 
@@ -218,12 +219,15 @@ row -m.. contextual hints for the focused pane                   +--------------
 - **Image:** left-drag create/move/resize; right-drag pan;
   `x`/Delete/Backspace remove selected region; `m` overlays; `^z` undo; `a` is
   plain text only in notes (removed as approval shortcut).
-- **Regions:** `j`/`k` select; `x`/Delete/Backspace remove; `^z` undo.
+- **Regions:** `j`/`k`/arrows select; `x`/Delete/Backspace remove; `^z` undo.
 - **Queue:** `j`/`k` and arrows (including Left/Right) browse snapshots; wheel
   browses; `PgUp`/`PgDn` page; click opens row.
 - **LLM notes:** read-only; `j`/`k`/arrows and `PgUp`/`PgDn` scroll.
-- **Help:** opened from non-notes panes with `?`; `Esc`/`^c`/`?` close; arrows,
-  PgUp/PgDn, Home/End, wheel scroll.
+- **Help:** opened from non-notes panes with `?`; `Esc`/`^c`/`?` close;
+  `j`/`k`/arrows, PgUp/PgDn, Home/End, wheel scroll.
+- **Prompts:** dirty leave/quit prompts use `s` save, `d` abandon/discard,
+  `Esc`/`^c` cancel; the approval confirmation uses `y` to confirm,
+  `n`/`Esc`/`^c` to cancel.
 
 ## 6. Verification
 

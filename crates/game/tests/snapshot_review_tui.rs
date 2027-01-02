@@ -486,8 +486,8 @@ fn pty_sidebar_frame_drag_and_help_panel_lists_keys() {
     assert!(pty.wait_for_screen("IMAGE FOCUS", TIMEOUT), "{}", pty.screen_text());
     pty.send(b"?").unwrap();
     assert!(pty.wait_for_screen("Help", TIMEOUT), "{}", pty.screen_text());
-    assert!(pty.screen_text().contains("Navigate & help"), "{}", pty.screen_text());
-    assert!(pty.screen_text().contains("sidebar"), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("Global"), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("Regions pane"), "{}", pty.screen_text());
     pty.send(b"\x1b").unwrap(); // Esc closes help without quitting
     assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
     assert!(!pty.screen_text().contains("Help — keys"), "{}", pty.screen_text());

@@ -35,6 +35,7 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
         "region-drag-preview",
         "save-confirmation",
         "quit-prompt",
+        "approve-prompt",
         "narrow-80-controls",
         "no-diff-confused",
         "long-notes-no-regions",

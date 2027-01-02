@@ -357,6 +357,7 @@ struct ReviewApp {
     after_pane: Option<PaneGeometry>,
     quit_prompt: bool,
     leave_prompt: Option<LeaveTarget>,
+    approve_prompt: bool,
     sidebar_width: Option<u16>,
     sidebar_expanded: Focus,
     sidebar_resizing: bool,
@@ -428,6 +429,7 @@ impl ReviewApp {
             after_pane: None,
             quit_prompt: false,
             leave_prompt: None,
+            approve_prompt: false,
             sidebar_width: None,
             sidebar_expanded: Focus::Editor,
             sidebar_resizing: false,
@@ -528,6 +530,20 @@ impl ReviewApp {
 
     fn current_mut(&mut self) -> &mut SnapshotView {
         &mut self.views[self.index]
+    }
+
+    fn key_context(&self) -> keymap::KeyContext {
+        if self.leave_prompt.is_some() {
+            keymap::KeyContext::LeavePrompt
+        } else if self.quit_prompt {
+            keymap::KeyContext::QuitPrompt
+        } else if self.approve_prompt {
+            keymap::KeyContext::ApprovePrompt
+        } else if self.help_open {
+            keymap::KeyContext::Help
+        } else {
+            keymap::KeyContext::Pane(self.focus)
+        }
     }
 
     fn restore_saved_action(&mut self, saved: &SavedUndo) -> Result<String, String> {
@@ -894,6 +910,7 @@ impl ReviewApp {
         self.after_pane = None;
         self.quit_prompt = false;
         self.leave_prompt = None;
+        self.approve_prompt = false;
         self.help_open = false;
         self.help_scroll = 0;
         self.sidebar_resizing = false;

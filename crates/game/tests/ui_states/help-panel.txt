@@ -1,30 +1,30 @@
 Snapshot 9001 [clean | ref=approved | matches]
-approve+-  Help — keys & mouse (1-23 of 31) — Esc/? closes  --------------------------------+------+
-#######|== Navigate & help ==                                                               |      |
+approve+-  Help — keys & mouse (1-23 of 60) — Esc/? closes  --------------------------------+------+
+#######|== Global ==                                                                        |      |
 # *    |Tab cycle focus: notes / image / regions / queue / llm                              |      |
 #   *  |^s save annotations/candidate and advance (stays on last)                           |      |
-#     *|^a approve current render as the official snapshot reference                        |      |
-#    . |^n next snapshot (drafts stay in memory)                                            |      |
-#  .   |^p previous snapshot                                                                |      |
-#*     |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
-#  *   |Esc cancel drag/close help, reset pan                                               |      |
-#    * |? open/close the full keyboard and mouse help list (outside notes editing)          |      |
-#      |                                                                                    |      |
-#     .|== Panels & notes ==                                                                |------+
-#   . +|PgUp/Dn scroll the focused pane (or open modal/help list)                           |------+
-# *  + |^d revert current in-memory note and region edits                                   |      |
-#   +  |type edit the human-written description directly (notes focus only)                 |      |
-#  +  *|^z undo last edit, save, or approval in this snapshot (typing coalesced to ~1s)     |      |
+#     *|^a approve current render as the official snapshot reference (asks y to confirm)    |      |
+#    . |^z undo last edit, save, or approval in this snapshot (typing coalesced to ~1s)     |      |
+#  .   |^d revert current in-memory note and region edits                                   |      |
+#*     |PgUp/Dn scroll focused pane (pages queue, scrolls help)                             |      |
+#  *   |? open/close the full keyboard and mouse help list (types ? in notes)               |      |
+#    * |^n next snapshot (drafts stay in memory)                                            |      |
+#      |^p previous snapshot                                                                |      |
+#     .|^r toggle alternate reference when it differs                                       |------+
+#   . +|^k create in-memory game snapshot from current render                               |------+
+# *  + |^t create reviewer terminal self-snapshot                                           |      |
+#   +  |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
+#  +  *|Esc cancel drag/pan or reset pan                                                    |      |
 # +    |                                                                                    |------+
-#+     |== Image & regions ==                                                               |------+
-#######|x/Delete remove selected region                                                     |IRTY  |
-       |m toggle region overlays                                                            |      |
-       |                                                                                    |      |
-       |== Mouse ==                                                                         |------+
-       |drag empty area: create region; region interior or label: move; edge/corner: resize |------+
-       |R-drag pan the shared viewport (Esc resets pan)                                     |      |
+#+     |== Notes editor ==                                                                  |------+
+#######|type type directly; ? inserts a literal ? character                                 |IRTY  |
+       |Enter insert a newline (notes editor)                                               |      |
+       |Backspace/Delete delete character before/after the cursor (notes editor)            |      |
+       |↑/↓/←/→ move cursor; Up/Down follow wrapped rows (notes editor)                     |------+
+       |Home/End start/end of wrapped visual line (notes editor)                            |------+
+       |^←/→ move cursor by word (notes editor)                                             |      |
        |                                                                                    |      |
        +------------------------------------------------------------------------------------+------+
  no visual difference — type notes, drag regions, ^s save, ? help
- IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   ^z:undo   m:overlay
- Tab:next pane   ^s:save & next   ?:help
+ IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   m:overlay   Tab:next pane
+ ^s:save & next   ^a:approve render   ^z:undo   ^d:revert   PgUp/Dn:page/scroll   ?:help

@@ -186,7 +186,9 @@ The actual game. Modules:
 - `flake.nix` pins Rust `nightly-2026-09-22` (matching `rust-toolchain.toml`),
   `Cargo.lock` is committed, and repo wrappers source `scripts/dev-shell.sh` to
   re-enter `nix develop` automatically when run outside it; cargo invocations
-  use `--locked`.
+  use `--locked`. Inside Nix shells the helper sets `CARGO_HOME` to
+  `target/cargo-home` so registry source paths (and therefore dependency
+  fingerprints) stay identical across users/hosts with different `$HOME`.
 - `.config/nextest.toml` sets a default per-test timeout
   (`slow-timeout = { period = "60s", terminate-after = 2 }`): a test is marked
   slow after 60s and terminated after 120s, so a runaway test fails fast

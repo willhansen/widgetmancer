@@ -147,6 +147,13 @@ release):
 Newest first. Record design intent changes and simplification outcomes, not a
 full inventory of current layout.
 
+- **2027-01-02 — Keymap table owns all key routing:** pane-local list keys,
+  help-panel navigation, and prompt keys moved into the command table with
+  explicit focus/context gates; contextual hints and `?`/`--help` are derived
+  from the same table, including complete grouped notes-editor, pane, mouse,
+  help, and prompt sections. Key labels are tested against bound keys, the
+  unused Shift-case notation was removed, and `^a` now requires an explicit
+  `y` confirmation (with cancel via `n`/`Esc`/`^c`).
 - **2027-01-02 — Per-snapshot undo for saves and approvals:** `^z` undoes
   successful `^s` saves and `^a` approvals on existing snapshots as well as
   note/region edits, restoring the previous snapshot files and pre-save

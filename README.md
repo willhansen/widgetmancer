@@ -8,8 +8,9 @@ Run tests with `./run-tests` (or `cargo nextest run` inside `nix develop`)
 
 The Nix dev shell (`flake.nix`) pins Rust `nightly-2026-09-22`, matching
 `rust-toolchain.toml` for rustup users, and `Cargo.lock` is committed. The repo
-wrappers re-enter `nix develop` automatically when invoked outside it so builds
-share one toolchain and Cargo cache.
+wrappers re-enter `nix develop` automatically when invoked outside it and keep
+Cargo's registry under `target/cargo-home` so different shells/HOME directories
+share one toolchain and Cargo fingerprint cache.
 
 ## Gameplay
 
@@ -105,9 +106,10 @@ Standard basic text-editing chords work in the notes pane too (Ctrl+Backspace/
 Ctrl+Delete word deletion, Ctrl+Left/Right word movement, Ctrl+Home/End).
 `Tab` cycles notes -> image -> regions -> queue -> llm notes. Focus is reinforced
 by pane borders/cursor and dimming of inactive sidebar panes while the image
-stays full color. A compact focus-aware hint strip replaces the old exhaustive
-controls block, and `?` opens a plain grouped list of every key/gesture from
-non-notes panes (in notes focus `?` types literally). Mouse
+stays full color. A compact focus-aware hint strip is derived from the keymap
+table, and `?` opens the complete grouped key/mouse help list (global, notes
+editor, image/regions, regions/queue/LLM panes, mouse, help panel, prompts)
+from non-notes panes (in notes focus `?` types literally). Mouse
 wheel scrolling works in the scrollable panes, queue pane, and help list; the
 diff pane label shows `(+N off-view)` when changed cells are outside the shared
 crop.
@@ -125,8 +127,8 @@ Keys and gestures (notation: leading `^` = Ctrl):
   updates archive approval; a changed candidate leaves the previous approved
   reference untouched.
 - `^a` — explicitly approve the current candidate render as the official
-  snapshot reference (commits a new archive approval entry; the prior approved
-  copy stays in history).
+  snapshot reference after confirming with `y` (`n`/`Esc`/`^c` cancels); commits
+  a new archive approval entry while the prior approved copy stays in history.
 - `^n` / `^p` — next / previous snapshot globally. Switching away from a
   snapshot with unsaved notes or regions requires choosing `s` save & leave,
   `d` abandon & leave, or `Esc` to stay.
@@ -142,11 +144,12 @@ Keys and gestures (notation: leading `^` = Ctrl):
   character cells in the diff (`?` until hydrated), region count, and dirty
   marker; the current row is highlighted. The regions pane uses headed columns
   (`# X0 Y0 X1 Y1`).
-- Image focus: left-drag creates/moves/resizes numbered regions (`#N` labels),
-  `x`/Delete/Backspace or middle-click removes, `m` toggles overlays, right-drag
-  pans. `^z` undoes the current snapshot's last note/region edit, save, or
-  approval (typing bursts within about one second coalesce; saves/approvals on
-  existing snapshots restore the prior files and draft state; histories are
+- Image/regions panes: left-drag creates/moves/resizes numbered regions (`#N`
+  labels), `x`/Delete/Backspace or middle-click removes, `m` toggles overlays,
+  right-drag pans; regions and LLM panes use `j`/`k`/arrows (`PgUp`/`PgDn`
+  page/scroll). `^z` undoes the current snapshot's last note/region edit, save,
+  or approval (typing bursts within about one second coalesce; saves/approvals
+  on existing snapshots restore the prior files and draft state; histories are
   per-snapshot, in-memory only, and creating a new snapshot is not undoable).
 - `^d` reverts the current snapshot's unsaved note and region edits; `^c` quits
   (dirty quit prompt: `s` save all & quit, `d` discard all & quit, `Esc` stay).

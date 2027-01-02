@@ -557,109 +557,22 @@ impl ReviewApp {
     }
 
     pub(crate) fn handle_event_inner(&mut self, event: InputEvent) -> Action {
-        if let Some(pending) = self.leave_prompt {
-            match event {
-                InputEvent::Key(Key::Char('s')) => {
-                    return Action::SaveAndLeave(pending);
-                }
-                InputEvent::Key(Key::Char('d')) => {
-                    self.discard_current_edits();
-                    self.leave_prompt = None;
-                    return self.finish_pending_leave(pending);
-                }
-                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
-                    self.leave_prompt = None;
-                    self.notify("leave cancelled", MessageLevel::Info);
-                }
-                _ => {}
+        let context = self.key_context();
+        if !matches!(context, keymap::KeyContext::Pane(_)) {
+            if let Some(command) = keymap::command_for_event(&event, context) {
+                return self.dispatch_command(command);
             }
-            return Action::Redraw;
-        }
-        if self.quit_prompt {
-            match event {
-                InputEvent::Key(Key::Char('s')) => {
-                    self.store_session();
-                    let indices = self.unsaved_indices();
-                    let mut outcomes = Vec::new();
-                    let mut failure = None;
-                    for index in indices {
-                        if index != self.index {
-                            self.index = index;
-                            self.load_session();
-                        }
-                        match self.save_current_snapshot() {
-                            Ok(outcome) => outcomes.push(outcome),
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(error) = failure {
-                        self.quit_prompt = true;
-                        self.notify(format!("save failed: {error}"), MessageLevel::Error);
+            if self.help_open {
+                if let InputEvent::Mouse(mouse) = event {
+                    if matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown) {
+                        let delta = if mouse.kind == MouseKind::WheelUp { -3 } else { 3 };
+                        self.help_scroll = (self.help_scroll as i32 + delta).max(0) as usize;
                         return Action::Redraw;
                     }
-                    self.pending_outcomes.extend(outcomes);
-                    self.discard_all_edits();
-                    self.quit_prompt = false;
-                    return Action::Cancel;
                 }
-                InputEvent::Key(Key::Char('d')) => {
-                    self.discard_all_edits();
-                    self.quit_prompt = false;
-                    return Action::Cancel;
-                }
-                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
-                    self.quit_prompt = false;
-                    self.notify("quit cancelled", MessageLevel::Info);
-                }
-                _ => {}
+                return Action::None;
             }
             return Action::Redraw;
-        }
-        if self.help_open {
-            match event {
-                InputEvent::Key(Key::Esc)
-                | InputEvent::Key(Key::Ctrl('c'))
-                | InputEvent::Key(Key::Char('?')) => {
-                    self.help_open = false;
-                    self.notify("help closed", MessageLevel::Info);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::PageUp) => {
-                    self.help_scroll = self.help_scroll.saturating_sub(8);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::PageDown) => {
-                    self.help_scroll = self.help_scroll.saturating_add(8);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::Up) => {
-                    self.help_scroll = self.help_scroll.saturating_sub(1);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::Down) => {
-                    self.help_scroll = self.help_scroll.saturating_add(1);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::Home) => {
-                    self.help_scroll = 0;
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::End) => {
-                    self.help_scroll = usize::MAX / 2;
-                    return Action::Redraw;
-                }
-                InputEvent::Mouse(mouse)
-                    if matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown) =>
-                {
-                    let delta = if mouse.kind == MouseKind::WheelUp { -3 } else { 3 };
-                    self.help_scroll = (self.help_scroll as i32 + delta).max(0) as usize;
-                    return Action::Redraw;
-                }
-                _ => return Action::None,
-            }
         }
         let is_hold = matches!(
             event,
@@ -673,64 +586,6 @@ impl ReviewApp {
             self.message = None;
             self.message_level = MessageLevel::Info;
             self.dirty = true;
-        }
-        if matches!(event, InputEvent::Key(Key::Esc)) {
-            if self.sidebar_resizing {
-                self.sidebar_resizing = false;
-                self.notify("sidebar resize cancelled", MessageLevel::Info);
-                return Action::Redraw;
-            }
-            if let Some(gesture) = self.gesture.take() {
-                match gesture {
-                    Gesture::Region(drag) => {
-                        let (index, original, pushed) = match drag {
-                            RegionDrag::Move {
-                                index,
-                                original,
-                                pushed,
-                                ..
-                            }
-                            | RegionDrag::Resize {
-                                index,
-                                original,
-                                pushed,
-                                ..
-                            } => (index, original, pushed),
-                        };
-                        if pushed {
-                            let popped_region = matches!(
-                                self.current().undo_stack.last(),
-                                Some(UndoAction::Regions(_))
-                            );
-                            if popped_region {
-                                self.current_mut().undo_stack.pop();
-                            }
-                        }
-                        if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
-                            region.bounds = original;
-                        }
-                        self.current_mut().state_revision =
-                            self.current().state_revision.wrapping_add(1);
-                        self.refresh_current_document();
-                        self.notify("drag cancelled", MessageLevel::Info);
-                        return Action::Redraw;
-                    }
-                    Gesture::Create { .. } => {
-                        self.notify("drag cancelled", MessageLevel::Info);
-                        return Action::Redraw;
-                    }
-                    Gesture::Pan { .. } => {
-                        self.active.pan = (0, 0);
-                        self.notify("view pan reset", MessageLevel::Info);
-                        return Action::Redraw;
-                    }
-                }
-            }
-            if self.active.pan != (0, 0) {
-                self.active.pan = (0, 0);
-                self.notify("view pan reset", MessageLevel::Info);
-                return Action::Redraw;
-            }
         }
         if let InputEvent::Mouse(mouse) = event {
             let pos_x = mouse.x.saturating_sub(1);
@@ -854,7 +709,9 @@ impl ReviewApp {
             }
             return Action::None;
         }
-        if let Some(command) = keymap::command_for_event(&event, self.focus) {
+        if let Some(command) =
+            keymap::command_for_event(&event, keymap::KeyContext::Pane(self.focus))
+        {
             return self.dispatch_command(command);
         }
         if self.focus == Focus::Editor {
@@ -892,96 +749,216 @@ impl ReviewApp {
                 _ => {}
             }
         }
+        if self.focus != Focus::Editor {
+            return Action::None;
+        }
         let InputEvent::Key(key) = event else {
             return Action::None;
         };
-        match self.focus {
-            Focus::Image => Action::None,
-            Focus::Editor => {
-                let before = self.active.note.clone();
-                let before_text = before.text();
-                let mut handled = false;
-                if self.active.note_tail_cursor {
-                    match key {
-                        Key::Char('\n') | Key::Char('\r') => {
-                            self.active.note.insert_newline();
-                            self.active.note_tail_cursor = false;
-                            handled = true;
+        let before = self.active.note.clone();
+        let before_text = before.text();
+        let mut handled = false;
+        if self.active.note_tail_cursor {
+            match key {
+                Key::Char('\n') | Key::Char('\r') => {
+                    self.active.note.insert_newline();
+                    self.active.note_tail_cursor = false;
+                    handled = true;
+                }
+                Key::Char(ch) if !ch.is_control() => {
+                    self.active.note.insert_newline();
+                    self.active.note_tail_cursor = false;
+                    self.active.note.insert_char(ch);
+                    handled = true;
+                }
+                Key::Backspace => {
+                    self.active.note_tail_cursor = false;
+                    return Action::Redraw;
+                }
+                _ => {
+                    self.active.note_tail_cursor = false;
+                }
+            }
+        }
+        if !handled {
+            let width = self
+                .notes_rect()
+                .map(|rect| rect.inner().width as usize)
+                .unwrap_or(self.term_width.max(1) as usize);
+            let key_event = termion::event::Event::Key(key);
+            handled = review_ui::edit_buffer_with_width(
+                &mut self.active.note,
+                &key_event,
+                Some(width),
+            );
+        }
+        if !handled {
+            return Action::None;
+        }
+        if self.active.note.text() != before_text {
+            self.push_note_undo(before);
+        }
+        Action::Redraw
+    }
+
+    fn cancel_active_action(&mut self) -> Action {
+        if self.leave_prompt.take().is_some() {
+            self.notify("leave cancelled", MessageLevel::Info);
+            return Action::Redraw;
+        }
+        if self.quit_prompt {
+            self.quit_prompt = false;
+            self.notify("quit cancelled", MessageLevel::Info);
+            return Action::Redraw;
+        }
+        if self.approve_prompt {
+            self.approve_prompt = false;
+            self.notify("approval cancelled", MessageLevel::Info);
+            return Action::Redraw;
+        }
+        if self.help_open {
+            self.help_open = false;
+            self.notify("help closed", MessageLevel::Info);
+            return Action::Redraw;
+        }
+        if self.sidebar_resizing {
+            self.sidebar_resizing = false;
+            self.notify("sidebar resize cancelled", MessageLevel::Info);
+            return Action::Redraw;
+        }
+        if let Some(gesture) = self.gesture.take() {
+            match gesture {
+                Gesture::Region(drag) => {
+                    let (index, original, pushed) = match drag {
+                        RegionDrag::Move {
+                            index,
+                            original,
+                            pushed,
+                            ..
                         }
-                        Key::Char(ch) if !ch.is_control() => {
-                            self.active.note.insert_newline();
-                            self.active.note_tail_cursor = false;
-                            self.active.note.insert_char(ch);
-                            handled = true;
-                        }
-                        Key::Backspace => {
-                            self.active.note_tail_cursor = false;
-                            return Action::Redraw;
-                        }
-                        _ => {
-                            self.active.note_tail_cursor = false;
+                        | RegionDrag::Resize {
+                            index,
+                            original,
+                            pushed,
+                            ..
+                        } => (index, original, pushed),
+                    };
+                    if pushed {
+                        let popped_region = matches!(
+                            self.current().undo_stack.last(),
+                            Some(UndoAction::Regions(_))
+                        );
+                        if popped_region {
+                            self.current_mut().undo_stack.pop();
                         }
                     }
+                    if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
+                        region.bounds = original;
+                    }
+                    self.current_mut().state_revision =
+                        self.current().state_revision.wrapping_add(1);
+                    self.refresh_current_document();
+                    self.notify("drag cancelled", MessageLevel::Info);
+                    return Action::Redraw;
                 }
-                if !handled {
-                    let width = self
-                        .notes_rect()
-                        .map(|rect| rect.inner().width as usize)
-                        .unwrap_or(self.term_width.max(1) as usize);
-                    let key_event = termion::event::Event::Key(key);
-                    handled = review_ui::edit_buffer_with_width(
-                        &mut self.active.note,
-                        &key_event,
-                        Some(width),
-                    );
+                Gesture::Create { .. } => {
+                    self.notify("drag cancelled", MessageLevel::Info);
+                    return Action::Redraw;
                 }
-                if !handled {
-                    return Action::None;
+                Gesture::Pan { .. } => {
+                    self.active.pan = (0, 0);
+                    self.notify("view pan reset", MessageLevel::Info);
+                    return Action::Redraw;
                 }
-                if self.active.note.text() != before_text {
-                    self.push_note_undo(before);
+            }
+        }
+        if self.active.pan != (0, 0) {
+            self.active.pan = (0, 0);
+            self.notify("view pan reset", MessageLevel::Info);
+            return Action::Redraw;
+        }
+        Action::None
+    }
+
+    fn prompt_save(&mut self) -> Action {
+        if let Some(pending) = self.leave_prompt {
+            return Action::SaveAndLeave(pending);
+        }
+        if self.quit_prompt {
+            self.store_session();
+            let indices = self.unsaved_indices();
+            let mut outcomes = Vec::new();
+            let mut failure = None;
+            for index in indices {
+                if index != self.index {
+                    self.index = index;
+                    self.load_session();
                 }
+                match self.save_current_snapshot() {
+                    Ok(outcome) => outcomes.push(outcome),
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = failure {
+                self.quit_prompt = true;
+                self.notify(format!("save failed: {error}"), MessageLevel::Error);
+                return Action::Redraw;
+            }
+            self.pending_outcomes.extend(outcomes);
+            self.discard_all_edits();
+            self.quit_prompt = false;
+            return Action::Cancel;
+        }
+        Action::None
+    }
+
+    fn prompt_discard(&mut self) -> Action {
+        if let Some(pending) = self.leave_prompt.take() {
+            self.discard_current_edits();
+            return self.finish_pending_leave(pending);
+        }
+        if self.quit_prompt {
+            self.discard_all_edits();
+            self.quit_prompt = false;
+            return Action::Cancel;
+        }
+        Action::None
+    }
+
+    fn list_move(&mut self, delta: i32) -> Action {
+        if self.help_open {
+            self.help_scroll = (self.help_scroll as i32 + delta).max(0) as usize;
+            return Action::Redraw;
+        }
+        match self.focus {
+            Focus::Regions => {
+                self.cycle_region_selection(delta);
                 Action::Redraw
             }
-            Focus::Regions => match key {
-                Key::Up | Key::Char('k') => {
-                    self.cycle_region_selection(-1);
-                    Action::Redraw
-                }
-                Key::Down | Key::Char('j') => {
-                    self.cycle_region_selection(1);
-                    Action::Redraw
-                }
-                Key::Char('x') | Key::Delete | Key::Backspace => {
-                    self.dispatch_command(keymap::Command::DeleteRegion)
-                }
-                _ => Action::None,
-            },
-            Focus::Queue => match key {
-                Key::Up | Key::Left | Key::Char('k') => self.browse_queue(-1),
-                Key::Down | Key::Right | Key::Char('j') => self.browse_queue(1),
-                _ => Action::None,
-            },
-            Focus::Llm => match key {
-                Key::Up | Key::Char('k') => {
-                    self.scroll_pane(Focus::Llm, -1);
-                    Action::Redraw
-                }
-                Key::Down | Key::Char('j') => {
-                    self.scroll_pane(Focus::Llm, 1);
-                    Action::Redraw
-                }
-                _ => Action::None,
-            },
+            Focus::Queue => self.browse_queue(delta),
+            Focus::Llm => {
+                self.scroll_pane(Focus::Llm, delta);
+                Action::Redraw
+            }
+            Focus::Editor | Focus::Image => Action::None,
         }
     }
 
     pub(crate) fn dispatch_command(&mut self, command: keymap::Command) -> Action {
         use keymap::Command;
         match command {
+            Command::Cancel => self.cancel_active_action(),
             Command::ToggleHelp => {
-                self.help_open = !self.help_open;
-                self.help_scroll = 0;
+                if self.help_open {
+                    self.help_open = false;
+                    self.notify("help closed", MessageLevel::Info);
+                } else {
+                    self.help_open = true;
+                    self.help_scroll = 0;
+                }
                 Action::Redraw
             }
             Command::Quit => {
@@ -995,7 +972,35 @@ impl ReviewApp {
                 }
             }
             Command::SaveAndNext => Action::SaveAndNext,
-            Command::ApproveCurrent => self.approve_current_render(),
+            Command::ApproveCurrent => {
+                if self.current().kind != SnapshotKind::Game {
+                    self.notify(
+                        "self snapshots have no game approval archive to update",
+                        MessageLevel::Warning,
+                    );
+                    Action::Redraw
+                } else {
+                    self.approve_prompt = true;
+                    self.notify(
+                        format!(
+                            "approve #{}? y confirm, n/Esc cancel",
+                            self.current().number
+                        ),
+                        MessageLevel::Warning,
+                    );
+                    Action::Redraw
+                }
+            }
+            Command::ApproveConfirm => {
+                if self.approve_prompt {
+                    self.approve_prompt = false;
+                    self.approve_current_render()
+                } else {
+                    Action::None
+                }
+            }
+            Command::PromptSave => self.prompt_save(),
+            Command::PromptDiscard => self.prompt_discard(),
             Command::Next => {
                 if self.has_unsaved_edits() {
                     self.leave_prompt = Some(LeaveTarget::Move(SnapshotMove::Next));
@@ -1102,8 +1107,40 @@ impl ReviewApp {
                 Action::Redraw
             }
             Command::Undo => self.undo_last_action(),
-            Command::PageUp => self.scroll_focused_pane(-1, true),
-            Command::PageDown => self.scroll_focused_pane(1, true),
+            Command::ListPrevious => self.list_move(-1),
+            Command::ListNext => self.list_move(1),
+            Command::PageUp => {
+                if self.help_open {
+                    self.help_scroll = self.help_scroll.saturating_sub(8);
+                    Action::Redraw
+                } else {
+                    self.scroll_focused_pane(-1, true)
+                }
+            }
+            Command::PageDown => {
+                if self.help_open {
+                    self.help_scroll = self.help_scroll.saturating_add(8);
+                    Action::Redraw
+                } else {
+                    self.scroll_focused_pane(1, true)
+                }
+            }
+            Command::ScrollStart => {
+                if self.help_open {
+                    self.help_scroll = 0;
+                    Action::Redraw
+                } else {
+                    Action::None
+                }
+            }
+            Command::ScrollEnd => {
+                if self.help_open {
+                    self.help_scroll = usize::MAX / 2;
+                    Action::Redraw
+                } else {
+                    Action::None
+                }
+            }
         }
     }
 }

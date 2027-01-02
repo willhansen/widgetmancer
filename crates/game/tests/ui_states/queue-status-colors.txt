@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 |                                      |
                                                                                 +--------------------------------------+
  no visual difference — type notes, drag regions, ^s save, ? help
- QUEUE FOCUS  j/k ←/→:prev/next   wheel:browse   click:open   PgUp/Dn:page   Tab:next pane   ^s:save & next   ?:help
-
+ QUEUE FOCUS  Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   PgUp/Dn:page/scroll   j/k ←/→:prev/next
+ wheel:browse   click:open   ?:help

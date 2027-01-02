@@ -9,6 +9,28 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Stabilize Cargo registry path across Nix shells
+
+### tooling: stabilize Cargo registry path across Nix shells
+
+- Inside Nix shells, `scripts/dev-shell.sh` now exports `CARGO_HOME=$root/target/cargo-home` so Cargo's registry source paths (which are hashed into dependency fingerprints) are identical across host/container/HOME environments; previously alternating shells produced different registry paths and forced full dependency rebuilds.
+- Seeded the shared `target/cargo-home` registry cache from the existing Cargo home and verified a cold release rebuild followed by a warm `./snapshot-review --help` in ~0.07s. Updated README and architecture notes.
+- Tests: `./snapshot-review --help` warm rebuild (0.05s), `bash -n` for the helper script.
+
+---
+
+## 2027-01-02 — Unify keymap routing, help, hints, and approval confirmation
+
+### tooling: unify keymap routing, help, hints, and approval confirmation
+
+- Made the keymap table own pane-local navigation/deletion, help-panel scrolling/closing, and dirty/approval prompt bindings through explicit pane/help/prompt contexts; removed the hardcoded Regions/Queue/LLM/help/prompt key branches and Esc drag-cancel block from `input.rs`, leaving only raw editor text editing outside the table.
+- Added complete grouped `?`/`--help` sections (Global, Notes editor, Image & regions, Regions pane, Queue pane, LLM pane, Mouse, Help panel, Prompts), including mouse wheel/click actions, editor chords, and help-scroll keys. Key labels now cover every bound key token (including Backspace region deletion), contextual hints are derived from table rows, and the unused Shift-case notation was removed.
+- Added an approval confirmation modal for `^a` (`y` confirms; `n`/`Esc`/`^c` cancels) with a new `approve-prompt` UI-state fixture; updated contextual hints consistently across panes and refreshed docs.
+- Contract tests cover all pane/help/prompt contexts, label/binding coverage, complete help sections, prompt isolation, approval confirmation/cancel, and every registered command dispatch. Re-blessed UI-state fixtures (pending human approval).
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (118), PTY/UI-state integration tests (14 + 2), `./snapshot-review ui-states verify`, and workspace nextest excluding known pending golden approvals.
+
+---
+
 ## 2027-01-02 — Scope undo stacks per snapshot
 
 ### tooling: scope undo stacks per snapshot

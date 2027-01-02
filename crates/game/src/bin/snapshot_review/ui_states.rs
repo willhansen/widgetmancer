@@ -66,6 +66,12 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         description: "quit confirmation for unsaved in-memory edits",
     },
     UiStateDef {
+        name: "approve-prompt",
+        width: 120,
+        height: 34,
+        description: "approval confirmation modal with y/n/Esc choices",
+    },
+    UiStateDef {
         name: "narrow-80-controls",
         width: 80,
         height: 24,
@@ -297,6 +303,12 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app.active.note = TextBuffer::from_text("unsaved note draft");
             app.active.note_baseline.clear();
             app.dispatch_command(keymap::Command::Quit);
+            app
+        }
+        "approve-prompt" => {
+            let mut app = base_app(def.width, def.height, false);
+            app.approve_prompt = true;
+            app.notify("approve #9001? y confirm, n/Esc cancel", MessageLevel::Warning);
             app
         }
         "narrow-80-controls" => base_app(def.width, def.height, false),
@@ -931,6 +943,11 @@ mod tests {
         assert!(quit.contains("Quit with unsaved edits"));
         assert!(quit.contains("discard all & quit"));
 
+        let approve = render_plain("approve-prompt").unwrap();
+        assert!(approve.contains("Approve current render?"), "{approve}");
+        assert!(approve.contains("y: approve"), "{approve}");
+        assert!(approve.contains("n/Esc/^c: cancel"), "{approve}");
+
         let narrow = render_plain("narrow-80-controls").unwrap();
         assert!(narrow.lines().all(|line| line.chars().count() <= 80));
         assert!(narrow.contains("IMAGE FOCUS"), "{narrow}");
@@ -955,7 +972,7 @@ mod tests {
 
         let help = render_plain("help-panel").unwrap();
         assert!(help.contains("Help"), "{help}");
-        assert!(help.contains("Navigate & help"), "{help}");
+        assert!(help.contains("== Global =="), "{help}");
         assert!(help.contains("Tab"), "{help}");
         assert!(!help.contains("selected kind"), "{help}");
 

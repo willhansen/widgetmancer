@@ -30,5 +30,5 @@ diff: gated 0, known-bad 60─────────────────�
 #    *   +.     * XXXXXXXXXXXX      . *    +     *         #                    |                                      |
 #      *+         *  .   +   *    .     * +    .   *       #                    +--------------------------------------+
  selected #1 [8,3,15,8]
- REGIONS FOCUS  j/k:select   x:delete   ^z:undo   PgUp/Dn:scroll   Tab:next pane   ^s:save & next   ?:help
-
+ REGIONS FOCUS  x:delete region   Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   ^d:revert   j/k:select
+ PgUp/Dn:page/scroll   ?:help

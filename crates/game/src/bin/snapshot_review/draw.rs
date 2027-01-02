@@ -346,6 +346,23 @@ impl ReviewApp {
                 "s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay".to_string(),
             ];
             ui::draw_modal_box(&mut cells, self.term_width, self.term_height, "Quit with unsaved edits", &lines, 76);
+        } else if self.approve_prompt {
+            let view = self.current();
+            let lines = vec![
+                format!(
+                    "Record a new human approval entry for snapshot #{}.",
+                    view.number
+                ),
+                "y: approve   n/Esc/^c: cancel".to_string(),
+            ];
+            ui::draw_modal_box(
+                &mut cells,
+                self.term_width,
+                self.term_height,
+                "Approve current render?",
+                &lines,
+                76,
+            );
         } else if self.help_open {
             self.draw_help_modal(&mut cells, main_bottom);
         }

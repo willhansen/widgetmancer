@@ -1,24 +1,24 @@
 Snapshot 9001 [clean | ref=approved | matches]
 approved = current                               +human notes [editing]--------+
-################################################ |e, but this explains why it w|
-     . *  +       *        + * .        *   +    |as saved.↵                   |
-   .     +      .   *     +  . *          *+     |Placeholder capture rationale|
-*.      +  *  .       *  + .     *      . + *    | line 80: the image looks fin|
-  *    +    .*          +.         *  .  +    *  |e, but this explains why it w|
-    * +   .    *       +  *         .*  +        |as saved.                    |
-     +* .        *   .+     *     .    +       . +-----------------------------+
-    + . *          * +        * .     +  *   .   + regions (0) ----------------+
-   +.     *      .  +*        . *    +     *     |#   X0  Y0  X1  Y1           |
- *+         *  .   +   *    .     * +    .   *   |(no regions)                 |
-.+ *         .*   +      *.        +*  .       * +-----------------------------+
-+    *     .    *+      .  *      +  .*          + queue (1/1) ----------------+
-       * .      + *   .      *   + .    *        |  ID STATUS   CHARS REG DIRTY|
-       . *     +    *          *+.        *   .  |9001 approved     0   0      |
-*    .     *  +   .   *        + *          *    +-----------------------------+
-  *.         +  .       *    .+    *      .   *+ + llm notes (not human) ------+
- .  *       + .*          *. +       *  .     +  |(no llm notes)               |
-################################################ |                             |
-                                                 +-----------------------------+
+################################################ |as saved.↵                   |
+     . *  +       *        + * .        *   +    |Placeholder capture rationale|
+   .     +      .   *     +  . *          *+     | line 80: the image looks fin|
+*.      +  *  .       *  + .     *      . + *    |e, but this explains why it w|
+  *    +    .*          +.         *  .  +    *  |as saved.                    |
+    * +   .    *       +  *         .*  +        +-----------------------------+
+     +* .        *   .+     *     .    +       . + regions (0) ----------------+
+    + . *          * +        * .     +  *   .   |#   X0  Y0  X1  Y1           |
+   +.     *      .  +*        . *    +     *     |(no regions)                 |
+ *+         *  .   +   *    .     * +    .   *   +-----------------------------+
+.+ *         .*   +      *.        +*  .       * + queue (1/1) ----------------+
++    *     .    *+      .  *      +  .*          |  ID STATUS   CHARS REG DIRTY|
+       * .      + *   .      *   + .    *        |9001 approved     0   0      |
+       . *     +    *          *+.        *   .  +-----------------------------+
+*    .     *  +   .   *        + *          *    + llm notes (not human) ------+
+  *.         +  .       *    .+    *      .   *+ |(no llm notes)               |
+ .  *       + .*          *. +       *  .     +  |                             |
+################################################ +-----------------------------+
 
  NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next
  ^a:approve render   ^z:undo   ^d:revert
+

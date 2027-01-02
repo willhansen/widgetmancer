@@ -10,6 +10,11 @@ ensure_dev_shell() {
     export _DEV_SHELL_GUARD=1
     exec nix develop "$root" --command "$(readlink -f "$script")" "$@"
   fi
+  # Keep the Cargo registry path inside the repo so host/container/Nix shells
+  # with different HOME directories share the same source-path fingerprints.
+  if [[ -n "${IN_NIX_SHELL:-}" ]]; then
+    export CARGO_HOME="$root/target/cargo-home"
+  fi
 }
 
 require_tools() {
