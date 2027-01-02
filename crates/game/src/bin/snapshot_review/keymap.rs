@@ -213,7 +213,7 @@ const GROUPS: &[&str] = &[
 
 pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "type", action: "type directly; ? inserts a literal ? character", hint: Some("type:edit notes"), hint_focuses: EDITOR, bindings: &[], group: "Notes editor" },
-    KeyHint { key: "drag", action: "empty area: create region; region interior or label: move; edge/corner: resize", hint: Some("L-drag:new/move/resize"), hint_focuses: IMAGE, bindings: &[], group: "Mouse" },
+    KeyHint { key: "drag", action: "empty area: click creates a 1x1 region, drag creates larger; region interior or label: move; edge/corner: resize", hint: Some("L-click/drag:new/move/resize"), hint_focuses: IMAGE, bindings: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", hint: Some("R-drag:pan"), hint_focuses: IMAGE, bindings: &[], group: "Mouse" },
     KeyHint { key: "x/Delete/Backspace", action: "remove selected region", hint: Some("x:delete region"), hint_focuses: IMAGE_REGIONS, bindings: &[binding(Command::DeleteRegion, KeyCode::Char('x'), FocusGate::ImageOrRegions), binding(Command::DeleteRegion, KeyCode::Delete, FocusGate::ImageOrRegions), binding(Command::DeleteRegion, KeyCode::Backspace, FocusGate::ImageOrRegions)], group: "Image & regions" },
     KeyHint { key: "m", action: "toggle region overlays", hint: Some("m:overlay"), hint_focuses: IMAGE, bindings: &[binding(Command::ToggleOverlay, KeyCode::Char('m'), FocusGate::Image)], group: "Image & regions" },
@@ -226,7 +226,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "PgUp/Dn", action: "scroll focused pane (pages queue, scrolls help)", hint: Some("PgUp/Dn:page/scroll"), hint_focuses: NON_EDITOR, bindings: &[binding(Command::PageUp, KeyCode::PageUp, FocusGate::Any), binding(Command::PageDown, KeyCode::PageDown, FocusGate::Any)], group: "Global" },
     KeyHint { key: "j/k/↑/↓/←/→", action: "browse previous/next snapshot", hint: Some("j/k ←/→:prev/next"), hint_focuses: QUEUE, bindings: &[binding(Command::ListPrevious, KeyCode::Char('k'), FocusGate::Queue), binding(Command::ListPrevious, KeyCode::Up, FocusGate::Queue), binding(Command::ListPrevious, KeyCode::Left, FocusGate::Queue), binding(Command::ListNext, KeyCode::Char('j'), FocusGate::Queue), binding(Command::ListNext, KeyCode::Down, FocusGate::Queue), binding(Command::ListNext, KeyCode::Right, FocusGate::Queue)], group: "Queue pane" },
     KeyHint { key: "wheel", action: "scroll focused pane, browse queue, move notes cursor, or scroll help", hint: Some("wheel:browse"), hint_focuses: QUEUE, bindings: &[], group: "Mouse" },
-    KeyHint { key: "click", action: "focus sidebar pane, open queue row, place notes cursor, or select region", hint: Some("click:open"), hint_focuses: QUEUE, bindings: &[], group: "Mouse" },
+    KeyHint { key: "click", action: "focus image (without creating a region), focus sidebar pane, open queue row, place notes cursor, or select region", hint: Some("click:open"), hint_focuses: QUEUE, bindings: &[], group: "Mouse" },
     KeyHint { key: "j/k/↑/↓", action: "scroll analysis one line", hint: Some("j/k:scroll"), hint_focuses: LLM, bindings: &[binding(Command::ListPrevious, KeyCode::Char('k'), FocusGate::Llm), binding(Command::ListPrevious, KeyCode::Up, FocusGate::Llm), binding(Command::ListNext, KeyCode::Char('j'), FocusGate::Llm), binding(Command::ListNext, KeyCode::Down, FocusGate::Llm)], group: "LLM pane" },
     KeyHint { key: "?", action: "open/close the full keyboard and mouse help list (types ? in notes)", hint: Some("?:help"), hint_focuses: NON_EDITOR, bindings: &[binding(Command::ToggleHelp, KeyCode::Char('?'), FocusGate::NotEditor)], group: "Global" },
     KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", hint: None, hint_focuses: &[], bindings: &[binding(Command::Next, KeyCode::Ctrl('n'), FocusGate::Any)], group: "Global" },
@@ -573,7 +573,7 @@ mod tests {
             }
             assert!(contextual_lines(width, Focus::Image).join("\n").contains("IMAGE FOCUS"));
             let image = contextual_lines(width, Focus::Image).join("\n");
-            assert!(image.contains("L-drag"));
+            assert!(image.contains("L-click/drag"));
             assert!(image.contains("R-drag"));
             let notes = contextual_lines(width, Focus::Editor).join("\n");
             assert!(notes.contains("NOTES FOCUS"));

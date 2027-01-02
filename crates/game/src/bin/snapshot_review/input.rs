@@ -300,7 +300,11 @@ impl ReviewApp {
         }
     }
 
-    pub(crate) fn handle_golden_mouse(&mut self, mouse: MouseInput) -> Action {
+    pub(crate) fn handle_golden_mouse(
+        &mut self,
+        mouse: MouseInput,
+        image_was_focused: bool,
+    ) -> Action {
         let x = mouse.x;
         let y = mouse.y;
         match mouse.kind {
@@ -349,6 +353,7 @@ impl ReviewApp {
                         self.gesture = Some(Gesture::Create {
                             anchor: (sx, sy),
                             current: (sx, sy),
+                            click_creates: image_was_focused,
                         });
                     }
                     Action::Redraw
@@ -391,12 +396,17 @@ impl ReviewApp {
                     }
                     Action::None
                 }
-                Some(Gesture::Create { anchor, current }) => {
+                Some(Gesture::Create {
+                    anchor,
+                    current,
+                    click_creates,
+                }) => {
                     if let Some((sx, sy)) = self.pane_screen_square_clamped(x, y) {
                         if current != (sx, sy) {
                             self.gesture = Some(Gesture::Create {
                                 anchor,
                                 current: (sx, sy),
+                                click_creates,
                             });
                             return Action::Redraw;
                         }
@@ -457,12 +467,16 @@ impl ReviewApp {
                     self.refresh_current_document();
                     Action::Redraw
                 }
-                Some(Gesture::Create { anchor, current }) => {
+                Some(Gesture::Create {
+                    anchor,
+                    current,
+                    click_creates,
+                }) => {
                     let current = self
                         .pane_screen_square_clamped(x, y)
                         .unwrap_or(current);
-                    if current == anchor {
-                        // Click without leaving the starting cell: no region.
+                    if current == anchor && !click_creates {
+                        // The press only moved focus into the image: no region.
                         return Action::Redraw;
                     }
                     let bounds = [
@@ -696,6 +710,7 @@ impl ReviewApp {
                     return Action::Redraw;
                 }
             }
+            let image_was_focused = self.focus == Focus::Image;
             let inside_image =
                 matches!(mouse.kind, MouseKind::Press | MouseKind::Hold | MouseKind::Release)
                     && self.pane_screen_square(mouse.x, mouse.y).is_some();
@@ -703,7 +718,7 @@ impl ReviewApp {
                 self.focus = Focus::Image;
             }
             if self.focus == Focus::Image {
-                return self.handle_golden_mouse(mouse);
+                return self.handle_golden_mouse(mouse, image_was_focused);
             } else if inside_image {
                 return Action::Redraw;
             }

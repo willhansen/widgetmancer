@@ -152,20 +152,9 @@ fn read_review_value(snapshot_dir: &Path) -> Option<serde_json::Value> {
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn review_kind(review_value: Option<&serde_json::Value>) -> SnapshotKind {
-    if review_value
-        .and_then(|v| v.get("kind"))
-        .and_then(|k| k.as_str())
-        == Some("self_snapshot")
-    {
-        SnapshotKind::SelfSnapshot
-    } else {
-        SnapshotKind::Game
-    }
-}
-
 pub(crate) fn is_self_snapshot(snapshot_dir: &Path) -> bool {
-    review_kind(read_review_value(snapshot_dir).as_ref()) == SnapshotKind::SelfSnapshot
+    debug::review_snapshot_kind(read_review_value(snapshot_dir).as_ref())
+        == SnapshotKind::SelfSnapshot
 }
 
 pub(crate) fn is_snapshot_root(root: &Path) -> bool {
@@ -390,7 +379,7 @@ impl SnapshotMeta {
             .map(str::to_owned)
             .unwrap_or_default();
         let review_value = read_review_value(&snapshot_dir);
-        let kind = review_kind(review_value.as_ref());
+        let kind = debug::review_snapshot_kind(review_value.as_ref());
         let flag_regions = load_flags(&snapshot_root.join("flags.json"))?;
         let unified_flags = flag_regions
             .into_iter()
@@ -719,24 +708,6 @@ pub(crate) fn serialize_screen_buffer(buffer: &[Vec<Glyph>]) -> String {
     out
 }
 
-pub(crate) fn write_review_json(
-    snapshot_root: &Path,
-    kind: SnapshotKind,
-    regions: &[debug::GoldenRegion],
-    max_region_number: u32,
-) -> Result<(), String> {
-    let dir = snapshot_root.join("snapshot");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let body = serde_json::json!({
-        "kind": kind.as_str(),
-        "max_region_number": max_region_number,
-        "regions": regions.iter().map(|r| r.json()).collect::<Vec<_>>(),
-    });
-    let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())? + "\n";
-    atomic_write(&dir.join("review.json"), &text)
-}
-
 /// Complete snapshot-save request. The store owns all filesystem transaction
 /// details; `ReviewApp` only updates its in-memory session state from the result.
 pub(crate) struct SaveRequest<'a> {
@@ -779,39 +750,24 @@ fn write_new_snapshot_dir(
     request: &SaveRequest<'_>,
     max_region_number: u32,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(temp.join("snapshot"))
-        .map_err(|e| format!("could not create staging dir: {e}"))?;
-    atomic_write(&temp.join("snapshot/screen.txt"), request.rendered)?;
-    if request.kind == SnapshotKind::Game {
-        let game_state = request
-            .game_state_text
-            .ok_or_else(|| "game snapshot missing game_state.json data".to_string())?;
-        atomic_write(&temp.join("snapshot/game_state.json"), game_state)?;
-        if let Some(history) = request.input_history_text {
-            atomic_write(&temp.join("snapshot/input_history.json"), history)?;
-        }
-    }
-    write_review_json(&temp, request.kind, request.regions, max_region_number)?;
-    atomic_write(
-        &temp.join("notes.md"),
-        if request.trimmed_note.trim().is_empty() {
-            ""
-        } else {
-            request.trimmed_note
+    let notes = if request.trimmed_note.trim().is_empty() {
+        ""
+    } else {
+        request.trimmed_note
+    };
+    debug::write_new_snapshot(
+        temp,
+        &debug::NewSnapshot {
+            kind: request.kind,
+            screen: request.rendered,
+            game_state: request.game_state_text,
+            input_history: request.input_history_text,
+            notes,
+            regions: request.regions,
+            max_region_number,
+            reviewer: request.reviewer,
         },
-    )?;
-    if request.kind == SnapshotKind::Game {
-        // A brand-new snapshot has no prior approval, so its initial
-        // render is automatically the official one.
-        debug::approve_current_screen_with_regions(
-            &temp.join("snapshot"),
-            request.reviewer,
-            "",
-            request.regions,
-            request.rendered,
-        )?;
-    }
-    Ok(())
+    )
 }
 
 fn save_new_snapshot(
@@ -1045,7 +1001,7 @@ fn save_existing_snapshot(
         save_note(old_root, request.number, request.trimmed_note)?
     };
     let commit = (|| -> Result<(), String> {
-        write_review_json(old_root, request.kind, request.regions, max_region_number)?;
+        debug::write_review_json(old_root, request.kind, request.regions, max_region_number)?;
         if approval_committed {
             debug::approve_current_screen_with_regions(
                 &old_root.join("snapshot"),

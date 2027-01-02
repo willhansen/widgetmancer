@@ -1,5 +1,5 @@
 Snapshot 9001 [clean | ref=approved | matches]
-approve+-  Help — keys & mouse (1-23 of 60) — Esc/? closes  --------------------------------+------+
+approve+-  Help — keys & mouse (1-22 of 62) — Esc/? closes  --------------------------------+------+
 #######|== Global ==                                                                        |      |
 # *    |Tab cycle focus: notes / image / regions / queue / llm                              |      |
 #   *  |^s save annotations/candidate and advance (stays on last)                           |      |
@@ -9,22 +9,22 @@ approve+-  Help — keys & mouse (1-23 of 60) — Esc/? closes  ----------------
 #*     |PgUp/Dn scroll focused pane (pages queue, scrolls help)                             |      |
 #  *   |? open/close the full keyboard and mouse help list (types ? in notes)               |      |
 #    * |^n next snapshot (drafts stay in memory)                                            |      |
-#      |^p previous snapshot                                                                |      |
+#      |^p previous snapshot                                                                |------+
 #     .|^r toggle alternate reference when it differs                                       |------+
-#   . +|^k create in-memory game snapshot from current render                               |------+
+#   . +|^k create in-memory game snapshot from current render                               |      |
 # *  + |^t create reviewer terminal self-snapshot                                           |      |
 #   +  |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
-#  +  *|Esc cancel drag/pan or reset pan                                                    |      |
+#  +  *|Esc cancel drag/pan or reset pan                                                    |------+
 # +    |                                                                                    |------+
-#+     |== Notes editor ==                                                                  |------+
-#######|type type directly; ? inserts a literal ? character                                 |IRTY  |
+#+     |== Notes editor ==                                                                  |IRTY  |
+#######|type type directly; ? inserts a literal ? character                                 |      |
        |Enter insert a newline (notes editor)                                               |      |
-       |Backspace/Delete delete character before/after the cursor (notes editor)            |      |
+       |Backspace/Delete delete character before/after the cursor (notes editor)            |------+
        |↑/↓/←/→ move cursor; Up/Down follow wrapped rows (notes editor)                     |------+
-       |Home/End start/end of wrapped visual line (notes editor)                            |------+
-       |^←/→ move cursor by word (notes editor)                                             |      |
+       |Home/End start/end of wrapped visual line (notes editor)                            |      |
        |                                                                                    |      |
        +------------------------------------------------------------------------------------+------+
  no visual difference — type notes, drag regions, ^s save, ? help
- IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   m:overlay   Tab:next pane
- ^s:save & next   ^a:approve render   ^z:undo   ^d:revert   PgUp/Dn:page/scroll   ?:help
+ IMAGE FOCUS  L-click/drag:new/move/resize   R-drag:pan   x:delete region   m:overlay
+ Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   ^d:revert   PgUp/Dn:page/scroll
+ ?:help

@@ -99,7 +99,11 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 - Region numbers are stable and never reused (`max_region_number` persisted).
 - `review.json` stores `{ "kind", "max_region_number", "regions" }`. Live
   `review.json` regions take precedence over `approval.json` manifest regions,
-  which take precedence over legacy `flags.json`.
+  which take precedence over legacy `flags.json`. Both the in-game report
+  overlay and `snapshot_review` write new snapshots through the shared
+  `game::snapshot::debug` writer (`write_new_snapshot` / `write_review_json`),
+  so files, metadata schema, and initial game approval stay identical; new
+  captures no longer write legacy `flags.json`.
 
 ### Save and approval
 
@@ -178,9 +182,12 @@ row -m.. contextual hints for the focused pane                   +--------------
 - List auto-scroll (queue browsing and region selection) uses a near-edge margin
   so the selector only scrolls when it comes close to the viewport edge, instead
   of pinning to the same row on every selection.
-- Regions tint red, selected yellow with outline; `m` hides overlays. Drag
-  empty area to create, interior/label to move, edges to resize; labels use `#N`.
-  Middle-click removes. Right-drag pans; `Esc` resets.
+- Regions tint red, selected yellow (no frame border, so the evidence stays
+  visible); `m` hides overlays. Click an empty area for a 1×1 region, drag for a
+  larger one; interior/label moves, edges resize; labels use `#N`. A click that
+  only moves focus into the image focuses without creating a region; dragging
+  from another pane still creates. Middle-click removes. Right-drag pans; `Esc`
+  resets.
 - Queue rows use fixed columns with a header (`ID`, `STATUS`, `CHARS`, `REG`,
   `DIRTY`): color-coded full status words (`approved`/`changed`/`pending`/
   `invalid` in green/amber/blue/red), the number of differing character cells
@@ -216,7 +223,8 @@ row -m.. contextual hints for the focused pane                   +--------------
   Backspace/Delete, arrows, Home/End, Ctrl+Backspace/Delete word deletion,
   Ctrl+Left/Right word movement, Ctrl+Home/End buffer start/end). To open help
   from notes, `Tab` to another pane and press `?`.
-- **Image:** left-drag create/move/resize; right-drag pan;
+- **Image:** left-click empty area creates a 1×1 region (a focus-only click
+  from another pane does not); left-drag create/move/resize; right-drag pan;
   `x`/Delete/Backspace remove selected region; `m` overlays; `^z` undo; `a` is
   plain text only in notes (removed as approval shortcut).
 - **Regions:** `j`/`k`/arrows select; `x`/Delete/Backspace remove; `^z` undo.

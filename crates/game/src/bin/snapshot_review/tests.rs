@@ -148,6 +148,65 @@ fn region_labels_and_drag_preview_are_visible() {
 }
 
 #[test]
+fn selected_region_has_no_frame_border() {
+    let width = 8;
+    let height = 5;
+    let source = vec![vec![blank_glyph(); height]; width];
+    let crop = Crop { x0: 0, x1: width, y0: 0, y1: height };
+    let region = debug::GoldenRegion {
+        number: 1,
+        bounds: [1, 1, 3, 2],
+        status: "bad".to_string(),
+        note: None,
+        linked_snapshot: None,
+        reason: None,
+    };
+    let pane = build_overlay_pane(&source, &crop, &[region], true, Some(0), 2, None);
+    for column in &pane {
+        for glyph in column {
+            assert!(
+                !matches!(glyph.character, '─' | '│' | '┌' | '┐' | '└' | '┘'),
+                "selected region must be tinted and labelled without a frame border: {}",
+                glyph.character
+            );
+        }
+    }
+    assert_eq!(pane[2][0].character, '#');
+    assert_eq!(pane[2][0].fg_color, review_ui::REGION_SELECTED_LABEL_FG);
+    assert_eq!(pane[2][0].bg_color, review_ui::REGION_SELECTED_LABEL_BG);
+}
+
+#[test]
+fn single_click_creates_1x1_when_image_is_focused_but_focus_click_does_not() {
+    use termion::event::{Event, MouseButton, MouseEvent};
+    let dir = temp_dir("single_click_region");
+    let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+    app.views[0].golden_regions = Vec::new();
+    app.term_width = 80;
+    app.term_height = 24;
+    app.focus = Focus::Editor;
+    app.after_pane = Some(PaneGeometry {
+        origin: (0, 2),
+        crop: Crop { x0: 0, x1: 20, y0: 0, y1: 10 },
+        width: 20,
+        height: 10,
+    });
+    let (x, y) = ((2 * 2 + 1) as u16, (2 + 3) as u16);
+    app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, x, y)));
+    app.handle_event(Event::Mouse(MouseEvent::Release(x, y)));
+    assert_eq!(app.focus, Focus::Image);
+    assert!(app.views[0].golden_regions.is_empty(), "focus click must not create");
+
+    app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, x, y)));
+    app.handle_event(Event::Mouse(MouseEvent::Release(x, y)));
+    assert_eq!(app.views[0].golden_regions.len(), 1);
+    assert_eq!(app.views[0].golden_regions[0].bounds, [2, 2, 2, 2]);
+    assert_eq!(app.views[0].golden_regions[0].number, 1);
+    assert_eq!(app.active.selected_region, Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn golden_mode_drag_creates_and_edits_regions() {
     use termion::event::{Event, MouseButton, MouseEvent};
     let dir = temp_dir("golden_regions");
@@ -166,7 +225,7 @@ fn golden_mode_drag_creates_and_edits_regions() {
         Action::Redraw
     ));
     match app.gesture {
-        Some(Gesture::Create { anchor, current }) => {
+        Some(Gesture::Create { anchor, current, .. }) => {
             assert_eq!(anchor, (1, 1));
             assert_eq!(current, (3, 2));
         }
@@ -1202,7 +1261,7 @@ fn contextual_hints_are_focus_aware_and_help_lists_everything() {
         let joined = lines.join("\n");
         for label in [
             "IMAGE FOCUS",
-            "L-drag:new/move/resize",
+            "L-click/drag:new/move/resize",
             "R-drag:pan",
             "^s:save & next",
             "?:help",
@@ -2232,10 +2291,11 @@ fn drag_creates_numbered_regions_and_right_drag_pans() {
     assert_eq!(session.app.current().golden_regions[1].status, "bad");
     assert_eq!(session.app.current().golden_regions[1].number, 2);
 
-    // Plain click on empty space does not create a region.
+    // Plain click on empty space while the image is focused creates a 1x1 region.
     let empty = square_term(&session.app, 8, 9);
     session.click(empty.0, empty.1);
-    assert_eq!(session.app.current().golden_regions.len(), 2);
+    assert_eq!(session.app.current().golden_regions.len(), 3);
+    assert_eq!(session.app.current().golden_regions[2].bounds, [8, 9, 8, 9]);
 
     // Right-drag pans the shared viewport; Esc resets it.
     let crop_before = session.app.after_pane.as_ref().unwrap().crop;

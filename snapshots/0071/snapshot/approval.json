@@ -1,0 +1,39 @@
+{
+  "approvals": [
+    {
+      "approved_at": "2027-01-02",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            2,
+            33,
+            3,
+            33
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 1,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            2,
+            16,
+            2,
+            16
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-a59aa705af777511.txt",
+      "screen_hash": "a59aa705af777511"
+    }
+  ]
+}

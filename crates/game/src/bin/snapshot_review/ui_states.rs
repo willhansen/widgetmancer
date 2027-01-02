@@ -287,6 +287,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app.gesture = Some(Gesture::Create {
                 anchor: (18, 7),
                 current: (24, 11),
+                click_creates: true,
             });
             app
         }

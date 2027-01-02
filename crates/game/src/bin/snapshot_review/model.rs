@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use game::game::snapshot::debug;
+pub(crate) use game::game::snapshot::debug::SnapshotKind;
 use game::review_ui::{self, blank_glyph, TextBuffer};
 use terminal_rendering::glyph::Glyph;
 
@@ -182,21 +183,6 @@ pub(crate) struct ActiveReference<'a> {
 impl ActiveReference<'_> {
     pub(crate) fn label(&self) -> &'static str {
         self.kind.label()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SnapshotKind {
-    Game,
-    SelfSnapshot,
-}
-
-impl SnapshotKind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            SnapshotKind::Game => "game",
-            SnapshotKind::SelfSnapshot => "self_snapshot",
-        }
     }
 }
 

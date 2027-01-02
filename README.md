@@ -31,7 +31,7 @@ opens `$VISUAL`/`$EDITOR` (falling back to `vi`) on that issue's `notes.md` for
 a description, and resumes when the editor exits. This is meant for capturing
 transient rendering bugs from a live session. `notes.md` holds only the plain
 human description; map/capture metadata stays in the snapshot files and flagged
-regions live in `flags.json`/`review.json`.
+regions live in `snapshot/review.json` (legacy `flags.json` is read-only).
 
 Load a snapshot back and keep playing with
 `cargo run --release -- --load snapshots/0001/snapshot` (or `--load <dir>`). The
@@ -144,10 +144,11 @@ Keys and gestures (notation: leading `^` = Ctrl):
   character cells in the diff (`?` until hydrated), region count, and dirty
   marker; the current row is highlighted. The regions pane uses headed columns
   (`# X0 Y0 X1 Y1`).
-- Image/regions panes: left-drag creates/moves/resizes numbered regions (`#N`
-  labels), `x`/Delete/Backspace or middle-click removes, `m` toggles overlays,
-  right-drag pans; regions and LLM panes use `j`/`k`/arrows (`PgUp`/`PgDn`
-  page/scroll). `^z` undoes the current snapshot's last note/region edit, save,
+- Image/regions panes: left-click empty space creates a 1×1 numbered region
+  (`#N` labels), left-drag creates larger/moves/resizes regions,
+  `x`/Delete/Backspace or middle-click removes, `m` toggles overlays, right-drag
+  pans; selected regions are tinted/labelled without a frame border; regions
+  and LLM panes use `j`/`k`/arrows (`PgUp`/`PgDn` page/scroll). `^z` undoes the current snapshot's last note/region edit, save,
   or approval (typing bursts within about one second coalesce; saves/approvals
   on existing snapshots restore the prior files and draft state; histories are
   per-snapshot, in-memory only, and creating a new snapshot is not undoable).

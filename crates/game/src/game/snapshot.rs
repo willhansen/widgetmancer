@@ -83,9 +83,12 @@ pub fn create_new_snapshot(_map_name: Option<&str>) -> Result<PathBuf, String> {
 /// `snapshot/` subdirectory but **no** `notes.md` yet. Used by the report
 /// overlay (issue 0021), which writes the plain description afterward.
 pub fn create_snapshot_dir() -> Result<PathBuf, String> {
-    let issues = snapshots_dir();
-    let number = next_snapshot_number(snapshot_number_names(&issues));
-    let issue_dir = issues.join(format!("{number:04}"));
+    create_snapshot_dir_in(&snapshots_dir())
+}
+
+pub(crate) fn create_snapshot_dir_in(base: &Path) -> Result<PathBuf, String> {
+    let number = next_snapshot_number(snapshot_number_names(base));
+    let issue_dir = base.join(format!("{number:04}"));
     std::fs::create_dir_all(issue_dir.join("snapshot"))
         .map_err(|error| format!("Could not create issue dir {}: {error}", issue_dir.display()))?;
     Ok(issue_dir)
@@ -143,7 +146,7 @@ pub(crate) fn screen_text(game: &Game) -> String {
     out
 }
 
-fn game_state_json(game: &Game, map_name: Option<&str>) -> String {
+pub(crate) fn game_state_json(game: &Game, map_name: Option<&str>) -> String {
     let mut fields = vec![
         ("map", opt_string_json(map_name)),
         ("running", game.running.to_string()),
@@ -377,7 +380,7 @@ fn screen_state_json(game: &Game) -> String {
     ])
 }
 
-fn input_history_json(input_history: &[InputRecord]) -> String {
+pub(crate) fn input_history_json(input_history: &[InputRecord]) -> String {
     json_array(input_history.iter().map(|record| {
         json_object([
             ("t_ms", record.millis_from_start.to_string()),
@@ -3133,6 +3136,117 @@ pub mod debug {
         note: &str,
     ) -> Result<String, String> {
         record_snapshot_approval_with_regions(dir, reviewer, note, &[])
+    }
+
+    /// Snapshot metadata kind stored in `snapshot/review.json`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SnapshotKind {
+        Game,
+        SelfSnapshot,
+    }
+
+    impl SnapshotKind {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                SnapshotKind::Game => "game",
+                SnapshotKind::SelfSnapshot => "self_snapshot",
+            }
+        }
+    }
+
+    pub fn review_snapshot_kind(review: Option<&serde_json::Value>) -> SnapshotKind {
+        if review
+            .and_then(|value| value.get("kind"))
+            .and_then(|kind| kind.as_str())
+            == Some(SnapshotKind::SelfSnapshot.as_str())
+        {
+            SnapshotKind::SelfSnapshot
+        } else {
+            SnapshotKind::Game
+        }
+    }
+
+    fn write_atomic_file(path: &Path, contents: &str) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                format!("Could not create {}: {error}", parent.display())
+            })?;
+        }
+        let temp = temp_path_near(path);
+        if let Err(error) = write_synced(&temp, contents) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::rename(&temp, path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!("Could not commit {}: {error}", path.display()));
+        }
+        if let Some(parent) = path.parent() {
+            sync_dir(parent)?;
+        }
+        Ok(())
+    }
+
+    /// Write the unified `snapshot/review.json` metadata used by both the
+    /// in-game report overlay and `snapshot_review`.
+    pub fn write_review_json(
+        snapshot_root: &Path,
+        kind: SnapshotKind,
+        regions: &[GoldenRegion],
+        max_region_number: u32,
+    ) -> Result<(), String> {
+        let dir = snapshot_root.join("snapshot");
+        let body = serde_json::json!({
+            "kind": kind.as_str(),
+            "max_region_number": max_region_number,
+            "regions": regions.iter().map(GoldenRegion::json).collect::<Vec<_>>(),
+        });
+        let text = serde_json::to_string_pretty(&body)
+            .map_err(|error| format!("Could not serialize review.json: {error}"))?
+            + "\n";
+        write_atomic_file(&dir.join("review.json"), &text)
+    }
+
+    /// Everything needed to write a brand-new snapshot directory. Both the
+    /// in-game report saver and `snapshot_review` go through this path so the
+    /// files, metadata schema, and initial approval stay identical.
+    pub struct NewSnapshot<'a> {
+        pub kind: SnapshotKind,
+        pub screen: &'a str,
+        pub game_state: Option<&'a str>,
+        pub input_history: Option<&'a str>,
+        pub notes: &'a str,
+        pub regions: &'a [GoldenRegion],
+        pub max_region_number: u32,
+        pub reviewer: &'a str,
+    }
+
+    pub fn write_new_snapshot(root: &Path, snapshot: &NewSnapshot<'_>) -> Result<(), String> {
+        let dir = root.join("snapshot");
+        write_atomic_file(&dir.join("screen.txt"), snapshot.screen)?;
+        if snapshot.kind == SnapshotKind::Game {
+            let game_state = snapshot
+                .game_state
+                .ok_or_else(|| "game snapshot missing game_state.json data".to_string())?;
+            write_atomic_file(&dir.join("game_state.json"), game_state)?;
+            if let Some(history) = snapshot.input_history {
+                write_atomic_file(&dir.join("input_history.json"), history)?;
+            }
+        }
+        write_review_json(root, snapshot.kind, snapshot.regions, snapshot.max_region_number)?;
+        write_atomic_file(&root.join("notes.md"), snapshot.notes)?;
+        if snapshot.kind == SnapshotKind::Game {
+            // A brand-new snapshot has no prior approval, so its initial
+            // render is automatically the official one.
+            approve_current_screen_with_regions(
+                &dir,
+                snapshot.reviewer,
+                "",
+                snapshot.regions,
+                snapshot.screen,
+            )?;
+        }
+        Ok(())
     }
 
     fn temp_path_near(path: &Path) -> PathBuf {

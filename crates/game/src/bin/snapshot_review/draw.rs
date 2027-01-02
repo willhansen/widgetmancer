@@ -39,7 +39,7 @@ impl ReviewApp {
         self.put_line(&mut cells, 0, &title, TITLE_FG, TITLE_BG);
 
         let drag_preview = match self.gesture {
-            Some(Gesture::Create { anchor, current }) => Some([
+            Some(Gesture::Create { anchor, current, .. }) => Some([
                 anchor.0.min(current.0),
                 anchor.1.min(current.1),
                 anchor.0.max(current.0),

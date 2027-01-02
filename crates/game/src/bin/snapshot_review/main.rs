@@ -276,6 +276,9 @@ enum Gesture {
     Create {
         anchor: (i32, i32),
         current: (i32, i32),
+        /// False when this press only moved focus into the image, so a plain
+        /// click focuses without creating a region; drags still create.
+        click_creates: bool,
     },
     Region(RegionDrag),
     Pan {

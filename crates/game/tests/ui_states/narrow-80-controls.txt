@@ -19,6 +19,6 @@ approved = current                               +human notes------------------+
  .  *       + .*          *. +       *  .     +  |                             |
 ################################################ +-----------------------------+
  no visual difference — type notes, drag regions, ^s save, ? help
- IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   m:overlay
- Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   ^d:revert
- PgUp/Dn:page/scroll   ?:help
+ IMAGE FOCUS  L-click/drag:new/move/resize   R-drag:pan   x:delete region
+ m:overlay   Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo
+ ^d:revert   PgUp/Dn:page/scroll   ?:help

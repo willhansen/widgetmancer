@@ -153,41 +153,6 @@ pub(crate) fn golden_label_colors(selected: bool) -> (RGB8, RGB8) {
     (RGB8::new(255, 255, 255), RGB8::new(170, 35, 35))
 }
 
-pub(crate) fn draw_selected_border(
-    pane: &mut [Vec<Glyph>],
-    crop: &Crop,
-    bounds: &[i32; 4],
-) {
-    let width = crop.width() as i32;
-    let height = crop.height() as i32;
-    let x0 = 2 * bounds[0] - crop.x0 as i32;
-    let x1 = 2 * bounds[2] + 1 - crop.x0 as i32;
-    let y0 = bounds[1] - crop.y0 as i32;
-    let y1 = bounds[3] - crop.y0 as i32;
-    let fg = review_ui::REGION_SELECTED_LABEL_BG;
-    let bg = RGB8::new(30, 28, 0);
-    let put = |pane: &mut [Vec<Glyph>], x: i32, y: i32, ch: char| {
-        if x < 0 || y < 0 || x >= width || y >= height {
-            return;
-        }
-        pane[x as usize][y as usize] = Glyph::new(ch, fg, bg);
-    };
-    if x1 >= x0 && y1 >= y0 {
-        for x in x0..=x1 {
-            put(pane, x, y0, '─');
-            put(pane, x, y1, '─');
-        }
-        for y in y0..=y1 {
-            put(pane, x0, y, '│');
-            put(pane, x1, y, '│');
-        }
-        put(pane, x0, y0, '┌');
-        put(pane, x1, y0, '┐');
-        put(pane, x0, y1, '└');
-        put(pane, x1, y1, '┘');
-    }
-}
-
 /// Precomputed per-character-cell overlay tints for one crop, shared by every
 /// pane rendered in a frame. Each screen square is classified once instead of
 /// rescanning all regions for every character cell of every pane.
@@ -269,11 +234,6 @@ pub(crate) fn build_overlay_pane_with_tints(
                 }
             }
             pane[cx - crop.x0][cy - crop.y0] = glyph;
-        }
-    }
-    if overlay_on {
-        if let Some(bounds) = selected.and_then(|index| golden_regions.get(index).map(|r| r.bounds)) {
-            draw_selected_border(&mut pane, crop, &bounds);
         }
     }
     let mut draw_label = |bounds: &[i32; 4], label: &str, is_selected: bool| {

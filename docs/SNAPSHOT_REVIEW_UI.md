@@ -147,6 +147,18 @@ release):
 Newest first. Record design intent changes and simplification outcomes, not a
 full inventory of current layout.
 
+- **2027-01-02 — Lighter region marks and click-to-create:** removed the
+  selected-region frame border because the yellow tint and label already mark
+  selection while the border covered image evidence. Empty-area click in
+  image focus now creates a 1×1 region (11 of 109 tracked regions are 1×1);
+  dragging still creates larger regions, and a click that only moves focus from
+  another pane does not create so mere navigation cannot modify the fixture.
+- **2027-01-02 — Shared snapshot writer, separate UI:** the in-game report
+  overlay and `snapshot_review` now share the fixture-writing/model layer
+  (`SnapshotKind`, `write_review_json`, `write_new_snapshot`) and both stop
+  writing the extra legacy `flags.json`/`approved` metadata; the overlay keeps
+  its own layout/input/HUD and reuses only `review_ui` widgets, since their
+  interaction contexts differ.
 - **2027-01-02 — Keymap table owns all key routing:** pane-local list keys,
   help-panel navigation, and prompt keys moved into the command table with
   explicit focus/context gates; contextual hints and `?`/`--help` are derived

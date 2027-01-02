@@ -23,10 +23,12 @@ structural assertions for performance).
    columns without truncation or `F1`, and that the `?` list includes every
    registry action.
 3. **Layout-level gesture matrix.** Exercise region gestures through genuinely
-   rendered layouts (80x24, 120x40, larger): empty area/interior/corner/edge,
-   thin (1×N, 2-wide) and 1×1 regions, thin-edge resizing, label-drag move,
-   shared numbering, zero-distance click threshold, pointer capture
-   outside the pane, clamping, right-drag panning, and Esc cancel/restore.
+   rendered layouts (80x24, 120x40, larger): empty-area click for 1×1 regions
+   (with focus-only click suppression), interior/corner/edge drags, thin (1×N,
+   2-wide) and 1×1 regions, thin-edge resizing, label-drag move, shared
+   numbering, pointer capture outside the pane, clamping, right-drag panning,
+   and Esc cancel/restore. Selected-region rendering is tint/label only, with
+   no frame border.
 4. **Raw input decoding.** `game::input_decode` unit tests cover SGR mouse
    parsing (left/right/middle/wheel, motion, Shift/Ctrl/Alt bits, release),
    CSI/SS3 keys, UTF-8, and lone-escape flushing. A PTY test sends raw
@@ -114,9 +116,10 @@ structural assertions for performance).
    confirmation, dirty/clean title update; save-and-next primary flow.
 2. Command/keymap registry, contract tests, focus behavior, focus-aware
    contextual hints and `?` help panel replacing the exhaustive controls block.
-3. Region gesture state machine: threshold, corner/interior/edge/thin/1×1/label
-   hit rules, shared numbering, preview/commit equality,
-   pointer capture/clamping, right-drag pan + Esc reset, real-layout matrix.
+3. Region gesture state machine: click-to-create 1×1, focus-only click
+   suppression, corner/interior/edge/thin/1×1/label hit rules, shared numbering,
+   preview/commit equality, pointer capture/clamping, right-drag pan + Esc reset,
+   real-layout matrix.
 4. Raw stdin/SGR decoder + input coalescing + metrics cache/redraw suppression;
    deterministic burst and cache tests.
 5. Editable human-notes pane, separate regions/queue/LLM sidebar panes,

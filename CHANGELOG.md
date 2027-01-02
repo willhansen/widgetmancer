@@ -9,6 +9,29 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Remove region frame border and allow click-created 1x1 regions
+
+### tooling: remove region frame border and allow click-created 1x1 regions
+
+- Removed the selected-region frame border in `snapshot_review`; selection remains visible through the yellow tint and selected label colors without covering image evidence.
+- Empty-area left-click in image focus now creates a 1×1 region; dragging still creates larger regions. A click that only moves focus from another pane focuses the image without creating a region, while a drag from that first press still creates.
+- Updated keymap hints/help (`L-click/drag:new/move/resize`) and docs (`SNAPSHOT_REVIEW.md`, `SNAPSHOT_REVIEW_TESTING.md`, `SNAPSHOT_REVIEW_UI.md`, README); re-blessed the affected UI-state fixtures (`image-focus-clean`, `regions-selected`, `region-drag-preview`, `save-confirmation`, `approve-prompt`, `narrow-80-controls`, `no-diff-confused`, `regions-recreate-two`, `region-delete`, `help-panel`) as pending human review.
+- Added acceptance tests for borderless selected regions and click/focus behavior; 11 of 109 tracked regions are 1×1, supporting the shortcut.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (120), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states` (14 + 2), `./snapshot-review ui-states verify`, and `./run-tests -E 'not test(solved_goldens_match_approved_references)'` (918 passed, 10 skipped).
+
+---
+
+## 2027-01-02 — Share snapshot writer between report overlay and snapshot_review
+
+### tooling: share snapshot writer between report overlay and snapshot_review
+
+- Added a shared fixture-writing/model API in `game::snapshot::debug`: `SnapshotKind`, `review_snapshot_kind`, `write_review_json`, `NewSnapshot`, and `write_new_snapshot`. Both the in-game report overlay and `snapshot_review` now write new snapshots through it, producing identical files, `review.json` metadata, and initial game approvals.
+- `report::finish_snapshot` now writes notes, `review.json`, and auto-approval via the shared writer instead of hand-building JSON and calling `approve_current_snapshot_with_regions`; it no longer writes legacy `flags.json` or the extra `approved` field in `review.json`. `snapshot_review` reuses the shared `SnapshotKind`/review-kind reader and writer and keeps its lock/staging/rollback transaction around it. The overlay UI/layout remains separate from the reviewer UI.
+- Added report acceptance coverage for the unified output (no `flags.json`, canonical `review.json`, matching approval regions) and updated README/architecture/review/UI-design docs.
+- Tests: `cargo test -p game --features debug-tools --lib report::tests` (26), `cargo test -p game --features debug-tools --bin snapshot_review` (118), `cargo test -p game --features debug-tools --lib game::snapshot::debug::tests` (26), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states` (14 + 2), and `./run-tests -E 'not test(solved_goldens_match_approved_references)'` (916 passed, 10 skipped).
+
+---
+
 ## 2027-01-02 — Stabilize Cargo registry path across Nix shells
 
 ### tooling: stabilize Cargo registry path across Nix shells

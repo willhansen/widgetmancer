@@ -29,7 +29,10 @@ use termion::event::{Event, Key, MouseButton, MouseEvent};
 use terminal_rendering::glyph::Glyph;
 use terminal_rendering::*;
 
-use crate::game::snapshot::{create_snapshot_dir, write_snapshot_to, InputRecord};
+use crate::game::snapshot::{
+    create_snapshot_dir_in, game_state_json, input_history_json, screen_text, snapshots_dir,
+    InputRecord,
+};
 use crate::game::Game;
 use crate::graphics::hud::{
     compute_report_layout, draw_status_toast, report_legend_widget, HudWidget, ReportLayout,
@@ -883,68 +886,61 @@ fn screen_rect_to_review_rect(rect: ScreenRect) -> Rect {
     }
 }
 
-/// File the issue: create the numbered dir, write the snapshot (with the
-/// un-altered screen), then write the typed description to `notes.md` and the
-/// flagged regions to `flags.json`. Notes stay plain human text; metadata lives
-/// in the snapshot files.
+/// File the issue: create the numbered dir and write the snapshot, notes,
+/// unified `review.json` metadata, and initial approval through the same
+/// library writer that `snapshot_review` uses. Notes stay plain human text;
+/// flagged regions live only in `review.json`/`approval.json` (legacy
+/// `flags.json` is read-only and no longer written).
 pub fn finish_snapshot(
     game: &Game,
     input_history: &[InputRecord],
     map_name: Option<&str>,
     session: &ReportSession,
 ) -> Result<std::path::PathBuf, String> {
-    let dir = create_snapshot_dir()?;
-    write_snapshot_to(&dir.join("snapshot"), game, input_history, map_name);
+    finish_snapshot_in(&snapshots_dir(), game, input_history, map_name, session)
+}
 
+fn finish_snapshot_in(
+    base: &std::path::Path,
+    game: &Game,
+    input_history: &[InputRecord],
+    map_name: Option<&str>,
+    session: &ReportSession,
+) -> Result<std::path::PathBuf, String> {
+    let dir = create_snapshot_dir_in(base)?;
+    let golden_regions = golden_regions(session.regions());
+    let max_region_number = golden_regions.iter().map(|r| r.number).max().unwrap_or(0);
     let note = render_snapshot_markdown(
         snapshot_number_of(&dir),
         map_name.unwrap_or(crate::DEFAULT_MAP_NAME),
         &session.description(),
         session.regions(),
     );
-    std::fs::write(dir.join("notes.md"), note)
-        .map_err(|error| format!("could not write notes.md: {error}"))?;
-    std::fs::write(dir.join("flags.json"), flags_json(session.regions()))
-        .map_err(|error| format!("could not write flags.json: {error}"))?;
-    let approved = session.regions().is_empty() && session.description().trim().is_empty();
-    let regions_json: Vec<serde_json::Value> = session
-        .regions()
-        .iter()
-        .map(|region| {
-            serde_json::json!({
-                "number": region.number,
-                "bounds": [region.screen_min.x, region.screen_min.y, region.screen_max.x, region.screen_max.y],
-                "status": "bad",
-                "note": null,
-                "linked_snapshot": null,
-                "reason": null,
-            })
-        })
-        .collect();
-    let max_region_number = session
-        .regions()
-        .iter()
-        .map(|region| region.number)
-        .max()
-        .unwrap_or(0);
-    let review = serde_json::json!({
-        "kind": "game",
-        "approved": approved,
-        "max_region_number": max_region_number,
-        "regions": regions_json,
-    });
-    std::fs::write(
-        dir.join("snapshot/review.json"),
-        serde_json::to_string_pretty(&review).unwrap_or_default() + "\n",
-    )
-    .map_err(|error| format!("could not write review.json: {error}"))?;
-    // A newly filed snapshot has no prior approval; its captured render is
-    // automatically the official reference (with any flagged regions).
     let reviewer = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "human".to_string());
-    let golden_regions: Vec<crate::game::snapshot::debug::GoldenRegion> = session
-        .regions()
+    let screen = screen_text(game);
+    let game_state = game_state_json(game, map_name);
+    let history = input_history_json(input_history);
+    crate::game::snapshot::debug::write_new_snapshot(
+        &dir,
+        &crate::game::snapshot::debug::NewSnapshot {
+            kind: crate::game::snapshot::debug::SnapshotKind::Game,
+            screen: &screen,
+            game_state: Some(&game_state),
+            input_history: Some(&history),
+            notes: &note,
+            regions: &golden_regions,
+            max_region_number,
+            reviewer: &reviewer,
+        },
+    )?;
+    eprintln!("Filed snapshot at {}", dir.display());
+    Ok(dir)
+}
+
+fn golden_regions(regions: &[Region]) -> Vec<crate::game::snapshot::debug::GoldenRegion> {
+    regions
         .iter()
         .map(|region| crate::game::snapshot::debug::GoldenRegion {
             number: region.number,
@@ -959,15 +955,7 @@ pub fn finish_snapshot(
             linked_snapshot: None,
             reason: None,
         })
-        .collect();
-    crate::game::snapshot::debug::approve_current_snapshot_with_regions(
-        &dir.join("snapshot"),
-        &reviewer,
-        "",
-        &golden_regions,
-    )?;
-    eprintln!("Filed snapshot at {}", dir.display());
-    Ok(dir)
+        .collect()
 }
 
 fn snapshot_number_of(dir: &std::path::Path) -> u32 {
@@ -993,27 +981,6 @@ pub fn render_snapshot_markdown(
     } else {
         format!("{trimmed}\n")
     }
-}
-
-fn flags_json(regions: &[Region]) -> String {
-    let entries: Vec<String> = regions
-        .iter()
-        .map(|region| {
-            format!(
-                "  {{\"number\": {}, \"world\": [[{}, {}], [{}, {}]], \"screen\": [[{}, {}], [{}, {}]]}}",
-                region.number,
-                region.world_min.x,
-                region.world_min.y,
-                region.world_max.x,
-                region.world_max.y,
-                region.screen_min.x,
-                region.screen_min.y,
-                region.screen_max.x,
-                region.screen_max.y,
-            )
-        })
-        .collect();
-    format!("[\n{}\n]\n", entries.join(",\n"))
 }
 
 #[cfg(test)]
@@ -1138,11 +1105,11 @@ mod tests {
             session.regions().iter().map(|r| r.number).collect::<Vec<_>>(),
             vec![1, 3, 4]
         );
-        let json = flags_json(session.regions());
-        assert!(json.contains("\"number\": 1"));
-        assert!(json.contains("\"number\": 3"));
-        assert!(json.contains("\"number\": 4"));
-        assert!(!json.contains("\"number\": 2"));
+        let numbers: Vec<u32> = golden_regions(session.regions())
+            .iter()
+            .map(|r| r.number)
+            .collect();
+        assert_eq!(numbers, vec![1, 3, 4]);
         let markdown = render_snapshot_markdown(1, "cubes", "note", session.regions());
         assert_eq!(markdown, "note\n");
 
@@ -1161,11 +1128,59 @@ mod tests {
     }
 
     #[test]
-    fn flags_json_records_region_bounds() {
-        let json = flags_json(&[region((1, 2), (3, 4))]);
-        assert!(json.contains("\"world\": [[1, 2], [3, 4]]"));
-        assert!(json.contains("\"screen\": [[1, 2], [3, 4]]"));
-        assert!(!json.contains("summary"));
+    fn golden_regions_record_screen_bounds() {
+        let regions = golden_regions(&[region((1, 2), (3, 4))]);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].number, 1);
+        assert_eq!(regions[0].bounds, [1, 2, 3, 4]);
+        assert_eq!(regions[0].status, "bad");
+    }
+
+    #[test]
+    fn finish_snapshot_uses_shared_writer_and_writes_no_legacy_flags() {
+        let base = std::env::temp_dir().join(format!(
+            "report-finish-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let game = report_game();
+        let mut session = ReportSession::open(&game);
+        session.add_region(&game, WorldSquare::new(10, 8), WorldSquare::new(11, 9));
+        for character in "note".chars() {
+            session.handle_event(&game, Event::Key(Key::Char(character)));
+        }
+        let dir = finish_snapshot_in(&base, &game, &[], Some("test"), &session).unwrap();
+        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("0001"));
+        assert_eq!(std::fs::read_to_string(dir.join("notes.md")).unwrap(), "note\n");
+        assert!(!dir.join("flags.json").exists(), "legacy flags must not be written");
+        let review: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("snapshot/review.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(review["kind"], "game");
+        assert_eq!(review["max_region_number"], 1);
+        assert!(review.get("approved").is_none());
+        let regions = crate::game::snapshot::debug::approval_regions(&review);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].number, 1);
+        let Region { screen_min, screen_max, .. } = session.regions()[0].clone();
+        assert_eq!(
+            regions[0].bounds,
+            [screen_min.x, screen_min.y, screen_max.x, screen_max.y]
+        );
+        let snapshot_dir = dir.join("snapshot");
+        let approval = crate::game::snapshot::debug::latest_approval(&snapshot_dir)
+            .expect("new game snapshots are auto-approved");
+        let approved_regions = crate::game::snapshot::debug::approval_regions(&approval);
+        assert_eq!(approved_regions, regions);
+        assert_eq!(
+            std::fs::read_to_string(snapshot_dir.join("screen.txt")).unwrap(),
+            screen_text(&game)
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

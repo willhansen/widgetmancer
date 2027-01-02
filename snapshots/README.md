@@ -40,7 +40,8 @@ dirty prompt; `Esc` cancels a drag/pan or closes help without quitting.
 Saving writes the editor text directly to `notes.md` (or the legacy `issue.md`
 path), replacing the file; an empty note leaves any existing file untouched.
 `notes.md` is plain human text: capture metadata and numeric region bounds live
-in `snapshot/*.json` and `flags.json`, not in generated note headers.
+in `snapshot/*.json` (new captures no longer write legacy `flags.json`), not in
+generated note headers.
 
 Options: `--snapshots-dir DIR` (base for discovery; default `snapshots/`;
 legacy `--issues-dir` is accepted as an alias). `scripts/snapshot_before_after.py`
