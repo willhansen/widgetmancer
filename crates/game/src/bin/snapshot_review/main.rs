@@ -807,6 +807,7 @@ impl ReviewApp {
         }
         self.load_session();
         self.reset_transient_state();
+        self.ensure_current_queue_visible();
         if let Err(error) = self.save_state() {
             self.notify(format!("could not save queue state: {error}"), MessageLevel::Warning);
         }
@@ -822,6 +823,7 @@ impl ReviewApp {
         self.index -= 1;
         self.load_session();
         self.reset_transient_state();
+        self.ensure_current_queue_visible();
         if let Err(error) = self.save_state() {
             self.notify(format!("could not save queue state: {error}"), MessageLevel::Warning);
         }
@@ -1431,6 +1433,7 @@ impl ReviewApp {
             None => count - 1,
         };
         self.selected_golden_region = Some(next_pos);
+        self.ensure_selected_region_visible();
         let region = &self.current().golden_regions[next_pos];
         let label = format!(
             "#{} {} ({}/{})",
@@ -1483,18 +1486,44 @@ impl ReviewApp {
         }
     }
 
+    fn list_scroll_margin(visible_rows: usize) -> usize {
+        (visible_rows / 4).clamp(1, 3)
+    }
+
     fn ensure_current_queue_visible(&mut self) {
         let Some(rect) = self.sidebar_pane_rect(Focus::Queue) else {
             return;
         };
         let visible_rows = rect.inner().height.max(1) as usize;
-        if self.index < self.queue_scroll {
-            self.queue_scroll = self.index;
-        } else if self.index >= self.queue_scroll + visible_rows {
-            self.queue_scroll = self.index + 1 - visible_rows;
-        }
+        self.queue_scroll = scroll_with_margin(
+            self.index,
+            self.queue_scroll,
+            self.views.len(),
+            visible_rows,
+            Self::list_scroll_margin(visible_rows),
+        );
         if let Some(session) = self.sessions.get_mut(self.index) {
             session.queue_scroll = self.queue_scroll;
+        }
+    }
+
+    fn ensure_selected_region_visible(&mut self) {
+        let Some(selected) = self.selected_golden_region else {
+            return;
+        };
+        let Some(rect) = self.sidebar_pane_rect(Focus::Regions) else {
+            return;
+        };
+        let visible_rows = rect.inner().height.max(1) as usize;
+        self.regions_scroll = scroll_with_margin(
+            selected,
+            self.regions_scroll,
+            self.current().golden_regions.len(),
+            visible_rows,
+            Self::list_scroll_margin(visible_rows),
+        );
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.regions_scroll = self.regions_scroll;
         }
     }
 
@@ -2454,8 +2483,10 @@ impl ReviewApp {
             let view = self.current();
             let reference = view.active_reference(self.alternate_reference);
             let reference_name = reference.label();
-            let frame_width = reference.buffer.len();
-            let frame_height = reference.buffer.first().map_or(0, Vec::len);
+            let frame_bounds =
+                visible_frame_bounds(&[reference.buffer, &view.after, &view.candidate]);
+            let frame_width = frame_bounds.width();
+            let frame_height = frame_bounds.height();
             let region_cols = left_width as usize;
             let rows = main_bottom.saturating_sub(2) as usize;
             let show_diff = metrics.breakdown.total() > 0;
@@ -2491,14 +2522,8 @@ impl ReviewApp {
                 }
                 None => golden_focus_rect(&view.golden_regions),
             };
-            let base_crop = window_crop(
-                frame_width,
-                frame_height,
-                pane_width,
-                pane_height,
-                focus,
-            );
-            let (crop, applied_pan) = pan_crop(base_crop, frame_width, frame_height, self.pan);
+            let base_crop = window_crop_in(frame_bounds, pane_width, pane_height, focus);
+            let (crop, applied_pan) = pan_crop_in(base_crop, frame_bounds, self.pan);
             let pane_width = crop.width();
             let pane_height = crop.height();
             let tints = self
@@ -2536,7 +2561,7 @@ impl ReviewApp {
                 }
                 current_pane_index = panes.len();
                 panes.push(("current".to_string(), build(&view.after)));
-                let off_view = off_crop_diff_count(reference.buffer, &view.after, &crop);
+                let off_view = off_crop_diff_count_in(&frame_bounds, reference.buffer, &view.after, &crop);
                 let diff_label = if metrics.breakdown.ignored > 0 {
                     format!(
                         "diff g{} k{} i{}",
@@ -3713,6 +3738,37 @@ mod tests {
         assert_eq!((crop.x0, crop.y0), (0, 0));
         assert_eq!(crop.x1, 40);
         assert_eq!(crop.y1, 20);
+    }
+
+    #[test]
+    fn fully_blank_snapshot_edges_are_trimmed_and_pan_stays_inside() {
+        let blank = blank_glyph();
+        let visible = Glyph::new('X', RGB8::new(250, 250, 250), RGB8::new(10, 20, 30));
+        let mut buffer = vec![vec![blank; 10]; 20];
+        for x in 4..8 {
+            for y in 2..6 {
+                buffer[x][y] = visible;
+            }
+        }
+        let bounds = visible_frame_bounds(&[&buffer]);
+        assert_eq!(bounds, Crop { x0: 4, x1: 8, y0: 2, y1: 6 });
+        let base = window_crop_in(bounds, 4, 3, None);
+        let (panned, _) = pan_crop_in(base, bounds, (1000, 1000));
+        assert_eq!(panned.x1, bounds.x1, "pan clamped to trimmed right edge");
+        assert_eq!(panned.y1, bounds.y1, "pan clamped to trimmed bottom edge");
+        let (panned, _) = pan_crop_in(panned, bounds, (-1000, -1000));
+        assert_eq!((panned.x0, panned.y0), (bounds.x0, bounds.y0));
+    }
+
+    #[test]
+    fn scroll_with_margin_only_scrolls_when_selection_nears_an_edge() {
+        assert_eq!(scroll_with_margin(0, 0, 10, 5, 1), 0);
+        assert_eq!(scroll_with_margin(3, 0, 10, 5, 1), 0, "middle rows do not scroll");
+        assert_eq!(scroll_with_margin(4, 0, 10, 5, 1), 1);
+        assert_eq!(scroll_with_margin(3, 1, 10, 5, 1), 1, "stays until near top edge");
+        assert_eq!(scroll_with_margin(2, 1, 10, 5, 1), 1);
+        assert_eq!(scroll_with_margin(1, 1, 10, 5, 1), 0);
+        assert_eq!(scroll_with_margin(4, 0, 4, 5, 1), 0, "short list never scrolls");
     }
 
     #[test]

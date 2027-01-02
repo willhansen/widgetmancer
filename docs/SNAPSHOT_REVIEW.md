@@ -136,6 +136,12 @@ row -m.. contextual hints for the focused pane                   +--------------
 - Identical reference/current collapse to one pane; otherwise reference,
   optional candidate, current, and diff panes appear. The diff label appends
   `(+N off-view)` when changed cells are outside the shared crop.
+- Fully blank margins at the snapshot edges are trimmed from the frame bounds
+  used for layout, cropping, and panning; right-drag panning clamps to the
+  trimmed content and cannot scroll into blank edge regions.
+- List auto-scroll (queue browsing and region selection) uses a near-edge margin
+  so the selector only scrolls when it comes close to the viewport edge, instead
+  of pinning to the same row on every selection.
 - Bad regions tint red, good green, selected yellow with outline; `m` hides
   overlays. Drag empty area to create, interior/label to move, edges to resize;
   `g` toggles bad/good. Middle-click removes. Right-drag pans; `Esc` resets.

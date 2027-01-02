@@ -1,0 +1,19 @@
+{
+  "kind": "self_snapshot",
+  "max_region_number": 4,
+  "regions": [
+    {
+      "bounds": [
+        74,
+        18,
+        76,
+        44
+      ],
+      "linked_snapshot": null,
+      "note": null,
+      "number": 4,
+      "reason": null,
+      "status": "bad"
+    }
+  ]
+}

@@ -32,6 +32,94 @@ impl Crop {
 /// The crop shown in a pane: as much of the frame as the pane fits, centered on
 /// `focus` (or the frame center with no focus) and clamped to the frame. The
 /// left edge is snapped even so two-column squares stay aligned.
+/// True for a cell that renders as nothing: a space on the black background.
+/// Such cells define the trim-able blank margins of a captured frame.
+fn is_blank_glyph(glyph: &Glyph) -> bool {
+    glyph.character == ' ' && glyph.bg_color == RGB8::new(0, 0, 0)
+}
+
+/// Bounding box of all non-blank character cells across the displayed buffers.
+/// Edges that are entirely blank are trimmed so panning cannot enter them. If
+/// every cell is blank, the full frame is kept.
+pub(crate) fn visible_frame_bounds(buffers: &[&[Vec<Glyph>]]) -> Crop {
+    let width = buffers.iter().map(|b| b.len()).max().unwrap_or(0);
+    let height = buffers
+        .iter()
+        .filter_map(|b| b.first().map(Vec::len))
+        .max()
+        .unwrap_or(0);
+    let mut min_x = width;
+    let mut max_x = 0usize;
+    let mut min_y = height;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for buffer in buffers {
+        for (x, column) in buffer.iter().enumerate() {
+            for (y, glyph) in column.iter().enumerate() {
+                if is_blank_glyph(glyph) {
+                    continue;
+                }
+                found = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !found {
+        return Crop {
+            x0: 0,
+            x1: width,
+            y0: 0,
+            y1: height,
+        };
+    }
+    // Snap the horizontal bounds to whole two-character world squares.
+    let x0 = min_x & !1;
+    let x1 = ((max_x + 2) & !1).min(width);
+    Crop {
+        x0,
+        x1: x1.max(x0 + 1),
+        y0: min_y,
+        y1: max_y + 1,
+    }
+}
+
+/// `window_crop` inside an arbitrary frame bounds rectangle (used after blank
+/// edge trimming). Returns coordinates in the original frame space.
+pub(crate) fn window_crop_in(
+    frame: Crop,
+    pane_width: usize,
+    pane_height: usize,
+    focus: Option<(usize, usize, usize, usize)>,
+) -> Crop {
+    let frame_width = frame.width();
+    let frame_height = frame.height();
+    let mut width = frame_width.min(pane_width.max(1));
+    width -= width & 1;
+    let height = frame_height.min(pane_height.max(1));
+
+    let (cx, cy) = match focus {
+        Some((fx0, fy0, fx1, fy1)) => ((fx0 + fx1) / 2, (fy0 + fy1) / 2),
+        None => (frame.x0 + frame_width / 2, frame.y0 + frame_height / 2),
+    };
+    let rel_cx = cx.saturating_sub(frame.x0);
+    let rel_cy = cy.saturating_sub(frame.y0);
+
+    let max_rel_x0 = frame_width.saturating_sub(width);
+    let rel_x0 = rel_cx.saturating_sub(width / 2).min(max_rel_x0) & !1;
+    let max_rel_y0 = frame_height.saturating_sub(height);
+    let rel_y0 = rel_cy.saturating_sub(height / 2).min(max_rel_y0);
+
+    Crop {
+        x0: frame.x0 + rel_x0,
+        x1: frame.x0 + rel_x0 + width,
+        y0: frame.y0 + rel_y0,
+        y1: frame.y0 + rel_y0 + height,
+    }
+}
+
 pub(crate) fn window_crop(
     frame_width: usize,
     frame_height: usize,
@@ -39,28 +127,17 @@ pub(crate) fn window_crop(
     pane_height: usize,
     focus: Option<(usize, usize, usize, usize)>,
 ) -> Crop {
-    let mut width = frame_width.min(pane_width.max(1));
-    width -= width & 1;
-    let height = frame_height.min(pane_height.max(1));
-
-    // Center on the focus; fall back to the frame center only when there are no
-    // flagged regions. A single-cell focus still has a definite center.
-    let (cx, cy) = match focus {
-        Some((fx0, fy0, fx1, fy1)) => ((fx0 + fx1) / 2, (fy0 + fy1) / 2),
-        None => (frame_width / 2, frame_height / 2),
-    };
-
-    let max_x0 = frame_width.saturating_sub(width);
-    let x0 = cx.saturating_sub(width / 2).min(max_x0) & !1;
-    let max_y0 = frame_height.saturating_sub(height);
-    let y0 = cy.saturating_sub(height / 2).min(max_y0);
-
-    Crop {
-        x0,
-        x1: (x0 + width).min(frame_width),
-        y0,
-        y1: (y0 + height).min(frame_height),
-    }
+    window_crop_in(
+        Crop {
+            x0: 0,
+            x1: frame_width,
+            y0: 0,
+            y1: frame_height,
+        },
+        pane_width,
+        pane_height,
+        focus,
+    )
 }
 
 // --- note ---
@@ -417,48 +494,90 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 }
 
 
-/// Apply a pan offset to a focus-centered crop and clamp it to the frame.
+/// Apply a pan offset to a focus-centered crop and clamp it to `frame`.
 /// Returns the clamped crop and the actually applied pan offset.
-pub(crate) fn pan_crop(
+pub(crate) fn pan_crop_in(
     mut crop: Crop,
-    frame_width: usize,
-    frame_height: usize,
+    frame: Crop,
     pan: (i32, i32),
 ) -> (Crop, (i32, i32)) {
     let width = crop.width();
     let height = crop.height();
     let mut applied_x = 0i32;
     let mut applied_y = 0i32;
-    if width < frame_width {
-        let max_x0 = (frame_width - width) as i32;
-        let desired = (crop.x0 as i32 + pan.0).clamp(0, max_x0);
-        let x0 = (desired as usize) & !1;
-        applied_x = x0 as i32 - crop.x0 as i32;
-        crop.x0 = x0;
-        crop.x1 = (crop.x0 + width).min(frame_width);
+    if width < frame.width() {
+        let max_x0 = (frame.x1 - width) as i32;
+        let desired = (crop.x0 as i32 + pan.0).clamp(frame.x0 as i32, max_x0);
+        let rel = (desired - frame.x0 as i32) & !1;
+        let x0 = frame.x0 as i32 + rel;
+        applied_x = x0 - crop.x0 as i32;
+        crop.x0 = x0 as usize;
+        crop.x1 = crop.x0 + width;
     }
-    if height < frame_height {
-        let max_y0 = (frame_height - height) as i32;
-        let desired = (crop.y0 as i32 + pan.1).clamp(0, max_y0);
+    if height < frame.height() {
+        let max_y0 = (frame.y1 - height) as i32;
+        let desired = (crop.y0 as i32 + pan.1).clamp(frame.y0 as i32, max_y0);
         applied_y = desired - crop.y0 as i32;
         crop.y0 = desired as usize;
-        crop.y1 = (crop.y0 + height).min(frame_height);
+        crop.y1 = crop.y0 + height;
     }
     (crop, (applied_x, applied_y))
 }
 
+pub(crate) fn pan_crop(
+    crop: Crop,
+    frame_width: usize,
+    frame_height: usize,
+    pan: (i32, i32),
+) -> (Crop, (i32, i32)) {
+    pan_crop_in(
+        crop,
+        Crop {
+            x0: 0,
+            x1: frame_width,
+            y0: 0,
+            y1: frame_height,
+        },
+        pan,
+    )
+}
+
+/// Compute the new scroll offset for a list so `selection` remains visible,
+/// scrolling only when it comes within `margin` rows of the viewport edge.
+pub(crate) fn scroll_with_margin(
+    selection: usize,
+    scroll: usize,
+    total: usize,
+    visible: usize,
+    margin: usize,
+) -> usize {
+    if total <= visible || visible == 0 {
+        return 0;
+    }
+    let max_scroll = total - visible;
+    let margin = margin.min(visible.saturating_sub(1) / 2);
+    let mut next = scroll.min(max_scroll);
+    if selection < next + margin {
+        next = selection.saturating_sub(margin);
+    } else if selection >= next + visible - margin {
+        next = selection + margin + 1 - visible;
+    }
+    next.min(max_scroll)
+}
+
 /// Number of visibly differing character cells outside the shared crop, so the
 /// UI can warn that the current view is hiding some of the diff.
-pub(crate) fn off_crop_diff_count(
+pub(crate) fn off_crop_diff_count_in(
+    frame: &Crop,
     before: &[Vec<Glyph>],
     after: &[Vec<Glyph>],
     crop: &Crop,
 ) -> usize {
-    let width = before.len().min(after.len());
+    let width = before.len().min(after.len()).min(frame.x1);
     let mut count = 0;
-    for x in 0..width {
-        let height = before[x].len().min(after[x].len());
-        for y in 0..height {
+    for x in frame.x0..width {
+        let height = before[x].len().min(after[x].len()).min(frame.y1);
+        for y in frame.y0..height {
             if x >= crop.x0 && x < crop.x1 && y >= crop.y0 && y < crop.y1 {
                 continue;
             }
@@ -468,4 +587,24 @@ pub(crate) fn off_crop_diff_count(
         }
     }
     count
+}
+
+pub(crate) fn off_crop_diff_count(
+    before: &[Vec<Glyph>],
+    after: &[Vec<Glyph>],
+    crop: &Crop,
+) -> usize {
+    let width = before.len();
+    let height = before.first().map_or(0, Vec::len);
+    off_crop_diff_count_in(
+        &Crop {
+            x0: 0,
+            x1: width,
+            y0: 0,
+            y1: height,
+        },
+        before,
+        after,
+        crop,
+    )
 }

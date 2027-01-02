@@ -9,6 +9,17 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Trim blank snapshot margins and use near-edge list auto-scroll
+
+### tooling: trim blank snapshot margins and use near-edge list auto-scroll
+
+- Compute `visible_frame_bounds` across the displayed reference/current/candidate buffers and use it for layout choice, window crop, pan clamping, and off-crop diff counting. Fully blank edge rows/columns are trimmed and panning cannot scroll into them; added unit coverage for trimmed bounds and clamped panning.
+- Add `scroll_with_margin` and use it for queue browsing and region selection auto-scroll: lists only scroll when the selector gets within a small near-edge margin (25% of the viewport, capped 1-3 rows) instead of snapping to an edge on every move. Queue visibility also follows global next/previous navigation.
+- Updated the PTY pan test for the trimmed-frame behavior and review docs.
+- Tests: `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`, `cargo test -p game --features game/debug-tools --bin snapshot_review`, `cargo test -p game --features game/debug-tools --test snapshot_review_tui`, and `./snapshot-review ui-states verify`. The 7 golden fixtures remain pending human approval.
+
+---
+
 ## 2027-01-02 — Flatten snapshots, simplify review keys, and add Ctrl-Z undo
 
 ### tooling: flatten snapshots, simplify review keys, and add Ctrl-Z undo
