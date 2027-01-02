@@ -1,4 +1,4 @@
-Snapshot 9001 [SOLVED | DIRTY(note) | flag:true | ref=approved | matches]
+Snapshot 9001 [DIRTY(note) | ref=approved | matches]
 approved = current                                                              +human notes [editing]-----------------+
 ############################################################                    |unsaved note draft                    |
 # *        . *  +       *        + * .        *   +      * #                    |                                      |
@@ -19,7 +19,7 @@ approved = current                                                              
 #+     .  *       + .*+--------------------------------------------------------------------------+                     |
 ############################################################                    +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
-                                                                                |>  9001 SOLVED current *              |
+                                                                                |>  9001 ok 0/0 D(note)                |
                                                                                 |                                      |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 +--------------------------------------+
  unsaved edits in 1 snapshot: s=save all & quit, d=discard all & quit, Esc=stay
 
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^e:replace/delete note   ^d:revert   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^z:undo   ^d:revert   ?:help
 

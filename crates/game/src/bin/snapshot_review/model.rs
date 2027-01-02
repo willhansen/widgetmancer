@@ -81,8 +81,6 @@ pub(crate) enum ReferenceKind {
     Approved,
     UnapprovedCandidate,
     Candidate,
-    Capture,
-    LastApproved,
 }
 
 impl ReferenceKind {
@@ -91,8 +89,6 @@ impl ReferenceKind {
             ReferenceKind::Approved => "approved",
             ReferenceKind::UnapprovedCandidate => "unapproved candidate",
             ReferenceKind::Candidate => "candidate",
-            ReferenceKind::Capture => "capture",
-            ReferenceKind::LastApproved => "last-approved",
         }
     }
 }
@@ -123,16 +119,19 @@ impl SnapshotKind {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum UndoAction {
+    Regions(Vec<debug::GoldenRegion>),
+    Note(TextBuffer),
+}
+
 /// One snapshot loaded for review.
 pub(crate) struct SnapshotView {
     pub(crate) number: String,
     pub(crate) snapshot_root: PathBuf,
-    pub(crate) solved: bool,
     pub(crate) kind: SnapshotKind,
     /// True for snapshots created in this session and not yet written to disk.
     pub(crate) in_memory: bool,
-    pub(crate) approved: bool,
-    pub(crate) approved_auto: bool,
     /// Source game state/input history used to materialise a new game-render
     /// snapshot on save.
     pub(crate) game_state_text: Option<String>,
@@ -152,14 +151,11 @@ pub(crate) struct SnapshotView {
     /// Next number assigned to a newly drawn region; never decreases, so
     /// deleting a region does not cause its number (or others) to be reused.
     pub(crate) next_golden_region_number: u32,
-    /// Per-snapshot geometry undo stack (bad/good/delete operations).
-    pub(crate) undo_stack: Vec<Vec<debug::GoldenRegion>>,
+    /// Per-snapshot undo stack (notes and region edits).
+    pub(crate) undo_stack: Vec<UndoAction>,
     pub(crate) approval: ApprovalInfo,
-    /// Raw `analysis.md` text for the LLM-notes sidebar pane. Never edited by
-    /// the reviewer and clearly separate from the human-written description.
+    /// Raw `analysis.md` text for the read-only LLM-notes sidebar pane.
     pub(crate) analysis: String,
-    /// Whether the LLM analysis section is expanded in the sidebar pane.
-    pub(crate) analysis_expanded: bool,
     /// Bumped whenever model state affecting derived metrics changes so frame
     /// caches can be reused during preview-only drags.
     pub(crate) state_revision: u64,
@@ -167,45 +163,29 @@ pub(crate) struct SnapshotView {
 
 impl SnapshotView {
     pub(crate) fn primary_reference(&self) -> ActiveReference<'_> {
-        if self.solved {
-            if let Some(buffer) = self.approval.archived.as_ref() {
-                ActiveReference {
-                    kind: ReferenceKind::Approved,
-                    buffer,
-                }
-            } else {
-                ActiveReference {
-                    kind: ReferenceKind::UnapprovedCandidate,
-                    buffer: &self.candidate,
-                }
+        if let Some(buffer) = self.approval.archived.as_ref() {
+            ActiveReference {
+                kind: ReferenceKind::Approved,
+                buffer,
             }
         } else {
             ActiveReference {
-                kind: ReferenceKind::Capture,
+                kind: ReferenceKind::UnapprovedCandidate,
                 buffer: &self.candidate,
             }
         }
     }
 
     pub(crate) fn alternate_reference(&self) -> Option<ActiveReference<'_>> {
-        if self.solved {
-            if let Some(approved) = self.approval.archived.as_ref() {
-                if diff_pane_count(approved, &self.candidate) > 0 {
-                    return Some(ActiveReference {
-                        kind: ReferenceKind::Candidate,
-                        buffer: &self.candidate,
-                    });
-                }
-            }
-        } else if let Some(approved) = self.approval.archived.as_ref() {
-            if diff_pane_count(&self.candidate, approved) > 0 {
-                return Some(ActiveReference {
-                    kind: ReferenceKind::LastApproved,
-                    buffer: approved,
-                });
-            }
+        let approved = self.approval.archived.as_ref()?;
+        if diff_pane_count(approved, &self.candidate) > 0 {
+            Some(ActiveReference {
+                kind: ReferenceKind::Candidate,
+                buffer: &self.candidate,
+            })
+        } else {
+            None
         }
-        None
     }
 
     pub(crate) fn active_reference(&self, alternate: bool) -> ActiveReference<'_> {
@@ -229,13 +209,9 @@ impl SnapshotView {
     }
 
     /// Stable identity for persisted reviewed state, independent of queue
-    /// position when new fixtures are inserted or solved snapshots move.
+    /// position.
     pub(crate) fn state_key(&self) -> String {
-        format!(
-            "{}/{}",
-            if self.solved { "solved" } else { "open" },
-            self.number
-        )
+        self.number.clone()
     }
 }
 
@@ -246,6 +222,7 @@ pub(crate) struct SnapshotMetrics {
     pub(crate) candidate_delta: Option<usize>,
     pub(crate) same_as_current: bool,
     pub(crate) bad: usize,
+    pub(crate) good: usize,
 }
 
 impl SnapshotView {
@@ -253,20 +230,19 @@ impl SnapshotView {
         let reference = self.active_reference(alternate);
         let breakdown = diff_breakdown_for(&self.golden_regions, reference.buffer, &self.after);
         let candidate_delta = self.candidate_delta_vs_approved();
-        let same_as_current = if self.solved && reference.kind == ReferenceKind::Approved {
-            self.approval
-                .archived
-                .as_ref()
-                .is_none_or(|_| diff_pane_count(&self.after, &self.candidate) == 0)
-        } else {
-            false
-        };
+        let same_as_current = diff_pane_count(&self.after, &self.candidate) == 0;
         let bad = self.golden_regions.iter().filter(|r| r.status == "bad").count();
+        let good = self
+            .golden_regions
+            .iter()
+            .filter(|r| r.status == "good")
+            .count();
         SnapshotMetrics {
             breakdown,
             candidate_delta,
             same_as_current,
             bad,
+            good,
         }
     }
 }
@@ -500,12 +476,24 @@ impl QueueFilter {
         }
     }
 
-    pub(crate) fn next(self) -> Self {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(QueueFilter::All),
+            "review-needed" | "review_needed" | "review" => Some(QueueFilter::ReviewNeeded),
+            "dirty" => Some(QueueFilter::Dirty),
+            "approved" => Some(QueueFilter::Approved),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn matches(self, view: &SnapshotView, note_dirty: bool) -> bool {
         match self {
-            QueueFilter::All => QueueFilter::ReviewNeeded,
-            QueueFilter::ReviewNeeded => QueueFilter::Dirty,
-            QueueFilter::Dirty => QueueFilter::Approved,
-            QueueFilter::Approved => QueueFilter::All,
+            QueueFilter::All => true,
+            QueueFilter::ReviewNeeded => {
+                !matches!(view.approval.state, ApprovalState::Approved { .. })
+            }
+            QueueFilter::Dirty => view.regions_dirty() || note_dirty,
+            QueueFilter::Approved => matches!(view.approval.state, ApprovalState::Approved { .. }),
         }
     }
 }

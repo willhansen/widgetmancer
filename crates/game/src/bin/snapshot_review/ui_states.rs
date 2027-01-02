@@ -60,12 +60,6 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         description: "persistent save confirmation in the status row",
     },
     UiStateDef {
-        name: "queue-modal",
-        width: 120,
-        height: 34,
-        description: "queue overlay with two snapshots and filter/search help",
-    },
-    UiStateDef {
         name: "quit-prompt",
         width: 120,
         height: 34,
@@ -100,30 +94,6 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         width: 120,
         height: 34,
         description: "bad region removed with undoable dirty state and feedback",
-    },
-    UiStateDef {
-        name: "note-replace-confirm",
-        width: 120,
-        height: 34,
-        description: "confirmation prompt to replace a persisted note with the draft",
-    },
-    UiStateDef {
-        name: "note-delete-confirm",
-        width: 120,
-        height: 34,
-        description: "confirmation prompt to delete the persisted note with an empty draft",
-    },
-    UiStateDef {
-        name: "delete-snapshot-confirm",
-        width: 120,
-        height: 34,
-        description: "destructive confirmation prompt for deleting a dirty snapshot",
-    },
-    UiStateDef {
-        name: "queue-after-delete",
-        width: 120,
-        height: 34,
-        description: "queue overlay after deleting the current snapshot",
     },
     UiStateDef {
         name: "narrow-long-context",
@@ -196,11 +166,8 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
     let mut view = SnapshotView {
         number: number.to_string(),
         snapshot_root: PathBuf::from(format!("/tmp/snapshot_review_ui/{number}")),
-        solved,
         kind: SnapshotKind::Game,
         in_memory: false,
-        approved: solved,
-        approved_auto: !solved,
         game_state_text: None,
         input_history_text: None,
         candidate: reference,
@@ -212,7 +179,6 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
         undo_stack: Vec::new(),
         approval,
         analysis: String::new(),
-        analysis_expanded: true,
         state_revision: 0,
     };
     refresh_view_document(&mut view);
@@ -303,14 +269,9 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         }
         "save-confirmation" => {
             let mut app = base_app(def.width, def.height, false);
-            let message = "saved #9001: 18-char note -> open/9001/".to_string();
+            let message = "saved #9001: 18-char note -> snapshots/9001".to_string();
             app.last_result = Some(message.clone());
             app.notify(message, MessageLevel::Success);
-            app
-        }
-        "queue-modal" => {
-            let mut app = base_app(def.width, def.height, true);
-            app.dispatch_command(keymap::Command::Queue);
             app
         }
         "quit-prompt" => {
@@ -325,9 +286,6 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         "no-diff-confused" => {
             let mut app = base_app(def.width, def.height, false);
             let view = app.current_mut();
-            view.solved = false;
-            view.approved = false;
-            view.approved_auto = true;
             view.approval = ApprovalInfo::default();
             refresh_view_document(view);
             app
@@ -386,36 +344,6 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             view.next_golden_region_number = 2;
             refresh_view_document(view);
             app.notify("removed region #1 (bad)", MessageLevel::Info);
-            app
-        }
-        "note-replace-confirm" => {
-            let mut app = base_app(def.width, def.height, false);
-            app.current_mut().has_persisted_note = true;
-            app.editor = TextBuffer::from_text("replacement snapshot note");
-            app.note_baseline.clear();
-            app.dispatch_command(keymap::Command::ReplaceSavedNote);
-            app
-        }
-        "note-delete-confirm" => {
-            let mut app = base_app(def.width, def.height, false);
-            app.current_mut().has_persisted_note = true;
-            app.dispatch_command(keymap::Command::ReplaceSavedNote);
-            app
-        }
-        "delete-snapshot-confirm" => {
-            let mut app = base_app(def.width, def.height, false);
-            app.editor = TextBuffer::from_text("unsaved draft");
-            app.note_baseline.clear();
-            app.dispatch_command(keymap::Command::DeleteSnapshot);
-            app
-        }
-        "queue-after-delete" => {
-            let mut app = base_app(def.width, def.height, true);
-            for view in &mut app.views {
-                view.in_memory = true;
-            }
-            app.delete_current_snapshot_confirmed();
-            app.dispatch_command(keymap::Command::Queue);
             app
         }
         "narrow-long-context" => {
@@ -923,10 +851,6 @@ mod tests {
         let saved = render_plain("save-confirmation").unwrap();
         assert!(saved.contains("saved #9001: 18-char note"));
 
-        let queue = render_plain("queue-modal").unwrap();
-        assert!(queue.contains("Review queue"));
-        assert!(queue.contains("9001") && queue.contains("9002"));
-
         let quit = render_plain("quit-prompt").unwrap();
         assert!(quit.contains("Quit with unsaved edits"));
         assert!(quit.contains("discard all & quit"));
@@ -939,31 +863,14 @@ mod tests {
 
         let confused = render_plain("no-diff-confused").unwrap();
         assert!(confused.contains("no visual difference"), "{confused}");
-        assert!(confused.contains("OPEN"), "{confused}");
 
         let long = render_plain("long-notes-no-regions").unwrap();
         assert!(long.contains("human notes"), "{long}");
         assert!(long.contains("Placeholder capture"), "{long}");
 
-        let replace = render_plain("note-replace-confirm").unwrap();
-        assert!(replace.contains("Replace saved note"), "{replace}");
-        assert!(replace.contains("y: replace saved note"), "{replace}");
-
-        let delete_note = render_plain("note-delete-confirm").unwrap();
-        assert!(delete_note.contains("Delete saved note"), "{delete_note}");
-        assert!(delete_note.contains("y: delete saved note"), "{delete_note}");
-
-        let delete_snapshot = render_plain("delete-snapshot-confirm").unwrap();
-        assert!(delete_snapshot.contains("Delete snapshot"), "{delete_snapshot}");
-        assert!(delete_snapshot.contains("Unsaved draft edits"), "{delete_snapshot}");
-
         let narrow_context = render_plain("narrow-long-context").unwrap();
         assert!(narrow_context.contains("human notes"), "{narrow_context}");
         assert!(narrow_context.contains("Placeholder capture"), "{narrow_context}");
-
-        let after_delete = render_plain("queue-after-delete").unwrap();
-        assert!(after_delete.contains("Review queue"), "{after_delete}");
-        assert!(after_delete.contains("deleted snapshot #9001"), "{after_delete}");
 
         let help = render_plain("help-panel").unwrap();
         assert!(help.contains("Help"), "{help}");

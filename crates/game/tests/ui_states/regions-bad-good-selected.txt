@@ -1,4 +1,4 @@
-Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | 60 changed]
+Snapshot 9001 [clean | ref=approved | 60 changed]
 approved                                                                        +human notes---------------------------+
 # *        . *  +       *        + * .        *   +      * #                    |                                      |
 #   *    .     +1:B   .   *     +  . *          *+         #                    |                                      |
@@ -20,7 +20,7 @@ current────────────────────────�
 #    *   +.     └──────────────┘    . *    +     *         #                    |                                      |
 #      *+         *  .   +   *    .     * +    .   *       #                    +--------------------------------------+
 diff g12 k48────────────────────────────────────────────────────────────────────+ queue (1/1) -------------------------+
-# *        . *  +       *        + * .        *   +      * #                    |>  9001 SOLVED current                |
+# *        . *  +       *        + * .        *   +      * #                    |>  9001 ok 1/1                        |
 #   *    .     +      .   *     +  . *          *+         #                    |                                      |
 #     *.      +  *  .       *  + .     *      . + *        #                    |                                      |
 #    .  *    +    XXXXXXXXXXXX+.         *  .  +    *    . #                    +--------------------------------------+
@@ -30,5 +30,5 @@ diff g12 k48──────────────────────�
 #    *   +.     * XXXXXXXXXXXX      . *    +     *         #                    |                                      |
 #      *+         *  .   +   *    .     * +    .   *       #                    +--------------------------------------+
  selected #1 bad [8,3,15,8]
- REGIONS FOCUS  j/k:select   x:delete   u:undo   PgUp/Dn:scroll   Tab:next pane   ^s:save & next   ?:help
+ REGIONS FOCUS  j/k:select   x:delete   ^z:undo   PgUp/Dn:scroll   Tab:next pane   ^s:save & next   ?:help
 

@@ -1,7 +1,6 @@
 //! Fixture discovery, archive validation, locking, and atomic persistence for
 //! `snapshot_review`. This is the only module that writes fixture files.
 
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use game::game::snapshot::debug;
@@ -170,53 +169,8 @@ pub(crate) fn is_snapshot_root(root: &Path) -> bool {
         || (is_self_snapshot(&snapshot_dir) && snapshot_dir.join("screen.txt").exists())
 }
 
-pub(crate) fn duplicate_snapshot_check(base: &Path) -> Result<(), String> {
-    if !base.is_dir() {
-        return Ok(());
-    }
-    let mut open = HashMap::new();
-    for entry in std::fs::read_dir(base).map_err(|error| error.to_string())? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if !path.is_dir() || path.file_name().and_then(|name| name.to_str()) == Some("solved") {
-            continue;
-        }
-        if is_snapshot_root(&path) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-            open.insert(name, path);
-        }
-    }
-    let mut solved = HashMap::new();
-    if let Ok(entries) = std::fs::read_dir(base.join("solved")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() || !is_snapshot_root(&path) {
-                continue;
-            }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-            solved.insert(name, path);
-        }
-    }
-    let mut duplicates: Vec<String> = open
-        .iter()
-        .filter_map(|(name, open_path)| {
-            solved.get(name).map(|solved_path| {
-                format!(
-                    "duplicate snapshot id {name}: both {} and {} exist",
-                    open_path.display(),
-                    solved_path.display()
-                )
-            })
-        })
-        .collect();
-    duplicates.sort();
-    if duplicates.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{}; resolve the duplicate manually before reviewing",
-            duplicates.join("; ")
-        ))
-    }
+pub(crate) fn duplicate_snapshot_check(_base: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 pub(crate) fn resolve_snapshot_root(target: &str, base: &Path) -> Result<PathBuf, String> {
@@ -225,24 +179,7 @@ pub(crate) fn resolve_snapshot_root(target: &str, base: &Path) -> Result<PathBuf
             "{:04}",
             target.parse::<u32>().map_err(|e| e.to_string())?
         );
-        let open = base.join(&number);
-        let solved = base.join("solved").join(&number);
-        let open_exists = is_snapshot_root(&open);
-        let solved_exists = is_snapshot_root(&solved);
-        if open_exists && solved_exists {
-            return Err(format!(
-                "duplicate snapshot id {number}: both {} and {} exist; resolve the duplicate manually before reviewing",
-                open.display(),
-                solved.display()
-            ));
-        }
-        if open_exists {
-            open
-        } else if solved_exists {
-            solved
-        } else {
-            open
-        }
+        base.join(&number)
     } else {
         let candidate = PathBuf::from(target);
         if candidate.is_absolute() {
@@ -266,23 +203,15 @@ pub(crate) fn resolve_snapshot_root(target: &str, base: &Path) -> Result<PathBuf
     Ok(path)
 }
 
-/// Every open capture under `base`, numerically sorted. `solved/` and
-/// non-capture entries are skipped.
+/// Every snapshot under `base`, sorted by directory name.
 pub(crate) fn discover_open_snapshots(base: &Path) -> Result<Vec<PathBuf>, String> {
     let base = base
         .canonicalize()
         .map_err(|error| format!("could not locate {}: {error}", base.display()))?;
-    duplicate_snapshot_check(&base)?;
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(&base).map_err(|error| error.to_string())? {
         let path = entry.map_err(|error| error.to_string())?.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if path.file_name().and_then(|name| name.to_str()) == Some("solved") {
-            continue;
-        }
-        if is_snapshot_root(&path) {
+        if path.is_dir() && is_snapshot_root(&path) {
             dirs.push(path);
         }
     }
@@ -411,11 +340,6 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         .and_then(|name| name.to_str())
         .map(str::to_owned)
         .unwrap_or_default();
-    let solved = snapshot_root
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .and_then(|name| name.to_str())
-        == Some("solved");
 
     let review_value = std::fs::read_to_string(snapshot_root.join("snapshot/review.json"))
         .ok()
@@ -497,14 +421,6 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         .map(|text| text.trim().is_empty())
         .unwrap_or(true);
     let has_persisted_note = !note_empty;
-    let review_approved = review_value
-        .as_ref()
-        .and_then(|v| v.get("approved"))
-        .and_then(|v| v.as_bool());
-    let approved = review_approved.unwrap_or_else(|| {
-        solved || (note_empty && golden_regions.is_empty())
-    });
-    let approved_auto = review_approved.is_none() && !solved;
     let game_state_text = std::fs::read_to_string(snapshot_dir.join("game_state.json")).ok();
     let input_history_text = std::fs::read_to_string(snapshot_dir.join("input_history.json")).ok();
     let review_max_region_number = review_value
@@ -528,11 +444,8 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
     let mut view = SnapshotView {
         number,
         snapshot_root: snapshot_root.to_path_buf(),
-        solved,
         kind,
         in_memory: false,
-        approved,
-        approved_auto,
         game_state_text,
         input_history_text,
         candidate,
@@ -544,7 +457,6 @@ pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
         undo_stack: Vec::new(),
         approval,
         analysis: String::new(),
-        analysis_expanded: true,
         state_revision: 0,
     };
     refresh_view_document(&mut view);
@@ -720,7 +632,6 @@ pub(crate) fn serialize_screen_buffer(buffer: &[Vec<Glyph>]) -> String {
 pub(crate) fn write_review_json(
     snapshot_root: &Path,
     kind: SnapshotKind,
-    approved: bool,
     regions: &[debug::GoldenRegion],
     max_region_number: u32,
 ) -> Result<(), String> {
@@ -729,7 +640,6 @@ pub(crate) fn write_review_json(
         .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     let body = serde_json::json!({
         "kind": kind.as_str(),
-        "approved": approved,
         "max_region_number": max_region_number,
         "regions": regions.iter().map(|r| r.json()).collect::<Vec<_>>(),
     });
@@ -745,8 +655,6 @@ pub(crate) struct SaveRequest<'a> {
     pub(crate) number: &'a str,
     pub(crate) kind: SnapshotKind,
     pub(crate) in_memory: bool,
-    pub(crate) approved: bool,
-    pub(crate) was_solved: bool,
     pub(crate) notes_changed: bool,
     pub(crate) trimmed_note: &'a str,
     pub(crate) regions: &'a [debug::GoldenRegion],
@@ -769,11 +677,7 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
     let regions = request.regions;
 
     if request.in_memory {
-        let target = if request.approved {
-            request.base.join("solved").join(request.number)
-        } else {
-            request.base.join(request.number)
-        };
+        let target = request.base.join(request.number);
         if target.exists() {
             return Err(format!("snapshot destination already exists: {}", target.display()));
         }
@@ -799,13 +703,7 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                     atomic_write(&temp.join("snapshot/input_history.json"), history)?;
                 }
             }
-            write_review_json(
-                &temp,
-                request.kind,
-                request.approved,
-                regions,
-                max_region_number,
-            )?;
+            write_review_json(&temp, request.kind, regions, max_region_number)?;
             atomic_write(
                 &temp.join("notes.md"),
                 if request.trimmed_note.trim().is_empty() {
@@ -814,7 +712,7 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
                     request.trimmed_note
                 },
             )?;
-            if request.approved && request.kind == SnapshotKind::Game {
+            if request.kind == SnapshotKind::Game {
                 // Approve inside the staged directory so one rename commits the
                 // complete snapshot and its archive/manifest together.
                 debug::approve_current_screen_with_regions(
@@ -855,27 +753,13 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
         return Ok(SaveCommit {
             outcome,
             final_root: target,
-            approval_committed: request.approved && request.kind == SnapshotKind::Game,
+            approval_committed: request.kind == SnapshotKind::Game,
         });
     }
 
-    // Existing on-disk snapshot: preflight the destination and roll back
-    // note/review/move writes if the approval step fails.
+    // Existing on-disk snapshot: roll back note/review writes if the approval
+    // step fails.
     let old_root = request.old_root;
-    let target_root = if request.approved != request.was_solved {
-        Some(if request.approved {
-            request.base.join("solved").join(request.number)
-        } else {
-            request.base.join(request.number)
-        })
-    } else {
-        None
-    };
-    if let Some(target) = &target_root {
-        if target.exists() {
-            return Err(format!("snapshot destination already exists: {}", target.display()));
-        }
-    }
     let note_path = snapshot_note_path(old_root).unwrap_or_else(|| old_root.join("notes.md"));
     let old_note = std::fs::read_to_string(&note_path).ok();
     let review_path = old_root.join("snapshot/review.json");
@@ -888,32 +772,12 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
     } else {
         save_note(old_root, request.number, request.trimmed_note)?
     };
-    let approval_committed = request.approved && request.kind == SnapshotKind::Game;
-    let mut moved = false;
+    let approval_committed = request.kind == SnapshotKind::Game;
     let commit = (|| -> Result<(), String> {
-        write_review_json(
-            old_root,
-            request.kind,
-            request.approved,
-            regions,
-            max_region_number,
-        )?;
-        if let Some(target) = &target_root {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-            }
-            std::fs::rename(old_root, target)
-                .map_err(|e| format!("could not move snapshot: {e}"))?;
-            moved = true;
-            if let Some(parent) = target.parent() {
-                let _ = sync_dir(parent);
-            }
-        }
-        let final_root = target_root.as_ref().map(PathBuf::as_path).unwrap_or(old_root);
+        write_review_json(old_root, request.kind, regions, max_region_number)?;
         if approval_committed {
             debug::approve_current_screen_with_regions(
-                &final_root.join("snapshot"),
+                &old_root.join("snapshot"),
                 request.reviewer,
                 "",
                 regions,
@@ -924,15 +788,6 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
     })();
     if let Err(error) = commit {
         let mut rollback_errors = Vec::new();
-        if moved {
-            if let Some(target) = &target_root {
-                if let Err(rollback) = std::fs::rename(target, old_root) {
-                    rollback_errors.push(format!("could not move snapshot back: {rollback}"));
-                } else if let Some(parent) = old_root.parent() {
-                    let _ = sync_dir(parent);
-                }
-            }
-        }
         if let Some(contents) = &old_note {
             if let Err(rollback) = atomic_write(&note_path, contents) {
                 rollback_errors.push(format!("could not restore notes: {rollback}"));
@@ -961,7 +816,7 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
         }
         return Err(format!("{error}; rollback: {}", rollback_errors.join("; ")));
     }
-    let final_root = target_root.unwrap_or_else(|| old_root.to_path_buf());
+    let final_root = old_root.to_path_buf();
     let outcome = match outcome {
         NoteOutcome::Saved { number, chars, .. } => NoteOutcome::Saved {
             number,
@@ -1008,104 +863,3 @@ pub(crate) fn save_note(snapshot_root: &Path, number: &str, text: &str) -> Resul
     })
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum SavedNoteOutcome {
-    Replaced { chars: usize },
-    Deleted,
-}
-
-impl std::fmt::Display for SavedNoteOutcome {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SavedNoteOutcome::Replaced { chars } => {
-                write!(f, "replaced saved note ({chars} chars)")
-            }
-            SavedNoteOutcome::Deleted => write!(f, "deleted saved note"),
-        }
-    }
-}
-
-/// Replace or delete the persisted snapshot note using the same lock/atomic
-/// write rules as save/approval. An empty draft deletes the saved note.
-pub(crate) fn replace_or_delete_saved_note(
-    base: &Path,
-    snapshot_root: &Path,
-    draft: &str,
-) -> Result<SavedNoteOutcome, String> {
-    let _lock = SnapshotLock::acquire(base)?;
-    let trimmed = draft.trim_end();
-    let path = snapshot_note_path(snapshot_root).unwrap_or_else(|| snapshot_root.join("notes.md"));
-    if trimmed.trim().is_empty() {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {
-                if let Some(parent) = path.parent() {
-                    sync_dir(parent)?;
-                }
-                Ok(SavedNoteOutcome::Deleted)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(SavedNoteOutcome::Deleted)
-            }
-            Err(error) => Err(format!("could not delete {}: {error}", path.display())),
-        }
-    } else {
-        atomic_write(&path, &(trimmed.to_string() + "\n"))?;
-        Ok(SavedNoteOutcome::Replaced {
-            chars: trimmed.chars().count(),
-        })
-    }
-}
-
-/// Delete a snapshot directory through the same lock as save/approval. The
-/// fixture is first renamed to a staging path in its parent so a failed
-/// recursive delete can be rolled back without leaving a half-removed fixture.
-pub(crate) fn delete_snapshot(base: &Path, snapshot_root: &Path) -> Result<(), String> {
-    let _lock = SnapshotLock::acquire(base)?;
-    let canonical_base = base
-        .canonicalize()
-        .map_err(|error| format!("could not locate {}: {error}", base.display()))?;
-    let canonical_root = snapshot_root
-        .canonicalize()
-        .map_err(|error| format!("could not locate {}: {error}", snapshot_root.display()))?;
-    let allowed_open = canonical_root.parent() == Some(canonical_base.as_path());
-    let allowed_solved =
-        canonical_root.parent().and_then(Path::parent) == Some(canonical_base.as_path());
-    if !allowed_open && !allowed_solved {
-        return Err(format!(
-            "refusing to delete snapshot outside {}: {}",
-            canonical_base.display(),
-            snapshot_root.display()
-        ));
-    }
-    let parent = canonical_root
-        .parent()
-        .ok_or_else(|| "snapshot directory has no parent".to_string())?;
-    let name = canonical_root
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("snapshot");
-    let staging = parent.join(format!(
-        ".deleting-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    ));
-    std::fs::rename(&canonical_root, &staging)
-        .map_err(|error| format!("could not remove snapshot {}: {error}", snapshot_root.display()))?;
-    let _ = sync_dir(parent);
-    if let Err(error) = std::fs::remove_dir_all(&staging) {
-        let restore = std::fs::rename(&staging, &canonical_root);
-        let _ = sync_dir(parent);
-        return Err(match restore {
-            Ok(()) => format!("could not delete snapshot {}: {error}", snapshot_root.display()),
-            Err(rollback) => format!(
-                "could not delete snapshot {}: {error}; could not restore fixture: {rollback}",
-                snapshot_root.display()
-            ),
-        });
-    }
-    let _ = sync_dir(parent);
-    Ok(())
-}

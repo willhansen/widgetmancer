@@ -61,5 +61,10 @@ character halves it covers and compare against the owning visibility mask(s):
   complement of that target mask (0056 pillar self-shadow), verified with
   `maps/occlusion-edge-cases.json` and
   `occlusion_edge_cases_map_pillar_wall_does_not_cover_visible_floor_half`.
+- R2 (2026-12-31): direct (depth-0) columns in mixed cells now draw exposed
+  walls into direct-owned void when all layers of the source cell are painted
+  terrain; portal-void competing layers still suppress (0009). Fills the
+  missing direct side in 0029 and adds pure wall cells to seven solved
+  fixtures.
 - Remaining: cross-frame missing side (0022/0024) and wall-over-void (0027)
   still need the full projected-coverage/occlusion decision.

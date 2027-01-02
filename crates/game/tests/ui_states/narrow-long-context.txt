@@ -1,24 +1,24 @@
-Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | matches]
+Snapshot 9001 [clean | ref=approved | matches]
 approved = current                                    +human notes [editing]---+
-######################################################|Placeholder capture rati|
-*        . *  +       *        + * .        *   +     |onale line 80: the image|
-  *    .     +      .   *     +  . *          *+      | looks fine, but this ex|
-    *.      +  *  .       *  + .     *      . + *     |plains why it was saved.|
-   .  *    +    .*          +.         *  .  +    *   |                        |
- .      * +   .    *       +  *         .*  +       *.+------------------------+
-         +* .        *   .+     *     .    +       .  + regions (0) -----------+
- *      + . *          * +        * .     +  *   .    |(no regions)            |
-   *   +.     *      .  +*        . *    +     *      |                        |
-     *+         *  .   +   *    .     * +    .   *    +------------------------+
-    .+ *         .*   +      *.        +*  .       *  + queue (1/1) -----------+
-  . +    *     .    *+      .  *      +  .*          *|>  9001 SOLVED current  |
-*  +       * .      + *   .      *   + .    *       . |                        |
-  +        . *     +    *          *+.        *   .  ++------------------------+
- +  *    .     *  +   .   *        + *          *   + + llm notes (not human) -+
-+     *.         +  .       *    .+    *      .   *+  |(no llm notes)          |
-     .  *       + .*          *. +       *  .     + * |                        |
-######################################################+------------------------+
+######################################################|↵                       |
+*        . *  +       *        + * .        *   +     |Placeholder capture rati|
+  *    .     +      .   *     +  . *          *+      |onale line 80: the image|
+    *.      +  *  .       *  + .     *      . + *     | looks fine, but this ex|
+   .  *    +    .*          +.         *  .  +    *   |plains why it was saved.|
+ .      * +   .    *       +  *         .*  +       *.|                        |
+         +* .        *   .+     *     .    +       .  +------------------------+
+ *      + . *          * +        * .     +  *   .    + regions (0) -----------+
+   *   +.     *      .  +*        . *    +     *      |(no regions)            |
+     *+         *  .   +   *    .     * +    .   *    |                        |
+    .+ *         .*   +      *.        +*  .       *  +------------------------+
+  . +    *     .    *+      .  *      +  .*          *+ queue (1/1) -----------+
+*  +       * .      + *   .      *   + .    *       . |>  9001 ok 0/0          |
+  +        . *     +    *          *+.        *   .  +|                        |
+ +  *    .     *  +   .   *        + *          *   + +------------------------+
++     *.         +  .       *    .+    *      .   *+  + llm notes (not human) -+
+     .  *       + .*          *. +       *  .     + * |(no llm notes)          |
+######################################################|                        |
+                                                      +------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next
- ^e:replace/delete note   ^d:revert   ?:help
-
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^z:undo
+ ^d:revert   ?:help

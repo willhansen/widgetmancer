@@ -1,24 +1,24 @@
-Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | matches]
+Snapshot 9001 [clean | ref=approved | matches]
 approved = current                                    +human notes-------------+
 ######################################################|                        |
 *        . *  +       *        + * .        *   +     |                        |
   *    .     +      .   *     +  . *          *+      |                        |
     *.      +  *  .       *  + .     *      . + *     |                        |
    .  *    +    .*          +.         *  .  +    *   |                        |
- .      * +   .    *       +  *         .*  +       *.+------------------------+
-         +* .        *   .+     *     .    +       .  + regions (0) -----------+
- *      + . *          * +        * .     +  *   .    |(no regions)            |
-   *   +.     *      .  +*        . *    +     *      |                        |
-     *+         *  .   +   *    .     * +    .   *    +------------------------+
-    .+ *         .*   +      *.        +*  .       *  + queue (1/1) -----------+
-  . +    *     .    *+      .  *      +  .*          *|>  9001 SOLVED current  |
-*  +       * .      + *   .      *   + .    *       . |                        |
-  +        . *     +    *          *+.        *   .  ++------------------------+
- +  *    .     *  +   .   *        + *          *   + + llm notes (not human) -+
-+     *.         +  .       *    .+    *      .   *+  |(no llm notes)          |
-     .  *       + .*          *. +       *  .     + * |                        |
-######################################################+------------------------+
+ .      * +   .    *       +  *         .*  +       *.|                        |
+         +* .        *   .+     *     .    +       .  +------------------------+
+ *      + . *          * +        * .     +  *   .    + regions (0) -----------+
+   *   +.     *      .  +*        . *    +     *      |(no regions)            |
+     *+         *  .   +   *    .     * +    .   *    |                        |
+    .+ *         .*   +      *.        +*  .       *  +------------------------+
+  . +    *     .    *+      .  *      +  .*          *+ queue (1/1) -----------+
+*  +       * .      + *   .      *   + .    *       . |>  9001 ok 0/0          |
+  +        . *     +    *          *+.        *   .  +|                        |
+ +  *    .     *  +   .   *        + *          *   + +------------------------+
++     *.         +  .       *    .+    *      .   *+  + llm notes (not human) -+
+     .  *       + .*          *. +       *  .     + * |(no llm notes)          |
+######################################################|                        |
+                                                      +------------------------+
  no visual difference — type notes, drag regions, ^s save, ? help
  IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind
- x:delete region   [/]:select   u:undo   a:flag   m:overlay   Tab:next pane
- ^s:save & next   ?:help
+ x:delete region   ^z:undo   m:overlay   Tab:next pane   ^s:save & next   ?:help

@@ -3647,6 +3647,47 @@
     }
 
     #[test]
+    fn mixed_cell_direct_column_keeps_its_wall_over_direct_void() {
+        // Issue 0029: the direct column at abs(2,8) has a partially visible
+        // top in a mixed cell whose resolved layer is the portal view. Its
+        // exposed side still projects into direct-owned void below the top;
+        // skipping walls for every non-resolved layer left a black hole there.
+        let mut game = Game::new(24, 17, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut game, Some("cubes"));
+        game.place_player_with_direction(point2(8, 7), STEP_RIGHT);
+        game.rotate_view(3);
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let cell = screen.world_square_to_screen_buffer_square(point2(0, 8));
+        let glyphs = screen.get_glyphs_at_screen_square(cell);
+        assert_eq!(
+            glyphs[0].character, '▒',
+            "direct cube wall below the mixed top cell should be drawn: {glyphs:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_cell_direct_column_with_void_portal_layer_keeps_wall_hidden() {
+        // Issue 0009: when the competing portal layer in the source cell is
+        // itself void, the cell is an aperture onto empty space; the direct
+        // column's side must not show through it onto the direct void below.
+        let mut game = Game::new(120, 50, LogicalTime::ZERO);
+        crate::set_up_map_by_name(&mut game, Some("cubes"));
+        game.place_player_with_direction(point2(5, 18), STEP_LEFT);
+        game.rotate_view(3);
+        game.draw_headless_now();
+
+        let screen = &game.graphics().screen;
+        let cell = screen.world_square_to_screen_buffer_square(point2(13, 27));
+        let glyphs = screen.get_glyphs_at_screen_square(cell);
+        assert_ne!(
+            glyphs[0].character, '▒',
+            "cube side must not paint through a portal-void aperture: {glyphs:?}"
+        );
+    }
+
+    #[test]
     fn mixed_portal_edge_cells_composite_direct_wall_over_portal_view() {
         // Issue 0033 region 2: on the giant staircase, the top step's south
         // wall projects down into rows where the portal view overlays some

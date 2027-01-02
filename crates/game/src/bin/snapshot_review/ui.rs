@@ -7,16 +7,14 @@ use rgb::RGB8;
 use game::review_ui::Rect;
 use terminal_rendering::glyph::Glyph;
 
-use crate::model::{SnapshotMetrics, SnapshotView};
+use crate::model::SnapshotMetrics;
 
 pub(crate) struct TitleData<'a> {
     pub(crate) term_width: u16,
     pub(crate) position: Option<(usize, usize)>,
     pub(crate) number: &'a str,
-    pub(crate) solved: bool,
     pub(crate) dirty_note: bool,
     pub(crate) dirty_regions: bool,
-    pub(crate) approved_flag: bool,
     pub(crate) reference_label: &'a str,
     pub(crate) metrics: &'a SnapshotMetrics,
 }
@@ -45,9 +43,7 @@ pub(crate) fn title_text(data: &TitleData<'_>) -> String {
         format!("{total} changed")
     };
     let segments = [
-        if data.solved { "SOLVED".to_string() } else { "OPEN".to_string() },
         dirty,
-        format!("flag:{}", data.approved_flag),
         format!("ref={}", data.reference_label),
         change,
     ];
@@ -67,35 +63,6 @@ pub(crate) fn title_text(data: &TitleData<'_>) -> String {
         title.push('…');
     }
     title
-}
-
-pub(crate) fn queue_entry_line(
-    view: &SnapshotView,
-    metrics: &SnapshotMetrics,
-    position: usize,
-    is_current: bool,
-    is_reviewed: bool,
-    note_dirty: bool,
-) -> String {
-    let marker = if is_current { ">" } else { " " };
-    let reviewed = if is_reviewed { "*" } else { " " };
-    let dirty = if view.regions_dirty() || note_dirty {
-        " DIRTY"
-    } else {
-        ""
-    };
-    let reference = view.primary_reference();
-    format!(
-        "{marker}{reviewed} {:>4} {} {} ref={} archive={} diff={} regions={}{}",
-        position + 1,
-        view.number,
-        if view.solved { "SOLVED" } else { "OPEN  " },
-        reference.label(),
-        view.approval.state.short_label(),
-        metrics.breakdown.total(),
-        metrics.bad,
-        dirty
-    )
 }
 
 pub(crate) fn modal_width(term_width: u16, desired_width: u16) -> u16 {

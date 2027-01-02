@@ -67,6 +67,15 @@ polarities at once.
    pair with both contents clipped to their half-planes, commit to per-character
    compositing if one glyph cannot carry both. Verify against the 0029 minimized
    repro first, then re-bless the `cubes` fixtures.
+
+## Progress (2026-12-31)
+
+- R1 already preserved complementary top colors; the remaining 0029 missing
+  wall is the exposed side of the direct column at `abs(2,8)`, whose mixed top
+  cell resolves to the portal layer. Non-resolved depth-0 columns now draw
+  their walls when every layer at the source cell is painted terrain; the wall
+  appears at screen `(4,16)` below the flagged region. Cross-frame portal walls
+  (0022/0024) and the 0027 wall-over-void case remain open.
 2. **Class B** — occlusion model for the forward pass (ROADMAP 17): decide each
    wall voxel's screen cell from the wall's own geometry (is any part of it
    visible along that ray?), not from the destination cell's resolved frame.

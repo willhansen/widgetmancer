@@ -906,16 +906,31 @@ impl Graphics {
                 .portal_rotation_from_relative_to_absolute()
                 .rotate_vector(toward_camera);
             let material = terrain.material_at(square);
-            // Walls stay on the resolved layer; the supplemental pass restores
-            // direct-frame walls hidden by altitude-shifted portal views.
+            // Walls normally follow the resolved layer; the supplemental pass
+            // restores direct-frame walls hidden by altitude-shifted portal
+            // views. A direct column in a mixed cell whose other layers are
+            // all painted terrain still has an exposed side projecting below
+            // its top into direct-owned void (issue 0029), even though the
+            // portal layer resolves the cell. When a competing layer is void,
+            // the cell is a portal aperture onto empty space and the wall must
+            // stay hidden instead of showing through it (issue 0009).
             let resolved_layer = is_resolved_layer(&visibility);
+            let mixed_cell_layers_all_painted = field_of_view
+                .cell_visibility_plan(visibility.relative_square())
+                .layers()
+                .iter()
+                .all(|layer| self.draw_buffer.contains_key(&layer.absolute_square()));
+            let draw_this_columns_walls = resolved_layer
+                || (visibility.portal_depth() == 0 && mixed_cell_layers_all_painted);
 
             for z in (FLOOR_LAYER_Z..=top_voxel).rev() {
                 if !terrain.is_solid_at(square.x, square.y, z) {
                     continue;
                 }
                 let neighbor = square + toward_camera_abs;
-                if resolved_layer && !terrain.is_solid_at(neighbor.x, neighbor.y, z) {
+                if draw_this_columns_walls
+                    && !terrain.is_solid_at(neighbor.x, neighbor.y, z)
+                {
                     let wall_square = apparent_cell + vec2(0, -(z - frame_altitude));
                     // The wall is written up to `camera_altitude - z` rows below
                     // the column's (occlusion-checked) top cell, so its own cell

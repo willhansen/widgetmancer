@@ -25,6 +25,7 @@ use std::io::{stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use rgb::RGB8;
 use termion::cursor::Goto;
@@ -71,6 +72,7 @@ struct CliOptions {
     targets: Vec<String>,
     all: bool,
     fresh: bool,
+    filter: QueueFilter,
 }
 
 enum ParsedCli {
@@ -86,6 +88,7 @@ fn parse_args(args: &[String]) -> Result<ParsedCli, ()> {
         targets: Vec::new(),
         all: false,
         fresh: false,
+        filter: QueueFilter::All,
     };
     let mut i = usize::from(golden);
     while i < args.len() {
@@ -99,6 +102,16 @@ fn parse_args(args: &[String]) -> Result<ParsedCli, ()> {
                 options.base = PathBuf::from(value);
             }
             "--fresh" => options.fresh = true,
+            "--filter" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(());
+                };
+                let Some(filter) = QueueFilter::parse(value) else {
+                    return Err(());
+                };
+                options.filter = filter;
+            }
             "--all" if !golden => options.all = true,
             "--all" => return Err(()),
             other if other.starts_with("--") => return Err(()),
@@ -159,35 +172,33 @@ fn main() -> std::process::ExitCode {
 
 fn run_review(options: CliOptions) -> Result<Vec<NoteOutcome>, String> {
     duplicate_snapshot_check(&options.base)?;
-    let snapshot_roots = match options.mode {
-        ReviewMode::Golden => {
-            let dirs = debug::all_solved_snapshot_dirs_in(&options.base)?;
-            let roots: Vec<PathBuf> = dirs
-                .iter()
-                .filter_map(|snapshot| snapshot.parent().map(Path::to_path_buf))
-                .collect();
-            if roots.is_empty() {
-                return Err("no solved golden snapshots found".to_string());
-            }
-            roots
+    let snapshot_roots = if options.mode == ReviewMode::Golden
+        || options.all
+        || options.targets.is_empty()
+    {
+        let roots = discover_open_snapshots(&options.base)?;
+        if roots.is_empty() {
+            return Err("no snapshots to review".to_string());
         }
-        ReviewMode::Open => {
-            let roots = if options.all || options.targets.is_empty() {
-                discover_open_snapshots(&options.base)?
-            } else {
-                options
-                    .targets
-                    .iter()
-                    .map(|target| resolve_snapshot_root(target, &options.base))
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if roots.is_empty() {
-                return Err("no open snapshots to review".to_string());
-            }
-            roots
-        }
+        roots
+    } else {
+        options
+            .targets
+            .iter()
+            .map(|target| resolve_snapshot_root(target, &options.base))
+            .collect::<Result<Vec<_>, _>>()?
     };
     let views = load_views(&snapshot_roots)?;
+    let views: Vec<SnapshotView> = views
+        .into_iter()
+        .filter(|view| options.filter.matches(view, false))
+        .collect();
+    if views.is_empty() {
+        return Err(format!(
+            "no snapshots match filter '{}'",
+            options.filter.label()
+        ));
+    }
     let mut app =
         ReviewApp::new_with_mode(views, options.mode, Some(options.base.clone()), options.fresh);
     run_tui(&mut app)
@@ -247,23 +258,6 @@ enum Gesture {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ConfirmPrompt {
-    DeleteSnapshot,
-    ReplaceSavedNote { delete: bool },
-}
-
-#[derive(Clone)]
-struct QueueModal {
-    filter: QueueFilter,
-    selected: usize,
-    jump: TextBuffer,
-    searching: bool,
-    /// Queue entry lines computed once when the overlay opens; filters and
-    /// selection change no snapshot state.
-    lines: Vec<String>,
-}
-
 #[derive(Clone, Copy)]
 struct PaneGeometry {
     origin: (u16, u16),
@@ -289,6 +283,7 @@ struct ReviewApp {
     regions_scroll: usize,
     queue_scroll: usize,
     llm_scroll: usize,
+    last_note_undo: Option<Instant>,
     alternate_reference: bool,
     sessions: Vec<SessionState>,
     message: Option<String>,
@@ -307,13 +302,11 @@ struct ReviewApp {
     create_good: bool,
     pan: (i32, i32),
     quit_prompt: bool,
-    confirm_prompt: Option<ConfirmPrompt>,
     sidebar_width: Option<u16>,
     sidebar_expanded: Focus,
     sidebar_resizing: bool,
     help_open: bool,
     help_scroll: usize,
-    queue_overlay: Option<QueueModal>,
     reviewed: Vec<bool>,
     state_path: Option<PathBuf>,
     base_dir: Option<PathBuf>,
@@ -366,6 +359,7 @@ impl ReviewApp {
             regions_scroll: 0,
             queue_scroll: 0,
             llm_scroll: 0,
+            last_note_undo: None,
             alternate_reference: false,
             sessions,
             message: None,
@@ -382,13 +376,11 @@ impl ReviewApp {
             create_good: false,
             pan: (0, 0),
             quit_prompt: false,
-            confirm_prompt: None,
             sidebar_width: None,
             sidebar_expanded: Focus::Editor,
             sidebar_resizing: false,
             help_open: false,
             help_scroll: 0,
-            queue_overlay: None,
             reviewed: vec![false; session_count],
             state_path,
             base_dir: base,
@@ -554,6 +546,7 @@ impl ReviewApp {
     }
 
     fn discard_current_edits(&mut self) {
+        self.last_note_undo = None;
         let view = &mut self.views[self.index];
         view.golden_regions = view.golden_regions_baseline.clone();
         view.undo_stack.clear();
@@ -568,6 +561,7 @@ impl ReviewApp {
     }
 
     fn discard_all_edits(&mut self) {
+        self.last_note_undo = None;
         for view in &mut self.views {
             view.golden_regions = view.golden_regions_baseline.clone();
             view.undo_stack.clear();
@@ -590,26 +584,20 @@ impl ReviewApp {
         if let Some(base) = &self.base_dir {
             return base.clone();
         }
-        let root = &self.current().snapshot_root;
-        if root.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("solved") {
-            root.parent()
-                .and_then(|p| p.parent())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| root.parent().map(Path::to_path_buf).unwrap_or_default())
-        } else {
-            root.parent().map(Path::to_path_buf).unwrap_or_default()
-        }
+        self.current()
+            .snapshot_root
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
     }
 
     fn allocate_snapshot_number(&self) -> String {
         let mut max = 0u32;
         let base = self.snapshot_base_dir();
-        for dir in [base.clone(), base.join("solved")] {
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    if let Some(n) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) {
-                        max = max.max(n);
-                    }
+        if let Ok(entries) = std::fs::read_dir(&base) {
+            for entry in entries.flatten() {
+                if let Some(n) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) {
+                    max = max.max(n);
                 }
             }
         }
@@ -619,29 +607,6 @@ impl ReviewApp {
             }
         }
         format!("{:04}", max + 1)
-    }
-
-    fn current_has_note(&self) -> bool {
-        !self.editor.text().trim().is_empty() || self.current().has_persisted_note
-    }
-
-    fn current_approved(&self) -> bool {
-        let view = self.current();
-        if view.approved_auto {
-            view.golden_regions.is_empty() && !self.current_has_note()
-        } else {
-            view.approved
-        }
-    }
-
-    fn sync_auto_approved(&mut self) {
-        if self.views.is_empty() {
-            return;
-        }
-        let approved = self.current_approved();
-        if self.current().approved_auto {
-            self.current_mut().approved = approved;
-        }
     }
 
     fn insert_new_snapshot(&mut self, view: SnapshotView) {
@@ -683,11 +648,8 @@ impl ReviewApp {
         let mut view = SnapshotView {
             number,
             snapshot_root: root,
-            solved: false,
             kind: SnapshotKind::Game,
             in_memory: true,
-            approved: false,
-            approved_auto: true,
             game_state_text,
             input_history_text,
             candidate: after.clone(),
@@ -699,7 +661,6 @@ impl ReviewApp {
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
-            analysis_expanded: true,
             state_revision: 0,
         };
         refresh_view_document(&mut view);
@@ -727,11 +688,8 @@ impl ReviewApp {
         let mut view = SnapshotView {
             number,
             snapshot_root: root,
-            solved: false,
             kind: SnapshotKind::SelfSnapshot,
             in_memory: true,
-            approved: false,
-            approved_auto: true,
             game_state_text: None,
             input_history_text: None,
             candidate: buffer.clone(),
@@ -743,7 +701,6 @@ impl ReviewApp {
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
-            analysis_expanded: true,
             state_revision: 0,
         };
         refresh_view_document(&mut view);
@@ -756,26 +713,8 @@ impl ReviewApp {
         Action::Redraw
     }
 
-    fn toggle_approved(&mut self) -> Action {
-        let new = !self.current_approved();
-        let view = self.current_mut();
-        view.approved = new;
-        view.approved_auto = false;
-        self.refresh_current_document();
-        self.notify(
-            format!(
-                "approved flag set to {}; ^s {}",
-                new,
-                if new { "saves/moves to snapshots/solved/" } else { "saves under snapshots/" }
-            ),
-            MessageLevel::Info,
-        );
-        Action::Redraw
-    }
-
     fn save_current_snapshot(&mut self) -> Result<NoteOutcome, String> {
         let idx = self.index;
-        let approved = self.current_approved();
         let number = self.current().number.clone();
         let kind = self.current().kind;
         let in_memory = self.current().in_memory;
@@ -790,7 +729,6 @@ impl ReviewApp {
             .unwrap_or_else(|_| "human".to_string());
         let next_region_number = self.current().next_golden_region_number;
         let old_root = self.current().snapshot_root.clone();
-        let was_solved = self.current().solved;
         let game_state_text = self.current().game_state_text.clone();
         let input_history_text = self.current().input_history_text.clone();
         let commit = save_snapshot(&SaveRequest {
@@ -799,8 +737,6 @@ impl ReviewApp {
             number: &number,
             kind,
             in_memory,
-            approved,
-            was_solved,
             notes_changed,
             trimmed_note: trimmed,
             regions: &regions,
@@ -814,9 +750,6 @@ impl ReviewApp {
             let view = &mut self.views[idx];
             view.snapshot_root = commit.final_root.clone();
             view.in_memory = false;
-            view.solved = approved;
-            view.approved = approved;
-            view.approved_auto = false;
             view.has_persisted_note = if in_memory {
                 !trimmed.trim().is_empty()
             } else {
@@ -824,9 +757,6 @@ impl ReviewApp {
             };
             view.golden_regions_baseline = regions.clone();
             view.undo_stack.clear();
-            if approved != was_solved && !commit.approval_committed {
-                view.approval = ApprovalInfo::default();
-            }
         }
         if commit.approval_committed {
             self.refresh_after_approval()?;
@@ -845,96 +775,9 @@ impl ReviewApp {
                 s.note_tail_cursor = false;
             }
         }
+        self.last_note_undo = None;
         self.refresh_current_document();
         Ok(commit.outcome)
-    }
-
-    fn apply_saved_note(&mut self, delete: bool) -> Action {
-        let base = self.snapshot_base_dir();
-        let root = self.current().snapshot_root.clone();
-        let draft = if delete {
-            String::new()
-        } else {
-            self.editor.text()
-        };
-        let result = replace_or_delete_saved_note(&base, &root, &draft);
-        match result {
-            Ok(outcome) => {
-                let replaced = matches!(outcome, SavedNoteOutcome::Replaced { .. });
-                {
-                    let view = self.current_mut();
-                    view.has_persisted_note = replaced;
-                }
-                if replaced {
-                    let baseline = format!("{}\n", self.editor.text().trim_end());
-                    self.editor = TextBuffer::from_text(&baseline);
-                    self.note_baseline = baseline.clone();
-                    self.notes_tail_cursor = false;
-                    if let Some(session) = self.sessions.get_mut(self.index) {
-                        session.note = self.editor.clone();
-                        session.note_baseline = baseline;
-                        session.note_tail_cursor = false;
-                    }
-                } else {
-                    self.editor = TextBuffer::new();
-                    self.note_baseline.clear();
-                    self.notes_tail_cursor = false;
-                    if let Some(session) = self.sessions.get_mut(self.index) {
-                        session.note = TextBuffer::new();
-                        session.note_baseline.clear();
-                        session.note_tail_cursor = false;
-                    }
-                }
-                self.refresh_current_document();
-                self.notify(
-                    format!("{} for #{}", outcome, self.current().number),
-                    MessageLevel::Success,
-                );
-                Action::Redraw
-            }
-            Err(error) => {
-                self.notify(format!("note update failed: {error}"), MessageLevel::Error);
-                Action::Redraw
-            }
-        }
-    }
-
-    fn delete_current_snapshot_confirmed(&mut self) -> Action {
-        let number = self.current().number.clone();
-        let in_memory = self.current().in_memory;
-        if !in_memory {
-            let base = self.snapshot_base_dir();
-            let root = self.current().snapshot_root.clone();
-            if let Err(error) = delete_snapshot(&base, &root) {
-                self.notify(format!("delete failed: {error}"), MessageLevel::Error);
-                return Action::Redraw;
-            }
-        }
-        self.views.remove(self.index);
-        self.sessions.remove(self.index);
-        self.reviewed.remove(self.index);
-        if self.views.is_empty() {
-            self.last_result = None;
-            return Action::Cancel;
-        }
-        if self.index >= self.views.len() {
-            self.index = self.views.len() - 1;
-        }
-        self.load_session();
-        self.reset_transient_state();
-        self.last_result = None;
-        if let Err(error) = self.save_state() {
-            self.notify(
-                format!("deleted #{number}; could not save queue state: {error}"),
-                MessageLevel::Warning,
-            );
-        } else {
-            self.notify(
-                format!("deleted snapshot #{number}; {} remaining", self.views.len()),
-                MessageLevel::Info,
-            );
-        }
-        Action::Redraw
     }
 
     fn reset_transient_state(&mut self) {
@@ -943,11 +786,9 @@ impl ReviewApp {
         self.gesture = None;
         self.after_pane = None;
         self.quit_prompt = false;
-        self.confirm_prompt = None;
         self.help_open = false;
         self.help_scroll = 0;
         self.sidebar_resizing = false;
-        self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
     }
@@ -1013,6 +854,7 @@ impl ReviewApp {
             )
             .saturating_add(1);
         view.undo_stack.clear();
+        self.last_note_undo = None;
         refresh_view_document(view);
         self.alternate_reference = false;
         self.selected_golden_region = None;
@@ -1245,22 +1087,55 @@ impl ReviewApp {
 
     fn push_region_undo(&mut self) {
         let snapshot = self.current().golden_regions.clone();
+        self.last_note_undo = None;
         let stack = &mut self.current_mut().undo_stack;
-        stack.push(snapshot);
+        stack.push(UndoAction::Regions(snapshot));
         if stack.len() > 32 {
             stack.remove(0);
         }
     }
 
-    fn undo_region_edit(&mut self) -> Action {
+    fn push_note_undo(&mut self, before: TextBuffer) {
+        let now = Instant::now();
+        let coalesce = self
+            .last_note_undo
+            .is_some_and(|previous| now.duration_since(previous) <= Duration::from_secs(1))
+            && matches!(
+                self.current().undo_stack.last(),
+                Some(UndoAction::Note(_))
+            );
+        if !coalesce {
+            let stack = &mut self.current_mut().undo_stack;
+            stack.push(UndoAction::Note(before));
+            if stack.len() > 32 {
+                stack.remove(0);
+            }
+        }
+        self.last_note_undo = Some(now);
+    }
+
+    fn undo_last_action(&mut self) -> Action {
         let Some(previous) = self.current_mut().undo_stack.pop() else {
             self.notify("nothing to undo", MessageLevel::Info);
             return Action::Redraw;
         };
-        self.current_mut().golden_regions = previous;
-        self.selected_golden_region = None;
-        self.refresh_current_document();
-        self.notify("undid region edit", MessageLevel::Info);
+        self.last_note_undo = None;
+        match previous {
+            UndoAction::Regions(regions) => {
+                self.current_mut().golden_regions = regions;
+                self.selected_golden_region = None;
+                self.refresh_current_document();
+                self.notify("undid region edit", MessageLevel::Info);
+            }
+            UndoAction::Note(buffer) => {
+                self.editor = buffer;
+                self.notes_tail_cursor = false;
+                if let Some(session) = self.sessions.get_mut(self.index) {
+                    session.note = self.editor.clone();
+                }
+                self.notify("undid note edit", MessageLevel::Info);
+            }
+        }
         Action::Redraw
     }
 
@@ -1577,29 +1452,11 @@ impl ReviewApp {
         );
     }
 
-    fn queue_filtered_indices(&self, filter: QueueFilter) -> Vec<usize> {
-        self.views
-            .iter()
-            .enumerate()
-            .filter(|(index, view)| match filter {
-                QueueFilter::All => true,
-                QueueFilter::ReviewNeeded => {
-                    !matches!(view.approval.state, ApprovalState::Approved { .. })
-                }
-                QueueFilter::Dirty => {
-                    view.regions_dirty()
-                        || self
-                            .sessions
-                            .get(*index)
-                            .is_some_and(|session| session.note.text() != session.note_baseline)
-                        || (*index == self.index && self.note_dirty())
-                }
-                QueueFilter::Approved => {
-                    matches!(view.approval.state, ApprovalState::Approved { .. })
-                }
-            })
-            .map(|(index, _)| index)
-            .collect()
+    fn note_dirty_for_index(&self, index: usize) -> bool {
+        self.sessions
+            .get(index)
+            .is_some_and(|session| session.note.text() != session.note_baseline)
+            || (index == self.index && self.note_dirty())
     }
 
     fn jump_to(&mut self, index: usize) {
@@ -1616,11 +1473,9 @@ impl ReviewApp {
         self.message = None;
         self.message_level = MessageLevel::Info;
         self.quit_prompt = false;
-        self.confirm_prompt = None;
         self.help_open = false;
         self.help_scroll = 0;
         self.sidebar_resizing = false;
-        self.queue_overlay = None;
         self.last.clear();
         self.dirty = true;
         if let Err(error) = self.save_state() {
@@ -1628,113 +1483,33 @@ impl ReviewApp {
         }
     }
 
-    fn handle_queue_event(&mut self, event: InputEvent) -> Action {
-        let Some(mut modal) = self.queue_overlay.take() else {
-            return Action::None;
+    fn ensure_current_queue_visible(&mut self) {
+        let Some(rect) = self.sidebar_pane_rect(Focus::Queue) else {
+            return;
         };
-        if modal.searching {
-            match event {
-                InputEvent::Key(Key::Esc) => {
-                    modal.searching = false;
-                    modal.jump = TextBuffer::new();
-                    self.queue_overlay = Some(modal);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::Ctrl('c')) => {
-                    self.queue_overlay = None;
-                    return Action::Redraw;
-                }
-                InputEvent::Key(Key::Char('\n')) | InputEvent::Key(Key::Char('\r')) => {
-                    let query = modal.jump.text().trim().to_string();
-                    let target = if query.chars().all(|c| c.is_ascii_digit()) && !query.is_empty() {
-                        Some(format!("{:04}", query.parse::<u32>().unwrap_or(0)))
-                    } else {
-                        None
-                    };
-                    if let Some(target) = target {
-                        if let Some(index) = self
-                            .views
-                            .iter()
-                            .position(|view| view.number == target)
-                        {
-                            self.jump_to(index);
-                            return Action::Redraw;
-                        }
-                    }
-                    modal.searching = false;
-                    modal.jump = TextBuffer::new();
-                    self.queue_overlay = Some(modal);
-                    self.notify("no matching issue number", MessageLevel::Warning);
-                    return Action::Redraw;
-                }
-                InputEvent::Key(key) => {
-                    let key_event = termion::event::Event::Key(key);
-                    review_ui::edit_buffer(&mut modal.jump, &key_event);
-                    self.queue_overlay = Some(modal);
-                    return Action::Redraw;
-                }
-                _ => {
-                    self.queue_overlay = Some(modal);
-                    return Action::Redraw;
-                }
-            }
+        let visible_rows = rect.inner().height.max(1) as usize;
+        if self.index < self.queue_scroll {
+            self.queue_scroll = self.index;
+        } else if self.index >= self.queue_scroll + visible_rows {
+            self.queue_scroll = self.index + 1 - visible_rows;
         }
-        match event {
-            InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
-                self.queue_overlay = None;
-                Action::Redraw
-            }
-            InputEvent::Key(Key::Char('f')) => {
-                modal.filter = modal.filter.next();
-                modal.selected = 0;
-                self.queue_overlay = Some(modal);
-                Action::Redraw
-            }
-            InputEvent::Key(Key::Char('/')) => {
-                modal.searching = true;
-                modal.jump = TextBuffer::new();
-                self.queue_overlay = Some(modal);
-                Action::Redraw
-            }
-            InputEvent::Key(Key::Down) | InputEvent::Key(Key::Char('j')) => {
-                let count = self.queue_filtered_indices(modal.filter).len();
-                if count > 0 {
-                    modal.selected = (modal.selected + 1).min(count - 1);
-                }
-                self.queue_overlay = Some(modal);
-                Action::Redraw
-            }
-            InputEvent::Key(Key::Up) | InputEvent::Key(Key::Char('k')) => {
-                modal.selected = modal.selected.saturating_sub(1);
-                self.queue_overlay = Some(modal);
-                Action::Redraw
-            }
-            InputEvent::Key(Key::Char('\n')) | InputEvent::Key(Key::Char('\r')) => {
-                let indices = self.queue_filtered_indices(modal.filter);
-                if let Some(index) = indices.get(modal.selected).copied() {
-                    self.jump_to(index);
-                } else {
-                    self.queue_overlay = Some(modal);
-                }
-                Action::Redraw
-            }
-            InputEvent::Mouse(mouse)
-                if matches!(mouse.kind, MouseKind::WheelUp | MouseKind::WheelDown) =>
-            {
-                let count = self.queue_filtered_indices(modal.filter).len();
-                if count > 0 {
-                    let delta = if mouse.kind == MouseKind::WheelUp { -1 } else { 1 };
-                    modal.selected =
-                        (modal.selected as i32 + delta).clamp(0, count as i32 - 1) as usize;
-                }
-                self.queue_overlay = Some(modal);
-                Action::Redraw
-            }
-            _ => {
-                self.queue_overlay = Some(modal);
-                Action::Redraw
-            }
+        if let Some(session) = self.sessions.get_mut(self.index) {
+            session.queue_scroll = self.queue_scroll;
         }
+    }
+
+    fn browse_queue(&mut self, delta: i32) -> Action {
+        if self.views.is_empty() || delta == 0 {
+            return Action::None;
+        }
+        let target = (self.index as i32 + delta)
+            .clamp(0, self.views.len() as i32 - 1) as usize;
+        if target == self.index {
+            return Action::None;
+        }
+        self.jump_to(target);
+        self.ensure_current_queue_visible();
+        Action::Redraw
     }
 
     fn hint_lines(&self) -> Vec<String> {
@@ -1910,12 +1685,6 @@ impl ReviewApp {
         if analysis.trim().is_empty() {
             return vec!["(no llm notes)".to_string()];
         }
-        if !self.current().analysis_expanded {
-            return vec![format!(
-                "({} lines hidden — ^a to show)",
-                analysis.lines().count()
-            )];
-        }
         let width = width.max(1);
         let mut lines = Vec::new();
         for raw in analysis.lines() {
@@ -2005,6 +1774,18 @@ impl ReviewApp {
                     Action::None
                 }
             }
+            Focus::Queue => {
+                let inner_h = self
+                    .sidebar_pane_rect(Focus::Queue)
+                    .map(|rect| rect.inner().height.max(1) as i32)
+                    .unwrap_or(1);
+                let delta = if page {
+                    direction * inner_h.saturating_sub(1).max(1)
+                } else {
+                    direction
+                };
+                self.browse_queue(delta)
+            }
             pane => {
                 let inner_h = self
                     .sidebar_pane_rect(pane)
@@ -2029,10 +1810,7 @@ impl ReviewApp {
     }
 
     fn handle_event(&mut self, event: impl Into<InputEvent>) -> Action {
-        let event = event.into();
-        let action = self.handle_event_inner(event);
-        self.sync_auto_approved();
-        action
+        self.handle_event_inner(event.into())
     }
 
     fn handle_event_inner(&mut self, event: InputEvent) -> Action {
@@ -2074,24 +1852,6 @@ impl ReviewApp {
                 InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
                     self.quit_prompt = false;
                     self.notify("quit cancelled", MessageLevel::Info);
-                }
-                _ => {}
-            }
-            return Action::Redraw;
-        }
-        if let Some(prompt) = self.confirm_prompt {
-            match event {
-                InputEvent::Key(Key::Char('y')) => {
-                    self.confirm_prompt = None;
-                    return match prompt {
-                        ConfirmPrompt::DeleteSnapshot => self.delete_current_snapshot_confirmed(),
-                        ConfirmPrompt::ReplaceSavedNote { delete } => self.apply_saved_note(delete),
-                    };
-                }
-                InputEvent::Key(Key::Esc) | InputEvent::Key(Key::Ctrl('c')) => {
-                    self.confirm_prompt = None;
-                    self.notify("cancelled", MessageLevel::Info);
-                    return Action::Redraw;
                 }
                 _ => {}
             }
@@ -2140,23 +1900,18 @@ impl ReviewApp {
                 _ => return Action::None,
             }
         }
-        if self.queue_overlay.is_none() {
-            let is_hold = matches!(
-                event,
-                InputEvent::Mouse(MouseInput {
-                    kind: MouseKind::Hold,
-                    ..
-                })
-            );
-            let transient = matches!(self.message_level, MessageLevel::Info | MessageLevel::Success);
-            if !is_hold && transient {
-                self.message = None;
-                self.message_level = MessageLevel::Info;
-                self.dirty = true;
-            }
-        }
-        if self.queue_overlay.is_some() {
-            return self.handle_queue_event(event);
+        let is_hold = matches!(
+            event,
+            InputEvent::Mouse(MouseInput {
+                kind: MouseKind::Hold,
+                ..
+            })
+        );
+        let transient = matches!(self.message_level, MessageLevel::Info | MessageLevel::Success);
+        if !is_hold && transient {
+            self.message = None;
+            self.message_level = MessageLevel::Info;
+            self.dirty = true;
         }
         if matches!(event, InputEvent::Key(Key::Esc)) {
             if self.sidebar_resizing {
@@ -2265,6 +2020,9 @@ impl ReviewApp {
                         }
                         return Action::Redraw;
                     }
+                    if pane == Focus::Queue {
+                        return self.browse_queue(if delta < 0 { -1 } else { 1 });
+                    }
                     self.scroll_pane(pane, delta);
                     return Action::Redraw;
                 }
@@ -2369,18 +2127,21 @@ impl ReviewApp {
         match self.focus {
             Focus::Image => Action::None,
             Focus::Editor => {
+                let before = self.editor.clone();
+                let before_text = before.text();
+                let mut handled = false;
                 if self.notes_tail_cursor {
                     match key {
                         Key::Char('\n') | Key::Char('\r') => {
                             self.editor.insert_newline();
                             self.notes_tail_cursor = false;
-                            return Action::Redraw;
+                            handled = true;
                         }
                         Key::Char(ch) if !ch.is_control() => {
                             self.editor.insert_newline();
                             self.notes_tail_cursor = false;
                             self.editor.insert_char(ch);
-                            return Action::Redraw;
+                            handled = true;
                         }
                         Key::Backspace => {
                             self.notes_tail_cursor = false;
@@ -2391,16 +2152,25 @@ impl ReviewApp {
                         }
                     }
                 }
-                let width = self
-                    .notes_rect()
-                    .map(|rect| rect.inner().width as usize)
-                    .unwrap_or(self.term_width.max(1) as usize);
-                let key_event = termion::event::Event::Key(key);
-                if review_ui::edit_buffer_with_width(&mut self.editor, &key_event, Some(width)) {
-                    Action::Redraw
-                } else {
-                    Action::None
+                if !handled {
+                    let width = self
+                        .notes_rect()
+                        .map(|rect| rect.inner().width as usize)
+                        .unwrap_or(self.term_width.max(1) as usize);
+                    let key_event = termion::event::Event::Key(key);
+                    handled = review_ui::edit_buffer_with_width(
+                        &mut self.editor,
+                        &key_event,
+                        Some(width),
+                    );
                 }
+                if !handled {
+                    return Action::None;
+                }
+                if self.editor.text() != before_text {
+                    self.push_note_undo(before);
+                }
+                Action::Redraw
             }
             Focus::Regions => match key {
                 Key::Up | Key::Char('k') => {
@@ -2414,20 +2184,11 @@ impl ReviewApp {
                 Key::Char('x') | Key::Delete | Key::Backspace => {
                     self.dispatch_command(keymap::Command::DeleteRegion)
                 }
-                Key::Char('u') => self.dispatch_command(keymap::Command::Undo),
-                Key::Char('[') => self.dispatch_command(keymap::Command::CyclePrev),
-                Key::Char(']') => self.dispatch_command(keymap::Command::CycleNext),
                 _ => Action::None,
             },
             Focus::Queue => match key {
-                Key::Up | Key::Char('k') => {
-                    self.scroll_pane(Focus::Queue, -1);
-                    Action::Redraw
-                }
-                Key::Down | Key::Char('j') => {
-                    self.scroll_pane(Focus::Queue, 1);
-                    Action::Redraw
-                }
+                Key::Up | Key::Left | Key::Char('k') => self.browse_queue(-1),
+                Key::Down | Key::Right | Key::Char('j') => self.browse_queue(1),
                 _ => Action::None,
             },
             Focus::Llm => match key {
@@ -2447,24 +2208,6 @@ impl ReviewApp {
     fn dispatch_command(&mut self, command: keymap::Command) -> Action {
         use keymap::Command;
         match command {
-            Command::DeleteSnapshot => {
-                self.confirm_prompt = Some(ConfirmPrompt::DeleteSnapshot);
-                Action::Redraw
-            }
-            Command::ReplaceSavedNote => {
-                if !self.current().has_persisted_note {
-                    self.notify(
-                        "no saved note to replace/delete; edit the notes pane and ^s to save",
-                        MessageLevel::Warning,
-                    );
-                    return Action::Redraw;
-                }
-                let current = self.editor.text();
-                let delete = current.trim().is_empty()
-                    || current.trim_end() == self.note_baseline.trim_end();
-                self.confirm_prompt = Some(ConfirmPrompt::ReplaceSavedNote { delete });
-                Action::Redraw
-            }
             Command::ToggleHelp => {
                 self.help_open = !self.help_open;
                 self.help_scroll = 0;
@@ -2515,25 +2258,6 @@ impl ReviewApp {
                 }
                 Action::Redraw
             }
-            Command::Queue => {
-                let filter = QueueFilter::All;
-                let indices = self.queue_filtered_indices(filter);
-                let selected = indices
-                    .iter()
-                    .position(|&index| index == self.index)
-                    .unwrap_or(0);
-                let lines = (0..self.views.len())
-                    .map(|index| self.queue_entry_line(index))
-                    .collect();
-                self.queue_overlay = Some(QueueModal {
-                    filter,
-                    selected,
-                    jump: TextBuffer::new(),
-                    searching: false,
-                    lines,
-                });
-                Action::Redraw
-            }
             Command::NewGame => self.create_game_snapshot(),
             Command::NewSelf => self.create_self_snapshot(),
             Command::ClearDraft => {
@@ -2553,7 +2277,6 @@ impl ReviewApp {
                 );
                 Action::Redraw
             }
-            Command::ToggleApproved => self.toggle_approved(),
             Command::ToggleOverlay => {
                 self.overlay_on = !self.overlay_on;
                 self.notify(
@@ -2592,31 +2315,9 @@ impl ReviewApp {
                 }
                 Action::Redraw
             }
-            Command::CyclePrev => {
-                self.cycle_region_selection(-1);
-                Action::Redraw
-            }
-            Command::CycleNext => {
-                self.cycle_region_selection(1);
-                Action::Redraw
-            }
-            Command::Undo => self.undo_region_edit(),
+            Command::Undo => self.undo_last_action(),
             Command::PageUp => self.scroll_focused_pane(-1, true),
             Command::PageDown => self.scroll_focused_pane(1, true),
-            Command::ToggleAnalysis => {
-                let expanded = !self.current().analysis_expanded;
-                self.current_mut().analysis_expanded = expanded;
-                refresh_view_document(self.current_mut());
-                self.notify(
-                    if expanded {
-                        "LLM analysis expanded"
-                    } else {
-                        "LLM analysis collapsed"
-                    },
-                    MessageLevel::Info,
-                );
-                Action::Redraw
-            }
         }
     }
 
@@ -2626,18 +2327,7 @@ impl ReviewApp {
             NoteOutcome::Saved { chars, .. } => format!("{chars}-char note"),
             NoteOutcome::Skipped { .. } => "no note".to_string(),
         };
-        let destination = if view.solved {
-            if view.kind == SnapshotKind::Game
-                && matches!(view.approval.state, ApprovalState::Approved { .. })
-            {
-                "solved/ (archive approved)"
-            } else {
-                "solved/"
-            }
-        } else {
-            "open"
-        };
-        format!("saved #{}: {} -> {}", view.number, note, destination)
+        format!("saved #{}: {} -> snapshots/{}", view.number, note, view.number)
     }
 
     /// Apply one input event and its loop-level side effects without drawing.
@@ -2769,8 +2459,7 @@ impl ReviewApp {
             let region_cols = left_width as usize;
             let rows = main_bottom.saturating_sub(2) as usize;
             let show_diff = metrics.breakdown.total() > 0;
-            let candidate_pane = if view.solved
-                && reference.kind == ReferenceKind::Approved
+            let candidate_pane = if reference.kind == ReferenceKind::Approved
                 && metrics.candidate_delta.is_some_and(|delta| delta > 0)
                 && !metrics.same_as_current
             {
@@ -3042,54 +2731,12 @@ impl ReviewApp {
             );
         }
 
-        if let Some(prompt) = self.confirm_prompt {
-            let view = self.current();
-            let (title, lines) = match prompt {
-                ConfirmPrompt::DeleteSnapshot => {
-                    let dirty = self.has_unsaved_edits() || self.has_hidden_unsaved_edits();
-                    let action = if view.in_memory {
-                        format!("Remove unsaved in-memory snapshot #{}?", view.number)
-                    } else {
-                        format!("Delete snapshot #{} from disk?", view.number)
-                    };
-                    let mut lines = vec![action];
-                    if dirty {
-                        lines.push("Unsaved draft edits will be discarded.".to_string());
-                    }
-                    lines.push("y: delete snapshot   Esc: stay".to_string());
-                    ("Delete snapshot", lines)
-                }
-                ConfirmPrompt::ReplaceSavedNote { delete } => {
-                    if delete {
-                        (
-                            "Delete saved note",
-                            vec![
-                                format!("Delete the saved note for snapshot #{}?", view.number),
-                                "The notes editor is empty; ^d reverts unsaved edits.".to_string(),
-                                "y: delete saved note   Esc: stay".to_string(),
-                            ],
-                        )
-                    } else {
-                        (
-                            "Replace saved note",
-                            vec![
-                                format!("Replace the saved note for snapshot #{} with the notes editor?", view.number),
-                                "The original note will be overwritten.".to_string(),
-                                "y: replace saved note   Esc: stay".to_string(),
-                            ],
-                        )
-                    }
-                }
-            };
-            ui::draw_modal_box(&mut cells, self.term_width, self.term_height, title, &lines, 82);
-        } else if self.quit_prompt {
+        if self.quit_prompt {
             let lines = vec![
                 "Unsubmitted in-memory edits will be lost if discarded.".to_string(),
                 "s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay".to_string(),
             ];
             ui::draw_modal_box(&mut cells, self.term_width, self.term_height, "Quit with unsaved edits", &lines, 76);
-        } else if let Some(queue) = self.queue_overlay.clone() {
-            self.draw_queue_modal(&mut cells, &queue);
         } else if self.help_open {
             self.draw_help_modal(&mut cells);
         }
@@ -3238,20 +2885,44 @@ impl ReviewApp {
         let queue_lines: Vec<(String, RGB8, bool)> = (0..self.views.len())
             .map(|index| {
                 let view = &self.views[index];
-                let note_dirty = self
-                    .sessions
-                    .get(index)
-                    .is_some_and(|session| session.note.text() != session.note_baseline)
-                    || (index == self.index && self.note_dirty());
-                let dirty = if view.regions_dirty() || note_dirty { " *" } else { "" };
+                let note_dirty = self.note_dirty_for_index(index);
+                let mut dirty_parts = Vec::new();
+                if note_dirty {
+                    dirty_parts.push("note");
+                }
+                if view.regions_dirty() {
+                    dirty_parts.push("reg");
+                }
+                let dirty = if dirty_parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" D({})", dirty_parts.join(","))
+                };
+                let approval = match view.approval.state {
+                    ApprovalState::Approved { .. } => "ok",
+                    ApprovalState::ChangedSince { .. } => "CHG",
+                    ApprovalState::Unapproved => "unap",
+                    ApprovalState::InvalidArchive { .. } => "INV",
+                };
+                let regions = view
+                    .golden_regions
+                    .iter()
+                    .fold((0usize, 0usize), |(bad, good), region| {
+                        if region.status == "good" {
+                            (bad, good + 1)
+                        } else {
+                            (bad + 1, good)
+                        }
+                    });
                 let reviewed = if self.reviewed.get(index).copied().unwrap_or(false) { "*" } else { " " };
                 let marker = if index == self.index { ">" } else { " " };
                 (
                     format!(
-                        "{marker}{reviewed} {:>4} {} {}{}",
+                        "{marker}{reviewed} {:>4} {} {}/{}{}",
                         view.number,
-                        if view.solved { "SOLVED" } else { "OPEN" },
-                        if self.index == index { "current" } else { "" },
+                        approval,
+                        regions.0,
+                        regions.1,
                         dirty
                     )
                     .trim_end()
@@ -3407,53 +3078,6 @@ impl ReviewApp {
         ui::draw_modal_box_at(cells, self.term_width, self.term_height, rect, &title, &visible);
     }
 
-    fn queue_entry_line(&self, index: usize) -> String {
-        let view = &self.views[index];
-        let note_dirty = self
-            .sessions
-            .get(index)
-            .is_some_and(|session| session.note.text() != session.note_baseline)
-            || (index == self.index && self.note_dirty());
-        let metrics = view.metrics(false);
-        ui::queue_entry_line(
-            view,
-            &metrics,
-            index,
-            index == self.index,
-            self.reviewed.get(index).copied().unwrap_or(false),
-            note_dirty,
-        )
-    }
-
-    fn draw_queue_modal(&self, cells: &mut HashMap<(u16, u16), Glyph>, modal: &QueueModal) {
-        let indices = self.queue_filtered_indices(modal.filter);
-        let visible_rows = self.term_height.saturating_sub(8).max(4) as usize;
-        let selected = modal.selected.min(indices.len().saturating_sub(1));
-        let start = if indices.len() <= visible_rows {
-            0
-        } else {
-            selected.saturating_sub(visible_rows / 2).min(indices.len() - visible_rows)
-        };
-        let mut lines = vec![format!(
-            "Filter: {} ({} fixtures)  f: cycle filter  /: jump  Enter: open  Esc: close",
-            modal.filter.label(),
-            indices.len()
-        )];
-        if modal.searching {
-            lines.push(format!("Jump to issue: {}_", modal.jump.text()));
-        }
-        for (row_offset, &index) in indices.iter().skip(start).take(visible_rows).enumerate() {
-            let line = modal
-                .lines
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| self.queue_entry_line(index));
-            let prefix = if start + row_offset == selected { ">" } else { " " };
-            lines.push(format!("{prefix} {line}"));
-        }
-        ui::draw_modal_box(cells, self.term_width, self.term_height, "Review queue", &lines, 86);
-    }
-
     #[cfg(test)]
     fn title(&self) -> String {
         let metrics = self.current().metrics(self.alternate_reference);
@@ -3467,10 +3091,8 @@ impl ReviewApp {
             term_width: self.term_width,
             position: (self.views.len() > 1).then_some((self.index, self.views.len())),
             number: &view.number,
-            solved: view.solved,
             dirty_note: self.note_dirty(),
             dirty_regions: view.regions_dirty(),
-            approved_flag: self.current_approved(),
             reference_label: reference.label(),
             metrics,
         })
@@ -3775,7 +3397,7 @@ mod tests {
         assert!(app.dirty);
         assert!(matches!(
             app.handle_event(Event::Key(Key::Esc)),
-            Action::Cancel
+            Action::None
         ));
         assert!(matches!(
             app.handle_event(Event::Key(Key::Ctrl('c'))),
@@ -3784,16 +3406,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn dummy_view(dir: &Path, solved: bool) -> SnapshotView {
+    fn dummy_view(dir: &Path, _solved: bool) -> SnapshotView {
         let glyphs = vec![vec![blank_glyph(); 2]; 2];
         SnapshotView {
             number: "0001".to_string(),
             snapshot_root: dir.to_path_buf(),
-            solved,
             kind: SnapshotKind::Game,
             in_memory: false,
-            approved: solved,
-            approved_auto: !solved,
             game_state_text: None,
             input_history_text: None,
             candidate: glyphs.clone(),
@@ -3805,7 +3424,6 @@ mod tests {
             undo_stack: Vec::new(),
             approval: ApprovalInfo::default(),
             analysis: String::new(),
-            analysis_expanded: true,
             state_revision: 0,
         }
     }
@@ -4027,10 +3645,10 @@ mod tests {
     }
 
     #[test]
-    fn numeric_targets_resolve_open_then_solved_and_strip_leading_zeros() {
+    fn numeric_targets_strip_leading_zeros_in_flat_directory() {
         let base = temp_dir("resolve");
-        for rel in ["0053/snapshot", "solved/0030/snapshot", "solved/0044/snapshot"] {
-            let dir = base.join(rel);
+        for number in ["0053", "0030", "0044"] {
+            let dir = base.join(number).join("snapshot");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("game_state.json"), "{}").unwrap();
         }
@@ -4040,11 +3658,11 @@ mod tests {
         );
         assert_eq!(
             resolve_snapshot_root("30", &base).unwrap(),
-            base.join("solved/0030").canonicalize().unwrap()
+            base.join("0030").canonicalize().unwrap()
         );
         assert_eq!(
             resolve_snapshot_root("0044", &base).unwrap(),
-            base.join("solved/0044").canonicalize().unwrap()
+            base.join("0044").canonicalize().unwrap()
         );
         std::fs::remove_dir_all(&base).ok();
     }
@@ -4296,27 +3914,6 @@ mod tests {
     }
 
     #[test]
-    fn queue_overlay_opens_and_filters() {
-        let dir = temp_dir("queue_overlay");
-        let mut first = dummy_view(&dir, true);
-        first.number = "0001".to_string();
-        let mut second = dummy_view(&dir, true);
-        second.number = "0002".to_string();
-        second.approval.state = ApprovalState::Approved {
-            reviewer: "tester".to_string(),
-        };
-        let mut app = ReviewApp::new_golden(vec![first, second]);
-        app.handle_event(Event::Key(Key::Ctrl('o')));
-        assert!(app.queue_overlay.is_some());
-        assert_eq!(app.queue_filtered_indices(QueueFilter::Approved), vec![1]);
-        assert_eq!(app.queue_filtered_indices(QueueFilter::ReviewNeeded), vec![0]);
-        app.handle_event(Event::Key(Key::Esc));
-        assert!(app.queue_overlay.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-
-    #[test]
     fn good_overlay_masks_bad_region_tint() {
         let (width, height) = (8, 4);
         let source = vec![vec![blank_glyph(); height]; width];
@@ -4414,29 +4011,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn ctrl_c_cancels_queue_search_modal() {
-        let dir = temp_dir("modal_cancel");
-        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-        app.handle_event(Event::Key(Key::Ctrl('o')));
-        app.handle_event(Event::Key(Key::Char('/')));
-        assert!(app.queue_overlay.as_ref().unwrap().searching);
-        app.handle_event(Event::Key(Key::Ctrl('c')));
-        assert!(app.queue_overlay.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    #[test]
     fn draw_does_not_emit_out_of_bounds_cells_on_tiny_terminal() {
         let dir = temp_dir("tiny_terminal");
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.term_width = 10;
         app.term_height = 3;
-        app.queue_overlay = Some(QueueModal {
-            filter: QueueFilter::All,
-            selected: 0,
-            jump: TextBuffer::new(),
-            searching: false,
-            lines: Vec::new(),
-        });
         app.dirty = true;
         let mut out = Vec::new();
         app.draw(&mut out).unwrap();
@@ -4470,28 +4049,124 @@ mod tests {
     }
 
     #[test]
-    fn queue_entry_reports_primary_diff_and_note_dirty() {
-        let dir = temp_dir("queue_line");
-        let a = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
-        let b = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
-        let mut view = dummy_view(&dir, false);
-        view.number = "0042".to_string();
-        view.candidate = vec![vec![a; 2]; 2];
-        view.after = vec![vec![b; 2]; 2];
-        let mut app = ReviewApp::new(vec![view]);
-        app.editor.insert_char('x');
-        let line = app.queue_entry_line(0);
-        assert!(line.contains("diff=4"), "{line}");
-        assert!(line.contains("DIRTY"), "{line}");
+    fn queue_pane_navigation_browses_snapshots_and_follows_scroll() {
+        let dir = temp_dir("queue_browse");
+        let views: Vec<SnapshotView> = (0..12)
+            .map(|i| {
+                let mut view = dummy_view(&dir, false);
+                view.number = format!("{:04}", i + 1);
+                view
+            })
+            .collect();
+        let mut app = ReviewApp::new(views);
+        app.term_width = 120;
+        app.term_height = 20;
+        app.focus = Focus::Queue;
 
-        let mut solved = dummy_view(&dir, true);
-        solved.number = "0001".to_string();
-        solved.candidate = vec![vec![a; 2]; 2];
-        solved.after = vec![vec![b; 2]; 2];
-        let app = ReviewApp::new_golden(vec![solved]);
-        let line = app.queue_entry_line(0);
-        assert!(line.contains("diff=4"), "{line}");
+        app.handle_event(Event::Key(Key::Char('j')));
+        assert_eq!(app.index, 1);
+        app.handle_event(Event::Key(Key::Down));
+        assert_eq!(app.index, 2);
+        app.handle_event(Event::Key(Key::Char('k')));
+        assert_eq!(app.index, 1);
+        app.handle_event(Event::Key(Key::Right));
+        assert_eq!(app.index, 2);
+        app.handle_event(Event::Key(Key::Left));
+        assert_eq!(app.index, 1);
+
+        let rect = app.sidebar_pane_rect(Focus::Queue).expect("queue pane");
+        app.handle_event(InputEvent::Mouse(MouseInput {
+            kind: MouseKind::WheelDown,
+            button: Some(MouseButton::WheelDown),
+            x: rect.x + 2,
+            y: rect.y + 2,
+            modifiers: Default::default(),
+        }));
+        assert_eq!(app.index, 2);
+
+        for _ in 0..10 {
+            app.handle_event(Event::Key(Key::Char('j')));
+        }
+        assert_eq!(app.index, 11);
+        let visible_rows = app
+            .sidebar_pane_rect(Focus::Queue)
+            .unwrap()
+            .inner()
+            .height
+            .max(1) as usize;
+        assert!(app.queue_scroll > 0, "queue should scroll to follow current");
+        assert!(app.index >= app.queue_scroll);
+        assert!(app.index < app.queue_scroll + visible_rows);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_z_undoes_bursts_of_typing_and_region_actions() {
+        let dir = temp_dir("undo_ctrl_z");
+        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+        app.term_width = 100;
+        app.term_height = 30;
+        assert_eq!(app.focus, Focus::Editor);
+        for ch in "abc".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        assert_eq!(app.editor.text(), "abc");
+        app.handle_event(Event::Key(Key::Ctrl('z')));
+        assert_eq!(app.editor.text(), "", "one-second typing burst undoes as one unit");
+
+        for ch in "d".chars() {
+            app.handle_event(Event::Key(Key::Char(ch)));
+        }
+        app.last_note_undo = Some(Instant::now() - Duration::from_secs(2));
+        app.handle_event(Event::Key(Key::Char('e')));
+        assert_eq!(app.editor.text(), "de");
+        app.handle_event(Event::Key(Key::Ctrl('z')));
+        assert_eq!(app.editor.text(), "d", "a new burst after >1s undoes separately");
+
+        // Interleave a region delete: Ctrl-Z undoes the most recent action LIFO.
+        app.views[0].golden_regions.push(debug::GoldenRegion {
+            number: 1,
+            bounds: [1, 1, 2, 2],
+            status: "bad".to_string(),
+            note: None,
+            linked_snapshot: None,
+            reason: None,
+        });
+        app.focus = Focus::Image;
+        app.selected_golden_region = Some(0);
+        app.handle_event(Event::Key(Key::Char('x')));
+        assert!(app.views[0].golden_regions.is_empty());
+        app.focus = Focus::Editor;
+        app.handle_event(Event::Key(Key::Char('f')));
+        app.handle_event(Event::Key(Key::Ctrl('z')));
+        assert_eq!(app.editor.text(), "d");
+        app.handle_event(Event::Key(Key::Ctrl('z')));
+        assert_eq!(app.views[0].golden_regions.len(), 1, "region delete is undoable");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_filter_parses_and_filters_queue() {
+        let golden = match parse_args(&[
+            "goldens".to_string(),
+            "--filter".to_string(),
+            "review-needed".to_string(),
+        ])
+        .unwrap()
+        {
+            ParsedCli::Review(options) => options,
+            ParsedCli::Help => panic!("expected review options"),
+        };
+        assert_eq!(golden.filter, QueueFilter::ReviewNeeded);
+        assert!(parse_args(&["--filter".to_string(), "bogus".to_string()]).is_err());
+        for (label, filter) in [
+            ("all", QueueFilter::All),
+            ("review-needed", QueueFilter::ReviewNeeded),
+            ("dirty", QueueFilter::Dirty),
+            ("approved", QueueFilter::Approved),
+        ] {
+            assert_eq!(QueueFilter::parse(label), Some(filter));
+        }
     }
 
     #[test]
@@ -4504,7 +4179,6 @@ mod tests {
             .map(|line| format!("llm line {line}"))
             .collect::<Vec<_>>()
             .join("\n");
-        app.current_mut().analysis_expanded = true;
         for _ in 0..50 {
             app.scroll_pane(Focus::Llm, 5);
         }
@@ -4641,7 +4315,6 @@ mod tests {
         let mut app = ReviewApp::new(vec![dummy_view(&dir, false)]);
         app.term_width = 100;
         app.term_height = 30;
-        app.current_mut().analysis_expanded = true;
         app.current_mut().analysis = (0..100)
             .map(|line| format!("line {line}"))
             .collect::<Vec<_>>()
@@ -4762,66 +4435,6 @@ mod tests {
     }
 
     #[test]
-    fn self_snapshot_saves_open_or_solved_by_approved_flag() {
-        let base = temp_dir("self_snapshot");
-        let snapshots_dir = base.join("snapshots");
-        std::fs::create_dir_all(&snapshots_dir).unwrap();
-        let mut current = dummy_view(&snapshots_dir.join("0001"), false);
-        current.number = "0001".to_string();
-        let mut app = ReviewApp::new(vec![current]);
-        app.base_dir = Some(snapshots_dir.clone());
-        app.term_width = 8;
-        app.term_height = 4;
-        app.handle_event(Event::Key(Key::Ctrl('t')));
-        assert_eq!(app.index, 0);
-        assert_eq!(app.views.len(), 2);
-        assert_eq!(app.views[0].number, "0002");
-        assert_eq!(app.views[0].kind, SnapshotKind::SelfSnapshot);
-        assert!(app.current_approved(), "empty annotation auto-approves");
-        // Add a note -> approved auto flips false.
-        assert_eq!(app.focus, Focus::Editor);
-        app.handle_event(Event::Key(Key::Char('x')));
-        assert!(!app.current_approved(), "note without regions is not approved");
-        let target_open = snapshots_dir.join("0002");
-        assert!(app.save_current_snapshot().is_ok());
-        assert!(target_open.join("notes.md").exists());
-        assert!(target_open.join("snapshot/review.json").exists());
-        assert!(target_open.join("snapshot/screen.txt").exists());
-        assert!(!snapshots_dir.join("solved/0002").exists());
-        // Load the saved self snapshot: no game_state required, no diff render.
-        let loaded = load_view(&target_open).unwrap();
-        assert_eq!(loaded.kind, SnapshotKind::SelfSnapshot);
-        assert_eq!(diff_pane_count(&loaded.candidate, &loaded.after), 0);
-        assert!(!loaded.approved);
-        // Explicitly approve and save -> moves into solved/.
-        app.handle_event(Event::Key(Key::Char('\t')));
-        app.handle_event(Event::Key(Key::Char('a')));
-        assert!(app.current_approved());
-        assert!(app.save_current_snapshot().is_ok());
-        assert!(!target_open.exists());
-        assert!(snapshots_dir.join("solved/0002/snapshot/screen.txt").exists());
-        assert!(app.current().solved);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn empty_self_snapshot_saves_directly_to_solved() {
-        let base = temp_dir("self_solved");
-        let snapshots_dir = base.join("snapshots");
-        std::fs::create_dir_all(&snapshots_dir).unwrap();
-        let mut app = ReviewApp::new(vec![dummy_view(&snapshots_dir.join("0001"), false)]);
-        app.base_dir = Some(snapshots_dir.clone());
-        app.term_width = 8;
-        app.term_height = 4;
-        app.handle_event(Event::Key(Key::Ctrl('t')));
-        assert!(app.current_approved());
-        assert!(app.save_current_snapshot().is_ok());
-        assert!(snapshots_dir.join("solved/0002/snapshot/screen.txt").exists());
-        assert!(!snapshots_dir.join("0002").exists());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn middle_click_deletes_cutout_and_undo_restores_geometry() {
         use termion::event::{Event, MouseButton, MouseEvent};
         let dir = temp_dir("cutout_undo");
@@ -4857,7 +4470,7 @@ mod tests {
         assert_eq!(app.views[0].golden_regions.len(), 1);
         assert_eq!(app.views[0].golden_regions[0].status, "bad");
         // Undo restores the cutout.
-        app.handle_event(Event::Key(Key::Char('u')));
+        app.handle_event(Event::Key(Key::Ctrl('z')));
         assert_eq!(app.views[0].golden_regions.len(), 2);
         assert!(app.views[0]
             .golden_regions
@@ -4961,7 +4574,7 @@ mod tests {
         app.jump_to(1);
         assert!(app.has_hidden_unsaved_edits());
         assert!(matches!(
-            app.handle_event(Event::Key(Key::Esc)),
+            app.handle_event(Event::Key(Key::Ctrl('c'))),
             Action::Redraw
         ));
         assert!(app.quit_prompt);
@@ -4971,7 +4584,7 @@ mod tests {
             Action::Redraw
         ));
         assert!(!app.quit_prompt);
-        app.handle_event(Event::Key(Key::Esc));
+        app.handle_event(Event::Key(Key::Ctrl('c')));
         assert!(app.quit_prompt);
         assert!(matches!(
             app.handle_event(Event::Key(Key::Char('d'))),
@@ -4989,7 +4602,6 @@ mod tests {
     fn title_and_regions_pane_distinguish_flag_from_archive_approval_and_list_regions() {
         let dir = temp_dir("document_labels");
         let mut view = dummy_view(&dir, true);
-        view.approved = true;
         view.approval = ApprovalInfo {
             state: ApprovalState::Approved {
                 reviewer: "tester".to_string(),
@@ -5021,12 +4633,10 @@ mod tests {
         let app = ReviewApp::new_golden(vec![view]);
         let mut session = TestSession::new(app, 120, 34);
         let screen = session.screen_text();
-        assert!(screen.contains("flag:true"), "{screen}");
         assert!(screen.contains("#1 bad [1:1:2:2]"), "{screen}");
         assert!(!screen.contains("note: gap"), "legacy metadata is ignored: {screen}");
         assert!(screen.contains("#2 good [1:1:1:1]"), "{screen}");
-        session.key(Key::Ctrl('o'));
-        assert!(session.screen_contains("archive=approved by tester"), "{}", session.screen_text());
+        assert!(screen.contains("ref=approved"), "{screen}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5074,7 +4684,7 @@ mod tests {
             app.handle_event(Event::Key(Key::Char(ch)));
         }
         assert!(matches!(
-            app.handle_event(Event::Key(Key::Esc)),
+            app.handle_event(Event::Key(Key::Ctrl('c'))),
             Action::Redraw
         ));
         assert!(app.quit_prompt);
@@ -5099,8 +4709,6 @@ mod tests {
         std::fs::write(root.join("notes.md"), "# old note\n").unwrap();
         let mut view = dummy_view(&root, false);
         view.number = "0001".to_string();
-        view.approved = true;
-        view.approved_auto = false;
         let mut app = ReviewApp::new(vec![view]);
         app.base_dir = Some(base.clone());
         app.term_width = 80;
@@ -5115,30 +4723,12 @@ mod tests {
             "# old note\nnew note",
             "failed save must keep editor text"
         );
-        assert!(root.exists(), "snapshot must move back after approval failure");
-        assert!(!base.join("solved/0001").exists());
+        assert!(root.exists(), "snapshot stays in place after approval failure");
         assert_eq!(
             std::fs::read_to_string(root.join("notes.md")).unwrap(),
             "# old note\n"
         );
         assert!(!root.join("snapshot/review.json").exists());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn duplicate_open_and_solved_ids_are_a_hard_error() {
-        let base = temp_dir("duplicate_ids");
-        for root in [base.join("0001"), base.join("solved/0001")] {
-            let snapshot = root.join("snapshot");
-            std::fs::create_dir_all(&snapshot).unwrap();
-            std::fs::write(snapshot.join("game_state.json"), "{}").unwrap();
-        }
-        let error = duplicate_snapshot_check(&base).unwrap_err();
-        assert!(error.contains("0001"), "{error}");
-        assert!(error.contains("solved/0001"), "{error}");
-        assert!(discover_open_snapshots(&base).is_err());
-        let error = resolve_snapshot_root("0001", &base).unwrap_err();
-        assert!(error.contains("duplicate snapshot id 0001"), "{error}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -5215,8 +4805,6 @@ mod tests {
         app.focus = Focus::Image;
         let title = app.title();
         assert!(title.chars().count() <= 80, "{title}");
-        assert!(title.contains("SOLVED"), "{title}");
-        assert!(title.contains("flag:true"), "{title}");
         assert!(title.contains("matches"), "{title}");
         app.editor.insert_char('x');
         let dirty = app.title();
@@ -5258,7 +4846,7 @@ mod tests {
         app.handle_event(Event::Mouse(MouseEvent::Release(hx, hy)));
         assert_eq!(app.views[0].golden_regions[0].bounds, [2, 1, 5, 4]);
         assert_eq!(app.views[0].undo_stack.len(), 1);
-        app.handle_event(Event::Key(Key::Char('u')));
+        app.handle_event(Event::Key(Key::Ctrl('z')));
         assert_eq!(app.views[0].golden_regions[0].bounds, [1, 1, 4, 4]);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -5304,26 +4892,6 @@ mod tests {
         let bounds = app.views[0].golden_regions[0].bounds;
         assert!(bounds[0] <= 9 && bounds[2] <= 9, "{bounds:?}");
         assert!(bounds[1] <= 9 && bounds[3] <= 9, "{bounds:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cycling_region_selection_labels_good_overlays_without_region_zero() {
-        let dir = temp_dir("cycle_good");
-        let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-        app.views[0].golden_regions.push(debug::GoldenRegion {
-            number: 1,
-            bounds: [1, 1, 2, 2],
-            status: "good".to_string(),
-            note: None,
-            linked_snapshot: None,
-            reason: None,
-        });
-        app.focus = Focus::Image;
-        app.handle_event(Event::Key(Key::Char(']')));
-        let message = app.message.clone().unwrap_or_default();
-        assert!(message.contains("#1 good (1/1)"), "{message}");
-        assert!(!message.contains("#0"), "{message}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5494,10 +5062,10 @@ mod tests {
         assert_eq!(session.app.index, 1, "^s should advance to the next snapshot");
         assert!(session.frames > frames_before, "^s must draw immediately");
         let screen = session.screen_text();
-        assert!(screen.contains("saved #0001: 10-char note -> open"), "{screen}");
+        assert!(screen.contains("saved #0001: 10-char note -> snapshots/0001"), "{screen}");
         assert!(screen.contains("Snapshot 0002"), "{screen}");
         assert!(screen.contains("clean"), "{screen}");
-        assert_eq!(session.last_result(), Some("saved #0001: 10-char note -> open"));
+        assert_eq!(session.last_result(), Some("saved #0001: 10-char note -> snapshots/0001"));
         let notes = std::fs::read_to_string(base.join("0001/notes.md")).unwrap();
         assert!(notes.contains("# old\nnote"), "{notes}");
         let _ = std::fs::remove_dir_all(&base);
@@ -5508,18 +5076,19 @@ mod tests {
         let dir = temp_dir("harness_focus");
         let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
         let mut session = TestSession::new(app, 100, 30);
-        // Notes focus starts as the default: 'a' edits the human notes.
+        // Notes focus starts as the default: letters edit the human notes.
         assert_eq!(session.app.focus, Focus::Editor);
         session.key_char('a');
         assert_eq!(session.app.editor.text(), "a");
-        assert!(session.app.current_approved());
-        // Tab moves to image focus; 'a' toggles the approved flag.
+        session.key_char('m');
+        assert_eq!(session.app.editor.text(), "am");
+        // Tab moves to image focus; image-only letters toggle controls instead.
         session.key(Key::Char('\t'));
         assert_eq!(session.app.focus, Focus::Image);
-        session.key_char('a');
-        assert_eq!(session.app.editor.text(), "a");
-        assert!(!session.app.current_approved());
-        assert!(session.screen_contains("flag:false"), "{}", session.screen_text());
+        assert!(session.app.overlay_on);
+        session.key_char('m');
+        assert!(!session.app.overlay_on);
+        assert_eq!(session.app.editor.text(), "am");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5695,9 +5264,6 @@ mod tests {
         assert!(screen.contains("queue (1/1)"), "{screen}");
         assert!(screen.contains("llm notes (not human-approved)"), "{screen}");
         assert!(screen.contains("LLM-generated analysis") || screen.contains("LLM BODY"), "{screen}");
-        session.key(Key::Ctrl('a'));
-        assert!(session.app.current().analysis_expanded == false);
-        session.key(Key::Ctrl('a'));
         assert!(session.screen_contains("LLM BODY"), "{}", session.screen_text());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -5939,28 +5505,21 @@ mod tests {
     fn key_for_command(command: keymap::Command) -> Key {
         use keymap::Command;
         match command {
-            Command::Quit => Key::Esc,
+            Command::Quit => Key::Ctrl('c'),
             Command::SaveAndNext => Key::Ctrl('s'),
             Command::Next => Key::Ctrl('n'),
             Command::Previous => Key::Ctrl('p'),
             Command::ToggleAlternate => Key::Ctrl('r'),
-            Command::Queue => Key::Ctrl('o'),
             Command::NewGame => Key::Ctrl('k'),
             Command::NewSelf => Key::Ctrl('t'),
             Command::ClearDraft => Key::Ctrl('d'),
             Command::Focus => Key::Char('\t'),
-            Command::ToggleApproved => Key::Char('a'),
             Command::ToggleOverlay => Key::Char('m'),
             Command::ToggleCreateKind => Key::Char('g'),
             Command::DeleteRegion => Key::Char('x'),
-            Command::CyclePrev => Key::Char('['),
-            Command::CycleNext => Key::Char(']'),
-            Command::Undo => Key::Char('u'),
+            Command::Undo => Key::Ctrl('z'),
             Command::PageUp => Key::PageUp,
             Command::PageDown => Key::PageDown,
-            Command::ToggleAnalysis => Key::Ctrl('a'),
-            Command::DeleteSnapshot => Key::Ctrl('x'),
-            Command::ReplaceSavedNote => Key::Ctrl('e'),
             Command::ToggleHelp => Key::Char('?'),
         }
     }
@@ -6019,13 +5578,6 @@ mod tests {
                 session.key(key);
                 assert!(session.app.alternate_reference);
             }
-            Command::Queue => {
-                let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-                let mut session = TestSession::new(app, 100, 30);
-                session.key(key);
-                assert!(session.app.queue_overlay.is_some());
-                assert!(session.screen_contains("Review queue"));
-            }
             Command::NewGame => {
                 let mut view = dummy_view(&dir, false);
                 view.game_state_text = Some("{}".to_string());
@@ -6062,14 +5614,6 @@ mod tests {
                 session.key(key);
                 assert_eq!(session.app.focus, Focus::Image);
             }
-            Command::ToggleApproved => {
-                let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-                app.focus = Focus::Image;
-                let mut session = TestSession::new(app, 100, 30);
-                assert!(session.app.current_approved());
-                session.key(key);
-                assert!(!session.app.current_approved());
-            }
             Command::ToggleOverlay => {
                 let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
                 app.focus = Focus::Image;
@@ -6104,25 +5648,6 @@ mod tests {
                 session.key(key);
                 assert!(session.app.current().golden_regions.is_empty());
             }
-            Command::CyclePrev | Command::CycleNext => {
-                let mut view = dummy_view(&dir, true);
-                for number in [1, 2] {
-                    view.golden_regions.push(debug::GoldenRegion {
-                        number,
-                        bounds: [number as i32, 1, number as i32 + 1, 2],
-                        status: "bad".to_string(),
-                        note: None,
-                        linked_snapshot: None,
-                        reason: None,
-                    });
-                }
-                let mut app = ReviewApp::new_golden(vec![view]);
-                app.focus = Focus::Image;
-                let mut session = TestSession::new(app, 100, 30);
-                session.key(key);
-                let expected = if command == Command::CycleNext { 0 } else { 1 };
-                assert_eq!(session.app.selected_golden_region, Some(expected));
-            }
             Command::Undo => {
                 let mut view = dummy_view(&dir, true);
                 view.golden_regions.push(debug::GoldenRegion {
@@ -6146,8 +5671,7 @@ mod tests {
                 app.term_width = 100;
                 app.term_height = 30;
                 app.focus = Focus::Llm;
-                app.current_mut().analysis_expanded = true;
-                app.current_mut().analysis = (0..100)
+                        app.current_mut().analysis = (0..100)
                     .map(|line| format!("line {line}"))
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -6160,42 +5684,6 @@ mod tests {
                 } else {
                     assert!(session.app.llm_scroll < before);
                 }
-            }
-            Command::ToggleAnalysis => {
-                let mut view = dummy_view(&dir, true);
-                std::fs::write(dir.join("analysis.md"), "LLM BODY\n").unwrap();
-                refresh_view_document(&mut view);
-                assert!(view.analysis_expanded);
-                let app = ReviewApp::new_golden(vec![view]);
-                let mut session = TestSession::new(app, 120, 40);
-                assert!(session.screen_contains("LLM BODY"));
-                session.key(key);
-                assert!(!session.app.current().analysis_expanded);
-                assert!(session.screen_contains("1 lines hidden"));
-                session.key(key);
-                assert!(session.app.current().analysis_expanded);
-                assert!(session.screen_contains("LLM BODY"));
-            }
-            Command::DeleteSnapshot => {
-                let mut view = dummy_view(&dir, true);
-                view.in_memory = true;
-                let app = ReviewApp::new_golden(vec![view]);
-                let mut session = TestSession::new(app, 100, 30);
-                session.key(key);
-                assert_eq!(session.app.confirm_prompt, Some(ConfirmPrompt::DeleteSnapshot));
-                assert!(session.screen_contains("Delete snapshot"));
-            }
-            Command::ReplaceSavedNote => {
-                let mut view = dummy_view(&dir, true);
-                view.has_persisted_note = true;
-                let app = ReviewApp::new_golden(vec![view]);
-                let mut session = TestSession::new(app, 100, 30);
-                session.key(key);
-                assert_eq!(
-                    session.app.confirm_prompt,
-                    Some(ConfirmPrompt::ReplaceSavedNote { delete: true })
-                );
-                assert!(session.screen_contains("Delete saved note"));
             }
             Command::ToggleHelp => {
                 let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
@@ -6210,14 +5698,6 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn every_keymap_command_has_an_observable_dispatch_effect() {
-        for command in keymap::ALL_COMMANDS {
-            exercise_command(*command);
-        }
-    }
-
 
     #[test]
     fn noop_mouse_holds_do_not_trigger_redraws() {
@@ -6239,95 +5719,6 @@ mod tests {
         session.mouse(MouseEvent::Hold(moved.0, moved.1));
         assert_eq!(session.frames, frames + 1, "preview move did not redraw");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn delete_snapshot_confirmation_cancel_then_delete_advances_queue() {
-        let base = temp_dir("delete_snapshot");
-        let first = make_note_fixture(&base, "0001", false);
-        let second = make_note_fixture(&base, "0002", false);
-        let mut app = ReviewApp::new(vec![first, second]);
-        app.base_dir = Some(base.clone());
-        let mut session = TestSession::new(app, 100, 30);
-        session.key(Key::Ctrl('x'));
-        assert!(session.screen_contains("Delete snapshot"), "{}", session.screen_text());
-        assert!(session.screen_contains("Delete snapshot #0001"), "{}", session.screen_text());
-        assert!(base.join("0001").exists(), "prompt must not delete before confirmation");
-        session.key(Key::Esc);
-        assert!(session.app.confirm_prompt.is_none());
-        assert!(base.join("0001").exists(), "cancel must keep the fixture");
-        assert!(session.screen_contains("cancelled"), "{}", session.screen_text());
-
-        session.key(Key::Ctrl('x'));
-        let (_, exit) = session.key_char('y');
-        assert!(!exit, "deleting one of two snapshots must keep the session open");
-        assert!(!base.join("0001").exists(), "confirmed delete must remove the fixture");
-        assert!(base.join("0002").exists(), "next fixture must remain");
-        assert_eq!(session.app.views.len(), 1);
-        assert_eq!(session.app.current().number, "0002");
-        assert!(session.screen_contains("deleted snapshot #0001"), "{}", session.screen_text());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn deleting_last_snapshot_exits_after_confirmation() {
-        let base = temp_dir("delete_last");
-        let mut first = make_note_fixture(&base, "0001", false);
-        first.in_memory = true;
-        let mut app = ReviewApp::new(vec![first]);
-        app.base_dir = Some(base.clone());
-        let mut session = TestSession::new(app, 100, 30);
-        session.key(Key::Ctrl('x'));
-        let (_, exit) = session.key_char('y');
-        assert!(exit, "deleting the only snapshot should exit the review loop");
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn replace_and_delete_saved_note_are_explicit_confirmed_actions() {
-        let base = temp_dir("note_confirm");
-        let mut view = make_note_fixture(&base, "0001", false);
-        view.snapshot_root = base.join("0001");
-        view.has_persisted_note = true;
-        refresh_view_document(&mut view);
-        let mut app = ReviewApp::new_golden(vec![view]);
-        app.base_dir = Some(base.clone());
-        app.term_width = 100;
-        app.term_height = 30;
-        app.editor = TextBuffer::from_text("replacement note");
-        app.note_baseline.clear();
-        let mut session = TestSession::new(app, 100, 30);
-        session.key(Key::Ctrl('e'));
-        assert!(session.screen_contains("Replace saved note"), "{}", session.screen_text());
-        assert!(session.screen_contains("original note will be overwritten"), "{}", session.screen_text());
-        session.key(Key::Esc);
-        assert_eq!(
-            std::fs::read_to_string(base.join("0001/notes.md")).unwrap(),
-            "# old\n",
-            "cancel must preserve saved note"
-        );
-        assert_eq!(session.app.editor.text(), "replacement note");
-
-        session.key(Key::Ctrl('e'));
-        session.key_char('y');
-        assert_eq!(
-            std::fs::read_to_string(base.join("0001/notes.md")).unwrap(),
-            "replacement note\n"
-        );
-        assert!(session.app.current().has_persisted_note);
-        assert_eq!(session.app.editor.text(), "replacement note\n");
-        assert!(!session.app.note_dirty());
-        assert!(session.screen_contains("replaced saved note"), "{}", session.screen_text());
-
-        session.key(Key::Ctrl('d'));
-        session.app.editor = TextBuffer::new();
-        session.key(Key::Ctrl('e'));
-        assert!(session.screen_contains("Delete saved note"), "{}", session.screen_text());
-        session.key_char('y');
-        assert!(!base.join("0001/notes.md").exists());
-        assert!(!session.app.current().has_persisted_note);
-        assert_eq!(session.app.editor.text(), "");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -6356,7 +5747,6 @@ mod tests {
         .unwrap();
         let mut view = load_view(&root).unwrap();
         refresh_view_document(&mut view);
-        view.analysis_expanded = true;
         let mut app = ReviewApp::new_golden(vec![view]);
         app.term_width = 100;
         app.term_height = 30;
@@ -6385,7 +5775,6 @@ mod tests {
     fn no_diff_guidance_appears_only_without_rationale_or_edits() {
         let base = temp_dir("no_diff_guidance");
         let mut view = make_note_fixture(&base, "0001", false);
-        view.solved = false;
         view.candidate = vec![vec![blank_glyph(); 2]; 2];
         view.after = view.candidate.clone();
         refresh_view_document(&mut view);
@@ -6415,7 +5804,6 @@ mod tests {
                 reason: None,
             });
         }
-        first.analysis_expanded = true;
         first.analysis = (0..50)
             .map(|line| format!("analysis line {line}"))
             .collect::<Vec<_>>()
@@ -6446,7 +5834,8 @@ mod tests {
         wheel(&mut session, Focus::Llm, true);
         assert!(session.app.llm_scroll > 0, "llm wheel must scroll");
         wheel(&mut session, Focus::Queue, true);
-        assert!(session.app.queue_scroll > 0, "queue wheel must scroll");
+        assert_eq!(session.app.index, 1, "queue wheel must browse to the next snapshot");
+        session.app.jump_to(0);
 
         session.app.regions_scroll = 0;
         session.app.dirty = true;
@@ -6462,6 +5851,7 @@ mod tests {
         assert_eq!(session.app.selected_golden_region, Some(0));
 
         // Clicking the second queue row jumps to the second snapshot.
+        session.app.index = 0;
         session.app.queue_scroll = 0;
         session.app.dirty = true;
         let mut out = Vec::new();
@@ -6731,7 +6121,8 @@ mod tests {
         assert_eq!(image_focus_bg, RGB8::new(20, 46, 70));
         assert_ne!(image_focus_bg, note_focus_bg);
 
-        session.key(Key::Ctrl('x'));
+        session.app.editor.insert_char('x');
+        session.key(Key::Ctrl('c'));
         let modal_bg = session
             .cells()
             .get(&(session.width / 2, session.height / 2))
@@ -6739,29 +6130,6 @@ mod tests {
             .bg_color;
         assert_eq!(modal_bg, RGB8::new(24, 26, 40));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn store_delete_and_note_updates_respect_lock_and_base_boundary() {
-        let base = temp_dir("store_delete_lock");
-        let _view = make_note_fixture(&base, "0001", false);
-        let root = base.join("0001");
-        let held = SnapshotLock::acquire(&base).unwrap();
-        assert!(delete_snapshot(&base, &root).is_err(), "live lock must block deletion");
-        assert!(
-            replace_or_delete_saved_note(&base, &root, "new note").is_err(),
-            "live lock must block note replacement"
-        );
-        drop(held);
-        assert!(root.exists());
-        let outside = temp_dir("store_delete_outside");
-        let outside_root = make_note_fixture(&outside, "0002", false).snapshot_root;
-        assert!(delete_snapshot(&base, &outside_root).is_err());
-        assert!(outside_root.exists(), "outside fixture must not be deleted");
-        assert!(delete_snapshot(&base, &root).is_ok());
-        assert!(!root.exists());
-        let _ = std::fs::remove_dir_all(&base);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
 }

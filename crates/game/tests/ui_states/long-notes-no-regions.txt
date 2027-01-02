@@ -1,4 +1,4 @@
-Snapshot 9001 [SOLVED | clean | flag:true | ref=approved | matches]
+Snapshot 9001 [clean | ref=approved | matches]
 approved = current                                                              +human notes [editing]-----------------+
 ############################################################                    |ns why it was saved.↵                 |
 # *        . *  +       *        + * .        *   +      * #                    |Placeholder capture rationale line 77:|
@@ -20,7 +20,7 @@ approved = current                                                              
 ############################################################                    |                                      |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
-                                                                                |>  9001 SOLVED current                |
+                                                                                |>  9001 ok 0/0                        |
                                                                                 |                                      |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 |                                      |
                                                                                 +--------------------------------------+
  legend: red bad region  green good region  cyan drag  yellow selected
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^e:replace/delete note   ^d:revert   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^z:undo   ^d:revert   ?:help
 

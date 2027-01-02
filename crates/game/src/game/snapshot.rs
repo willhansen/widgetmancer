@@ -55,13 +55,12 @@ pub fn next_snapshot_number(existing_names: impl IntoIterator<Item = String>) ->
         .unwrap_or(1)
 }
 
-/// Every candidate issue name, from both the open `snapshots/` directory and the
-/// `snapshots/solved/` archive. Solved issues are moved (not deleted) so their
-/// numbers stay reserved and are never handed out again.
+/// Every candidate snapshot name in the flat `snapshots/` directory. Numbers
+/// are never reused because all snapshots live in one directory.
 fn snapshot_number_names(issues: &Path) -> Vec<String> {
-    [issues.to_path_buf(), issues.join("solved")]
-        .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
+    std::fs::read_dir(issues)
+        .ok()
+        .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -1152,19 +1151,15 @@ mod tests {
     }
 
     #[test]
-    fn archived_snapshot_numbers_are_still_reserved() {
+    fn snapshot_numbers_are_never_reused_in_the_flat_directory() {
         let dir = std::env::temp_dir().join(format!(
             "widgetmancer_issue_numbers_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("solved/0002")).unwrap();
+        std::fs::create_dir_all(dir.join("0002")).unwrap();
         std::fs::create_dir_all(dir.join("0001")).unwrap();
-
-        // 0002 is solved (archived), 0001 is open: the next number must clear
-        // both. A top-level-only scan would return 2 and reuse the solved issue.
         assert_eq!(next_snapshot_number(snapshot_number_names(&dir)), 3);
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2263,18 +2258,7 @@ pub mod debug {
     }
 
     fn default_issue_snapshot_dirs() -> Result<Vec<PathBuf>, String> {
-        let solved = snapshots_dir().join("solved");
-        let entries =
-            std::fs::read_dir(&solved).map_err(|error| format!("read {}: {error}", solved.display()))?;
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        for entry in entries {
-            let snapshot = entry.map_err(|error| error.to_string())?.path().join("snapshot");
-            if snapshot.join("game_state.json").exists() {
-                dirs.push(snapshot);
-            }
-        }
-        dirs.sort();
-        Ok(dirs)
+        all_snapshot_dirs_in(&snapshots_dir())
     }
 
     /// Step `dir` forward with `keys` (one input event per character) and return
@@ -3539,16 +3523,16 @@ pub mod debug {
         }
     }
 
-    /// Every solved golden snapshot directory (numbered and descriptively
-    /// named) under `base`, sorted by directory name so numbered issues come
-    /// first.
-    pub fn all_solved_snapshot_dirs_in(base: &Path) -> Result<Vec<PathBuf>, String> {
-        let solved = base.join("solved");
-        let entries = std::fs::read_dir(&solved)
-            .map_err(|error| format!("read {}: {error}", solved.display()))?;
+    /// Every snapshot directory under `base`, sorted by directory name.
+    pub fn all_snapshot_dirs_in(base: &Path) -> Result<Vec<PathBuf>, String> {
+        let entries = std::fs::read_dir(base)
+            .map_err(|error| format!("read {}: {error}", base.display()))?;
         let mut dirs = Vec::new();
         for entry in entries {
             let path = entry.map_err(|error| error.to_string())?.path();
+            if !path.is_dir() {
+                continue;
+            }
             let snapshot = path.join("snapshot");
             if snapshot.join("screen.txt").exists() {
                 dirs.push(snapshot);
@@ -3681,7 +3665,7 @@ pub mod debug {
 
     /// Pager text for every solved golden fixture under `base`.
     pub fn golden_review_report_in(base: &Path) -> Result<String, String> {
-        golden_review_text(&all_solved_snapshot_dirs_in(base)?)
+        golden_review_text(&all_snapshot_dirs_in(base)?)
     }
 
     /// Pager text for every solved golden fixture (numbered and named).

@@ -9,6 +9,45 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Flatten snapshots, simplify review keys, and add Ctrl-Z undo
+
+### tooling: flatten snapshots, simplify review keys, and add Ctrl-Z undo
+
+- Removed the `solved/` subdirectory and open/solved lifecycle across snapshot discovery, review, numbering, verification, and docs: all snapshots now live flat under `snapshots/NNNN/`. Migrated existing solved snapshots into the flat directory and renamed the four descriptive snapshots to 0066 (black-block-deep-in-portal), 0067 (black-diagonal-portal-seam), 0068 (player-border-rotation), and 0069 (touching-floating-square-background).
+- Removed the approved lifecycle flag, `a` shortcut, and moves between open/solved. Human approval is now only the archive copy in `approval.json`; `^s` saves/submits the current render and commits archive approval when invoked by the human reviewer.
+- Removed `^x` snapshot deletion, `^e` replace/delete saved note, `^a` LLM collapse toggle (LLM analysis is now an always-visible read-only pane), `^o` queue modal, `[`/`]` region cycling, and legacy `u` undo. `Esc` no longer quits; it only cancels drags/pan/closes help. Kept `^k`/`^t`, middle-click delete, sidebar frame drag, and the `?` help panel.
+- Queue-pane focus now browses snapshots with `j`/`k`, Up/Down, Left/Right, and the mouse wheel, with PgUp/PgDn paging; sidebar rows keep approval tags, bad/good region counts, and note/region dirty breakdown. CLI `--filter` remains available.
+- Replaced `u` with `^z` as unified LIFO undo for notes and region actions: typing bursts within one second coalesce into one undo step, and region delete via `x`/Delete or middle-click is undoable.
+- Updated README, AGENTS, snapshot docs, review docs, and UI-state fixtures (pending human approval).
+- Tests: `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`, `cargo test -p game --features game/debug-tools --bin snapshot_review`, `cargo test -p game --features game/debug-tools --test snapshot_review_tui`, and `./snapshot-review ui-states verify`. The golden gate reports 7 fixtures pending human approval (0007/0008/0012/0017/0018/0019/0025).
+
+---
+
+## 2026-12-31 — Queue browsing, filters, richer queue rows, and drop agent approvals
+
+### tooling: browse and filter snapshots, enrich queue rows, drop agent approvals
+
+- Removed the `agent` approval entries and copies from 0008/0012/0017/0018/0019/0025 so those fixtures again compare against the prior human (`will`) approval and report `CHANGED`; the solved-golden gate intentionally fails those six until a human reviews and approves them.
+- Queue pane focus now browses snapshots directly: `j`/`k`/arrows and the mouse wheel switch to the previous/next snapshot, `PgUp`/`PgDn` page through them, and the current row stays in view; clicking a row still opens it. Added `jump_to`/`browse_queue` coverage.
+- Queue modal now shows column headers `C R POS ID KIND REF APPROVAL DIFF B/G DIRTY`, including separate bad/good region counts and `note`/`regions`/`note+regions` dirty breakdown; sidebar queue rows show compact approval tags (`ok`/`CHG`/`unap`/`INV`), bad/good counts, and `D(...)` dirty markers.
+- Added CLI `--filter all|review-needed|dirty|approved` to both open and `goldens` modes, sharing the `^o` queue filter predicates; updated usage/hints and docs.
+- Re-blessed affected UI-state fixtures pending human approval.
+- Tests: `cargo test -p game --features game/debug-tools --bin snapshot_review`, `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`, `./snapshot-review ui-states verify`; the six CHANGED solved goldens remain pending human review.
+
+---
+
+## 2026-12-31 — Draw exposed direct-column walls in mixed portal cells
+
+### game: draw exposed direct-column walls in mixed portal cells
+
+- Draw exposed wall voxels for a depth-0 column whose top cell is not the resolved layer when every visibility layer at that source cell has a drawable; portal-void competing layers keep walls suppressed (0009), fixing the missing direct cube side below a mixed top cell in 0029.
+- Added `mixed_cell_direct_column_keeps_its_wall_over_direct_void` (failed pre-fix: glyph read `' '` instead of `'▒'`) and `mixed_cell_direct_column_with_void_portal_layer_keeps_wall_hidden`.
+- Re-blessed solved fixtures whose only diffs were added exposed-side wall cells (0008/0012/0015/0017/0018/0019/0025); recorded agent approvals for the six already-approved fixtures and kept their prior approved copies.
+- Updated ROADMAP item 17, OCCLUSION_MODEL_PLAN progress, and 0029 analysis progress.
+- Tests: `cargo test --workspace --features game/debug-tools`; `./snapshot-tool verify-issues` (43 OK).
+
+---
+
 ## 2026-12-31 — Run solved golden verification in the regular test suite
 
 ### tooling: run solved golden verification in the regular test suite

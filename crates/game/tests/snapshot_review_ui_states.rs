@@ -34,17 +34,12 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
         "regions-bad-good-selected",
         "good-drag-preview",
         "save-confirmation",
-        "queue-modal",
         "quit-prompt",
         "narrow-80-controls",
         "no-diff-confused",
         "long-notes-no-regions",
         "regions-recreate-two",
         "region-delete",
-        "note-replace-confirm",
-        "note-delete-confirm",
-        "delete-snapshot-confirm",
-        "queue-after-delete",
         "narrow-long-context",
         "help-panel",
     ] {
@@ -75,7 +70,7 @@ fn ui_states_list_and_show_work_through_the_cli() {
     let all = run(&["ui-states", "show", "--all", "--plain"]);
     assert!(all.status.success());
     let all_text = String::from_utf8_lossy(&all.stdout);
-    for name in ["image-focus-clean", "narrow-long-context", "delete-snapshot-confirm"] {
+    for name in ["image-focus-clean", "narrow-long-context", "help-panel"] {
         assert!(
             all_text.contains(&format!("=== {name} (")),
             "show --all omitted {name}"

@@ -37,7 +37,7 @@ see across a cube top it is standing on.
 ## Debug tooling wishlist — rendering & FOV
 
 Captured while designing tooling for the portal-depth partial-visibility
-artifact (`snapshots/solved/black-block-deep-in-portal/PORTAL_FOV_DEPTH_ARTIFACT.md`),
+artifact (`snapshots/0066/PORTAL_FOV_DEPTH_ARTIFACT.md`),
 whose write-up names its own blocker: "no supported way to dump FOV internals
 for a loaded snapshot." Ordered by leverage, not implementation order. This is
 a wishlist; promote entries into numbered `Open` items (or fold into item 6)
@@ -214,7 +214,7 @@ installed anyway: no gdb/lldb/rr/perf/valgrind).
   marker. **Remaining:** keybindings/`InputMap` toggles, depth heatmap,
   draw-order readout, and mouse-hover → `explain_screen_cell`.
 
-### Mapping to `black-block-deep-in-portal`
+### Mapping to `0066`
 | Item | Role |
 |---|---|
 | W.A | prove load == capture; rule out nondeterminism before blaming FOV |
@@ -272,6 +272,14 @@ installed anyway: no gdb/lldb/rr/perf/valgrind).
   a wall voxel is visible on that ray*.
 - **Fixtures:** 0029 minimized repro (class A/B), 0027 box, `solved/0009` cliff
   sides as the anti-regression, plus the re-blessed 0007/0008/0010-0017 set.
+- **Progress (2026-12-31):** non-resolved direct (depth-0) columns in mixed
+  cells now draw their exposed walls into direct-owned void when every
+  visibility layer at the source cell is painted terrain; a competing
+  portal-void layer still suppresses the wall (issue 0009). This fills the
+  missing direct cube side in 0029 and re-blesses pure wall additions in seven
+  solved fixtures. Remaining: cross-frame/source walls over direct void
+  (0022/0024) and wall-over-void rejection (0027) still need the full
+  projected-coverage model.
 - **Related:** item 15 (class A shares the same cells); issues 0022, 0024,
   0027, 0029.
 
@@ -449,7 +457,7 @@ installed anyway: no gdb/lldb/rr/perf/valgrind).
   workflow. No open item currently owns this; file one if the count grows.
 
 ### 13. Fix black diagonal partial-square seam through adjacent portals — 2026-09
-- **Evidence:** `snapshots/solved/black-diagonal-portal-seam/` — standing on one of a
+- **Evidence:** `snapshots/0067/` — standing on one of a
   stacked pair of east-facing portals rendered a diagonal of
   `OUT_OF_SIGHT`-background partials on the 45-degree seam between their
   openings (`rel(k,-k)`, `k=1..5` in the capture; longer in the minimized repro).
@@ -473,7 +481,7 @@ installed anyway: no gdb/lldb/rr/perf/valgrind).
   green (536 passed / 9 skipped; 275 with `debug-tools`).
 
 ### 12. Fix portal-depth partial-visibility artifact — 2026-09
-- **Evidence:** `snapshots/solved/black-block-deep-in-portal/` — a black
+- **Evidence:** `snapshots/0066/` — a black
   `OUT_OF_SIGHT`-background partial at buffer `(49,37)` (rel `(15,1)`, depth 3)
   where depths 0–2 see the same absolute square `(37,45)` fully.
 - **Root cause:** sub-FOVs reaching the same transformed root through adjacent
@@ -486,7 +494,7 @@ installed anyway: no gdb/lldb/rr/perf/valgrind).
   cones and recomputes affected squares under the union. Top-level octant folds
   and blocker splits keep their arcs. Regression test
   `test_portal_slice_arcs_union_to_full_visibility`; full workspace suite green.
-  Debug outputs regenerated under `snapshots/solved/black-block-deep-in-portal/debug/`
+  Debug outputs regenerated under `snapshots/0066/debug/`
   (pre-fix minimization kept in `debug/pre-fix/`).
 
 ### 11. Floating squares travel through portals — 2026-09-23

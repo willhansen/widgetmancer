@@ -1,4 +1,4 @@
-Snapshot 9001 [SOLVED | DIRTY(regions) | flag:true | ref=approved | matches]
+Snapshot 9001 [DIRTY(regions) | ref=approved | matches]
 approved = current                                                              +human notes---------------------------+
 ############################################################                    |                                      |
 # *        . *  +       *        + * .        *   +      * #                    |                                      |
@@ -20,7 +20,7 @@ approved = current                                                              
 ############################################################                    |                                      |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
-                                                                                |>  9001 SOLVED current *              |
+                                                                                |>  9001 ok 0/0 D(reg)                 |
                                                                                 |                                      |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 |                                      |
                                                                                 +--------------------------------------+
  removed region #1 (bad)
- IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   [/]:select   u:undo
- a:flag   m:overlay   Tab:next pane   ^s:save & next   ?:help
+ IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   ^z:undo   m:overlay
+ Tab:next pane   ^s:save & next   ?:help

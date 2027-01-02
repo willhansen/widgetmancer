@@ -2,12 +2,11 @@ Each snapshot is a directory or a single markdown file. If extra files need to b
 added to a snapshot that is only a file, move it to a directory sharing the
 snapshot name, and rename the snapshot's main markdown file to `notes.md`.
 
-This directory represents existing and up-to-date snapshots. If a snapshot is no
-longer relevant, update it to relevancy or move it to the `solved/` subdirectory.
-Solved snapshots are never deleted and their numbers are never reused, so
-`solved/` is part of the record: new snapshots are numbered one past the highest
-number in `snapshots/` and `snapshots/solved/` combined. Their history also
-remains in git.
+Every snapshot lives directly under `snapshots/NNNN/`; there is no `solved/`
+subdirectory and no open/solved lifecycle. Numbers are never reused: new
+snapshots are numbered one past the highest existing number. Human approval is
+recorded in the snapshot's `snapshot/approval.json` and archived copy, and is
+the reference the review tool compares against current renders.
 
 ## Reviewing snapshots: see the pictures, leave a note
 
@@ -23,18 +22,17 @@ approve golden references.
 ```
 
 With no target (or `--all`) it sweeps every open snapshot in turn; a number or
-path reviews just that one. `goldens` reviews solved golden snapshots.
+path reviews just that one. `goldens` is an alias for the full snapshot queue.
 
 The tool renders the **current working tree** as "current", reads the capture
 or approved reference as the reference, and overlays flagged regions (`flags.json`)
-and golden regions. On a wide terminal the snapshot note (`notes.md`), draft
-golden regions, warnings, and `analysis.md` appear in a scrollable column
-(`PageUp`/`PageDown`).
+and golden regions. The sidebar holds the editable notes (`notes.md`), regions,
+queue, and read-only `analysis.md` panes.
 
 Editing keys are the standard line-editor keys (characters, `Enter`,
 `Backspace`/`Delete`, arrows, `Home`/`End`), shared with the in-game report
-overlay. `^s` appends the snapshot note to `notes.md` and stays on the
-snapshot; an empty note or missing `notes.md` is skipped. `^p` cancels.
+overlay. `^s` saves notes/regions and archive-approves the current render, then
+advances. `^c` quits; `Esc` cancels without quitting.
 
 A saved note is appended as:
 

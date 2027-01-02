@@ -34,8 +34,9 @@ reset. Snapshots can be combined with `--map` only when not loading.
 
 The repo-root `snapshot/` directory is a gitignored local scratch dump for
 `snapshot_tool` and manual dumps; it is not a tracked golden reference.
-`^p` files captures under `snapshots/` instead, and solved golden fixtures
-live under `snapshots/solved/*/snapshot/`.
+`^p` files captures under `snapshots/NNNN/`; all snapshots live in that flat
+numbered directory, with human-approved copies archived under
+`snapshots/NNNN/snapshot/approved/`.
 
 ### `snapshot-tool` (headless debug)
 
@@ -56,9 +57,9 @@ explains each changed cell in the current render; `render [--no-terrain-pass]
 so a suspected pass can be isolated; `render-at <dir> [--player X Y] [--rotate N]`
 renders a capture with the player moved (e.g. one step from where it was filed);
 `simulate <dir> --keys <chars> [--render-each]` steps a capture forward; and
-`verify-issues` checks that every `snapshots/solved/*` render matches its blessed
-`screen.txt` and still differs from `screen.pre-fix.txt` (a fixture that matches
-both proves nothing). The regular workspace test suite runs this check
+`verify-issues` checks that every snapshot with a `screen.pre-fix.txt` matches
+its human-approved `screen.txt` and still differs from `screen.pre-fix.txt` (a
+fixture that matches both proves nothing). The regular workspace test suite runs this check
 automatically via `crates/game/tests/solved_goldens.rs`; run the CLI command
 directly when you want the per-fixture report.
 
@@ -103,50 +104,34 @@ wheel scrolling works in the scrollable panes, queue modal, and help list; the
 diff pane label shows `(+N off-view)` when changed cells are outside the shared
 crop.
 
-With no target (or `--all`) it sweeps every open issue; numeric/path targets are
-reviewed in order, resolving open then solved. `./snapshot-review goldens` opens
-solved goldens. The queue overlay (`^o`) supports filters, issue jumps, and
-resuming the last position; `--fresh` ignores saved state.
+With no target (or `--all`) it sweeps every snapshot in number order; numeric/path
+targets are reviewed in order. `./snapshot-review goldens` is an alias for the
+full snapshot queue. `--filter all|review-needed|dirty|approved` limits the
+loaded queue; `--fresh` ignores saved state.
 
-Keys and gestures (notation: leading `^` = Ctrl, so `^s` = Ctrl+s; case respects Shift, so `^S` = Ctrl+Shift+s):
+Keys and gestures (notation: leading `^` = Ctrl):
 
-- `^s` — save/submit and advance (stays on the last fixture): writes
-  `snapshot/review.json`, writes the edited human description directly to
-  `notes.md` when it differs from the loaded baseline, moves approved snapshots
-  to `snapshots/solved/`, commits archive approval for approved game snapshots,
-  and shows a persistent result confirmation.
-- `^n` / `^p` — next / previous fixture; drafts stay in memory. On the
-  last fixture with dirty drafts it opens the quit prompt instead of exiting.
-- `^o` — queue overlay with filters, issue jumps, and resuming position;
-  `--fresh` ignores saved state.
-- `^r` — toggle the alternate reference (`candidate`/`last-approved`) when
-  it differs.
-- `Tab` / click — cycle/focus notes, image, regions, queue, and llm-notes panes
-  (focusing a sidebar pane expands it); drag the sidebar frame to resize width;
-  `PageUp`/`PageDown` scroll the focused pane or open modal/help list; `^a`
-  expands/collapses the LLM-notes pane analysis; `?` opens/closes the plain help
-  panel (also scrollable with the mouse wheel).
-- Image focus: left-drag empty area creates a numbered region of the currently
-  selected kind (`bad` by default; `g` toggles `bad`/`good`, shown as
-  `new:bad`/`new:good` in the hint heading). Drag a region interior or its
-  numbered `N:B`/`N:G` label to move it (labels make small/no-interior regions
-  movable too), or any edge/corner to resize. Thin regions (width or height 1,
-  including 1x1) resize from their edges too—when both edges of an axis
-  coincide, dragging expands toward the pointer. No mouse modifiers are
-  required, avoiding tmux capture. `x`/Backspace/Delete or middle-click
-  removes; `[`/`]` cycles; `u` undoes; `a` toggles the approved flag; `m`
-  toggles overlays. Right-drag pans the shared crop (`Esc` resets); `Esc`
-  cancels an active drag and restores its geometry; pointer capture clamps
-  outside-pane drags and release commits the clamped rectangle.
-- `^c` / `Esc` — quit or cancel a modal (no extra quit binding; `^p` is
-  previous, and `^b` is deliberately unbound for tmux); dirty quit prompts
-  offer `s` save all dirty snapshots and quit, `d` discard all and quit, or
-  stay.
-- `^d` reverts the current snapshot's unsaved note and region edits back to
-  baseline (never touches persisted files); `^e` replaces the persisted note
-  when the notes buffer has edits, or deletes it when the buffer is empty or
-  unchanged (confirmation prompt); `^x` deletes the current snapshot after
-  confirmation. `^k`/`^t` create in-memory game or self snapshots.
+- `^s` — save/submit and archive-approve the current render, then advance (stays
+  on the last fixture). Writes `snapshot/review.json`, notes/regions, `screen.txt`
+  and the approved archive copy. There is no separate solved directory or
+  lifecycle flag.
+- `^n` / `^p` — next / previous snapshot globally; drafts stay in memory. On the
+  last snapshot with dirty drafts it opens the quit prompt.
+- `Tab` / click — cycle/focus notes, image, regions, queue, and read-only
+  LLM-notes panes; drag the sidebar frame to resize. `PageUp`/`PageDown` scroll
+  the focused pane/help list; `?` opens the plain help panel. `Esc` cancels a
+  drag/pan or closes help; it does not quit.
+- Queue pane focus: `j`/`k`, arrows (including Left/Right), and the mouse wheel
+  browse previous/next snapshot directly; clicking a row opens it. Queue rows
+  show approval tag, bad/good region counts, and dirty markers.
+- Image focus: left-drag creates/moves/resizes numbered bad/good regions (`g`
+  toggles kind), `x`/Delete/Backspace or middle-click removes, `m` toggles
+  overlays, right-drag pans. `^z` undoes notes/regions (typing bursts within
+  about one second coalesce; region deletes/edits undo individually).
+- `^d` reverts the current snapshot's unsaved note and region edits; `^c` quits
+  (dirty quit prompt: `s` save all & quit, `d` discard all & quit, `Esc` stay).
+  `^k`/`^t` create in-memory game or reviewer self snapshots. `^r` toggles the
+  alternate candidate reference when it differs from the approved reference.
 - `snapshot_review ui-states list|show|verify|bless` manages the named,
   human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.
 

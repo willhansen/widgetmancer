@@ -100,6 +100,8 @@ mod tests {
     const ALLOWED: &[&str] = &[
         "src/lib.rs",
         "src/bin/portal_playground.rs",
+        // Snapshot review is an interactive UI, not deterministic game simulation.
+        "src/bin/snapshot_review/main.rs",
         // This audit test contains the literal it searches for.
         "src/logical_time.rs",
     ];
