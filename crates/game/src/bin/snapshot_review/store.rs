@@ -38,121 +38,7 @@ pub(crate) fn load_approval_info(
     candidate_text: &str,
     expected_dims: Option<(usize, usize)>,
 ) -> Result<ApprovalInfo, String> {
-    let (entry_opt, max_region_number) = debug::approval_history_summary(snapshot_dir);
-    let Some(entry) = entry_opt else {
-        return Ok(ApprovalInfo {
-            max_region_number,
-            ..ApprovalInfo::default()
-        });
-    };
-    let saved_hash = debug::golden_screen_hash(candidate_text);
-    let approved_hash = entry
-        .get("screen_hash")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let reviewer = entry
-        .get("reviewer")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let approved_at = entry
-        .get("approved_at")
-        .and_then(|value| value.as_str())
-        .unwrap_or("?");
-    let note = entry
-        .get("note")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let note_suffix = if note.is_empty() {
-        String::new()
-    } else {
-        format!(" — {note}")
-    };
-    let saved_copy = entry
-        .get("saved_copy")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let regions = debug::approval_regions(&entry);
-
-    let archived_result: Result<Vec<Vec<Glyph>>, String> = (|| {
-        if saved_copy.trim().is_empty() {
-            return Err("approval has no saved archived copy".to_string());
-        }
-        let path = safe_archive_path(snapshot_dir, saved_copy).ok_or_else(|| {
-            format!("approval archive path {saved_copy:?} escapes the snapshot directory")
-        })?;
-        let archived_text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("could not read {saved_copy}: {error}"))?;
-        let archived_hash = debug::golden_screen_hash(&archived_text);
-        if !approved_hash.is_empty() && archived_hash != approved_hash {
-            return Err(format!(
-                "archived copy hash {archived_hash} does not match manifest hash {approved_hash}"
-            ));
-        }
-        let expected_name = format!("screen-{approved_hash}.txt");
-        if approved_hash.is_empty()
-            || path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str())
-        {
-            return Err(format!(
-                "archived copy {saved_copy:?} does not match manifest screen hash {approved_hash:?}"
-            ));
-        }
-        let rows = debug::parse_screen_text(&archived_text)
-            .map_err(|error| format!("could not read {saved_copy}: {error}"))?;
-        let buffer = cells_to_buffer(&rows);
-        let dims = (
-            buffer.len(),
-            buffer.first().map_or(0, Vec::len),
-        );
-        if let Some(expected) = expected_dims {
-            if dims != expected {
-                return Err(format!(
-                    "archived copy size {}x{} does not match screen {}x{}",
-                    dims.0, dims.1, expected.0, expected.1
-                ));
-            }
-        }
-        Ok(buffer)
-    })();
-
-    Ok(match archived_result {
-        Err(reason) => ApprovalInfo {
-            state: ApprovalState::InvalidArchive {
-                reviewer: reviewer.clone(),
-            },
-            detail: format!(
-                "approval archive invalid ({reason}); last approved copy: {saved_copy}{note_suffix}"
-            ),
-            regions,
-            archived: None,
-            max_region_number,
-        },
-        Ok(buffer) => {
-            if approved_hash == saved_hash {
-                ApprovalInfo {
-                    state: ApprovalState::Approved {
-                        reviewer: reviewer.clone(),
-                    },
-                    detail: format!("approved by {reviewer} on {approved_at}{note_suffix}"),
-                    regions,
-                    archived: Some(buffer),
-                    max_region_number,
-                }
-            } else {
-                ApprovalInfo {
-                    state: ApprovalState::ChangedSince {
-                        reviewer: reviewer.clone(),
-                    },
-                    detail: format!(
-                        "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
-                    ),
-                    regions,
-                    archived: Some(buffer),
-                    max_region_number,
-                }
-            }
-        }
-    })
+    load_approval_with(snapshot_dir, candidate_text, expected_dims, true)
 }
 
 /// Lightweight approval state for queue metadata: validates manifest/hash and
@@ -161,6 +47,15 @@ pub(crate) fn load_approval_info(
 pub(crate) fn load_approval_metadata(
     snapshot_dir: &Path,
     candidate_text: &str,
+) -> Result<ApprovalInfo, String> {
+    load_approval_with(snapshot_dir, candidate_text, None, false)
+}
+
+fn load_approval_with(
+    snapshot_dir: &Path,
+    candidate_text: &str,
+    expected_dims: Option<(usize, usize)>,
+    parse_archive: bool,
 ) -> Result<ApprovalInfo, String> {
     let (entry_opt, max_region_number) = debug::approval_history_summary(snapshot_dir);
     let Some(entry) = entry_opt else {
@@ -197,7 +92,8 @@ pub(crate) fn load_approval_metadata(
         .and_then(|value| value.as_str())
         .unwrap_or("");
     let regions = debug::approval_regions(&entry);
-    let archive_check: Result<(), String> = (|| {
+
+    let archived_result: Result<Option<Vec<Vec<Glyph>>>, String> = (|| {
         if saved_copy.trim().is_empty() {
             return Err("approval has no saved archived copy".to_string());
         }
@@ -220,9 +116,28 @@ pub(crate) fn load_approval_metadata(
                 "archived copy {saved_copy:?} does not match manifest screen hash {approved_hash:?}"
             ));
         }
-        Ok(())
+        if !parse_archive {
+            return Ok(None);
+        }
+        let rows = debug::parse_screen_text(&archived_text)
+            .map_err(|error| format!("could not read {saved_copy}: {error}"))?;
+        let buffer = cells_to_buffer(&rows);
+        let dims = (
+            buffer.len(),
+            buffer.first().map_or(0, Vec::len),
+        );
+        if let Some(expected) = expected_dims {
+            if dims != expected {
+                return Err(format!(
+                    "archived copy size {}x{} does not match screen {}x{}",
+                    dims.0, dims.1, expected.0, expected.1
+                ));
+            }
+        }
+        Ok(Some(buffer))
     })();
-    Ok(match archive_check {
+
+    Ok(match archived_result {
         Err(reason) => ApprovalInfo {
             state: ApprovalState::InvalidArchive {
                 reviewer: reviewer.clone(),
@@ -234,7 +149,7 @@ pub(crate) fn load_approval_metadata(
             archived: None,
             max_region_number,
         },
-        Ok(()) => {
+        Ok(archived) => {
             if approved_hash == saved_hash {
                 ApprovalInfo {
                     state: ApprovalState::Approved {
@@ -242,7 +157,7 @@ pub(crate) fn load_approval_metadata(
                     },
                     detail: format!("approved by {reviewer} on {approved_at}{note_suffix}"),
                     regions,
-                    archived: None,
+                    archived,
                     max_region_number,
                 }
             } else {
@@ -254,7 +169,7 @@ pub(crate) fn load_approval_metadata(
                         "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
                     ),
                     regions,
-                    archived: None,
+                    archived,
                     max_region_number,
                 }
             }

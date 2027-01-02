@@ -219,6 +219,7 @@ enum Action {
     None,
     Redraw,
     SaveAndNext,
+    SaveAndLeave(PendingLeave),
     Next,
     Previous,
     Cancel,
@@ -440,14 +441,21 @@ impl ReviewApp {
         else {
             return;
         };
+        let is_current = index == self.index;
         match result {
             Ok(mut view) => {
                 view.state_revision = self.views[index].state_revision.wrapping_add(1);
                 self.views[index] = view;
-                self.metrics_cache = None;
+                if is_current {
+                    self.metrics_cache = None;
+                    self.dirty = true;
+                }
             }
             Err(error) => {
                 self.views[index].hydration_error = Some(error);
+                if is_current {
+                    self.dirty = true;
+                }
             }
         }
     }
@@ -661,15 +669,8 @@ impl ReviewApp {
         self.views.insert(at, view);
         self.sessions.insert(at, SessionState::default());
         self.reviewed.insert(at, false);
-        self.editor = TextBuffer::new();
-        self.note_baseline.clear();
-        self.notes_tail_cursor = false;
+        self.load_session();
         self.sidebar_expanded = Focus::Editor;
-        self.regions_scroll = 0;
-        self.queue_scroll = 0;
-        self.llm_scroll = 0;
-        self.selected_golden_region = None;
-        self.alternate_reference = false;
         self.focus = Focus::Editor;
         self.reset_transient_state();
         self.refresh_current_document();
@@ -884,24 +885,19 @@ impl ReviewApp {
         self.dirty = true;
     }
 
-    /// Move to the next issue; `false` when the queue is exhausted.
-    fn advance(&mut self) -> bool {
-        if self.index + 1 >= self.views.len() {
-            self.store_session();
-            if self.index < self.reviewed.len() {
-                self.reviewed[self.index] = true;
-            }
-            let _ = self.save_state();
+    /// Switch to `target`, hydrating it first and persisting session/queue
+    /// state. Returns whether the active snapshot changed.
+    fn switch_to(&mut self, target: usize) -> bool {
+        if target >= self.views.len() || target == self.index {
             return false;
         }
-        let target = self.index + 1;
         if let Err(error) = hydrate_view(&mut self.views[target]) {
             let root = self.views[target].snapshot_root.clone();
             self.notify(
                 format!("could not load {}: {error}", root.display()),
                 MessageLevel::Error,
             );
-            return true;
+            return false;
         }
         self.store_session();
         if self.index < self.reviewed.len() {
@@ -917,29 +913,26 @@ impl ReviewApp {
         true
     }
 
+    /// Move to the next issue; `false` when the queue is exhausted.
+    fn advance(&mut self) -> bool {
+        if self.index + 1 >= self.views.len() {
+            self.store_session();
+            if self.index < self.reviewed.len() {
+                self.reviewed[self.index] = true;
+            }
+            let _ = self.save_state();
+            return false;
+        }
+        self.switch_to(self.index + 1);
+        true
+    }
+
     /// Move to the previous issue; `false` when already at the start.
     fn retreat(&mut self) -> bool {
         if self.index == 0 {
             return false;
         }
-        let target = self.index - 1;
-        if let Err(error) = hydrate_view(&mut self.views[target]) {
-            let root = self.views[target].snapshot_root.clone();
-            self.notify(
-                format!("could not load {}: {error}", root.display()),
-                MessageLevel::Error,
-            );
-            return false;
-        }
-        self.store_session();
-        self.index = target;
-        self.load_session();
-        self.reset_transient_state();
-        self.ensure_current_queue_visible();
-        if let Err(error) = self.save_state() {
-            self.notify(format!("could not save queue state: {error}"), MessageLevel::Warning);
-        }
-        true
+        self.switch_to(self.index - 1)
     }
 
     fn refresh_after_approval(&mut self) -> Result<(), String> {
@@ -1592,10 +1585,10 @@ impl ReviewApp {
     }
 
     fn jump_to(&mut self, index: usize) {
-        if index >= self.views.len() {
+        if index >= self.views.len() || index == self.index {
             return;
         }
-        if index != self.index && self.has_unsaved_edits() {
+        if self.has_unsaved_edits() {
             self.leave_prompt = Some(PendingLeave::Jump(index));
             self.notify(
                 "unsaved snapshot changes: s save & leave, d abandon & leave, Esc stay",
@@ -1603,33 +1596,7 @@ impl ReviewApp {
             );
             return;
         }
-        if let Err(error) = hydrate_view(&mut self.views[index]) {
-            let root = self.views[index].snapshot_root.clone();
-            self.notify(
-                format!("could not load {}: {error}", root.display()),
-                MessageLevel::Error,
-            );
-            return;
-        }
-        if index != self.index {
-            self.store_session();
-            self.index = index;
-            self.load_session();
-        }
-        self.gesture = None;
-        self.after_pane = None;
-        self.message = None;
-        self.message_level = MessageLevel::Info;
-        self.quit_prompt = false;
-        self.leave_prompt = None;
-        self.help_open = false;
-        self.help_scroll = 0;
-        self.sidebar_resizing = false;
-        self.last.clear();
-        self.dirty = true;
-        if let Err(error) = self.save_state() {
-            self.notify(format!("could not save queue state: {error}"), MessageLevel::Warning);
-        }
+        self.switch_to(index);
     }
 
     fn list_scroll_margin(visible_rows: usize) -> usize {
@@ -1682,12 +1649,7 @@ impl ReviewApp {
         if target == self.index {
             return Action::None;
         }
-        let before = self.index;
         self.jump_to(target);
-        if self.index == before {
-            return Action::Redraw;
-        }
-        self.ensure_current_queue_visible();
         Action::Redraw
     }
 
@@ -1696,7 +1658,8 @@ impl ReviewApp {
             PendingLeave::Next => Action::Next,
             PendingLeave::Previous => Action::Previous,
             PendingLeave::Jump(index) => {
-                self.jump_to(index);
+                // The caller already resolved the dirty guard (save or discard).
+                self.switch_to(index);
                 Action::Redraw
             }
             PendingLeave::NewGame => self.create_game_snapshot(),
@@ -2008,16 +1971,9 @@ impl ReviewApp {
     fn handle_event_inner(&mut self, event: InputEvent) -> Action {
         if let Some(pending) = self.leave_prompt {
             match event {
-                InputEvent::Key(Key::Char('s')) => match self.save_current_snapshot() {
-                    Ok(outcome) => {
-                        self.pending_outcomes.push(outcome);
-                        self.leave_prompt = None;
-                        return self.finish_pending_leave(pending);
-                    }
-                    Err(error) => {
-                        self.notify(format!("save failed: {error}"), MessageLevel::Error);
-                    }
-                },
+                InputEvent::Key(Key::Char('s')) => {
+                    return Action::SaveAndLeave(pending);
+                }
                 InputEvent::Key(Key::Char('d')) => {
                     self.discard_current_edits();
                     self.leave_prompt = None;
@@ -2601,6 +2557,42 @@ impl ReviewApp {
                         self.notify(message, MessageLevel::Success);
                     }
                     (vec![outcome], false)
+                }
+                Err(error) => {
+                    self.notify(format!("save failed: {error}"), MessageLevel::Error);
+                    self.dirty = true;
+                    (Vec::new(), false)
+                }
+            },
+            Action::SaveAndLeave(pending) => match self.save_current_snapshot() {
+                Ok(outcome) => {
+                    let message = self.format_save_message(&outcome);
+                    self.last_result = Some(message.clone());
+                    self.dirty = true;
+                    self.leave_prompt = None;
+                    let mut outcomes = vec![outcome];
+                    match self.finish_pending_leave(pending) {
+                        Action::Next => {
+                            if self.advance() {
+                                self.notify(message, MessageLevel::Success);
+                                (outcomes, false)
+                            } else {
+                                outcomes.append(&mut self.pending_outcomes);
+                                (outcomes, true)
+                            }
+                        }
+                        Action::Previous => {
+                            self.retreat();
+                            self.notify(message, MessageLevel::Success);
+                            (outcomes, false)
+                        }
+                        _ => {
+                            if self.message.is_none() {
+                                self.notify(message, MessageLevel::Success);
+                            }
+                            (outcomes, false)
+                        }
+                    }
                 }
                 Err(error) => {
                     self.notify(format!("save failed: {error}"), MessageLevel::Error);
@@ -3485,12 +3477,26 @@ enum TuiEvent {
     },
 }
 
+/// Order unhydrated views by distance from `current` (next before previous on
+/// ties) so the snapshots a reviewer is most likely to switch to are ready
+/// first.
+fn prefetch_order(current: usize, total: usize, eligible: &[bool]) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..total.min(eligible.len()))
+        .filter(|&index| eligible[index])
+        .collect();
+    indices.sort_by_key(|&index| (index.abs_diff(current), usize::from(index < current)));
+    indices
+}
+
 fn spawn_prefetch(app: &ReviewApp, tx: mpsc::Sender<TuiEvent>) {
-    let targets: Vec<PathBuf> = app
+    let eligible: Vec<bool> = app
         .views
         .iter()
-        .filter(|view| !view.hydrated && view.hydration_error.is_none())
-        .map(|view| view.snapshot_root.clone())
+        .map(|view| !view.hydrated && view.hydration_error.is_none())
+        .collect();
+    let targets: Vec<PathBuf> = prefetch_order(app.index, app.views.len(), &eligible)
+        .into_iter()
+        .map(|index| app.views[index].snapshot_root.clone())
         .collect();
     if targets.is_empty() {
         return;
@@ -5158,9 +5164,63 @@ mod tests {
         let (outcomes, exit) = app.process_event(Event::Key(Key::Char('s')));
         assert_eq!(outcomes.len(), 1);
         assert!(exit, "leaving the last snapshot after save exits");
+        assert!(
+            app.last_result
+                .as_deref()
+                .is_some_and(|result| result.contains("saved #0001")),
+            "{:?}",
+            app.last_result
+        );
         let first_notes = std::fs::read_to_string(root.join("notes.md")).unwrap();
         assert!(first_notes.contains("first note"), "{first_notes}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn save_and_leave_from_queue_jump_confirms_and_leaves() {
+        let base = temp_dir("leave_save_jump");
+        let first = make_note_fixture(&base, "0001", false);
+        let second = make_note_fixture(&base, "0002", false);
+        let mut app = ReviewApp::new(vec![first, second]);
+        app.base_dir = Some(base.clone());
+        app.focus = Focus::Editor;
+        app.handle_event(Event::Key(Key::Char('x')));
+        app.jump_to(1);
+        assert_eq!(app.leave_prompt, Some(PendingLeave::Jump(1)));
+        let (outcomes, exit) = app.process_event(Event::Key(Key::Char('s')));
+        assert_eq!(outcomes.len(), 1);
+        assert!(!exit);
+        assert_eq!(app.index, 1);
+        assert!(app.leave_prompt.is_none());
+        assert_eq!(
+            app.last_result.as_deref(),
+            Some("saved #0001: 7-char note -> snapshots/0001")
+        );
+        assert!(app.message.as_deref().is_some_and(|message| message.contains("saved #0001")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn switching_snapshots_marks_departed_reviewed_across_navigation_paths() {
+        let dir = temp_dir("switch_reviewed");
+        let mut app = ReviewApp::new_golden(vec![
+            dummy_view(&dir, true),
+            dummy_view(&dir, true),
+            dummy_view(&dir, true),
+        ]);
+        app.term_width = 120;
+        app.term_height = 20;
+        app.focus = Focus::Queue;
+        app.handle_event(Event::Key(Key::Char('j')));
+        assert_eq!(app.index, 1);
+        assert!(app.reviewed[0], "queue browse should mark the departed snapshot reviewed");
+        app.jump_to(2);
+        assert_eq!(app.index, 2);
+        assert!(app.reviewed[1], "queue click should mark the departed snapshot reviewed");
+        assert!(app.retreat());
+        assert_eq!(app.index, 1);
+        assert!(app.reviewed[2], "previous navigation should mark the departed snapshot reviewed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5454,6 +5514,20 @@ mod tests {
         assert!(hydrate_view(&mut metadata).is_err());
         assert!(metadata.hydration_error.is_some());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prefetch_order_targets_snapshots_near_current_first() {
+        let all = [true, true, true, true, true];
+        assert_eq!(prefetch_order(2, 5, &all), vec![2, 3, 1, 4, 0]);
+        let current_hydrated = [true, true, false, true, true];
+        assert_eq!(
+            prefetch_order(2, 5, &current_hydrated),
+            vec![3, 1, 4, 0],
+            "next/previous neighbors must hydrate before distant snapshots"
+        );
+        let sparse = [true, false, false, true, false, true];
+        assert_eq!(prefetch_order(2, 6, &sparse), vec![3, 0, 5]);
     }
 
     #[test]

@@ -9,6 +9,19 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Simplify snapshot switching and prefetch nearby views
+
+### tooling: simplify snapshot switching and prefetch nearby views
+
+- Centralized snapshot activation in `ReviewApp::switch_to`: hydrate the target, persist the departing session/reviewed marker, restore the target session, reset transient UI, keep the current queue row visible, and save queue state. Global next/previous, queue browsing/clicks, and resolved leave-prompt jumps now share this path (so queue navigation also marks the departed snapshot reviewed and follows the queue consistently); jumping to the already-current snapshot is a no-op instead of clearing transient UI.
+- Save-and-leave from the dirty-snapshot prompt now goes through `process_event` as `Action::SaveAndLeave`, recording the normal save confirmation/`last_result` and returning the outcome immediately instead of silently queueing it; the guard is not re-triggered after the user resolves it.
+- Background prefetch now orders unhydrated views nearest-first around the selected snapshot (next before previous on ties) so adjacent snapshots are ready when the reviewer switches. `apply_hydrated` only invalidates the metrics cache and marks a redraw when the active view changes.
+- Simplified `insert_new_snapshot` to restore a default session instead of duplicating field resets, and folded the duplicated full/metadata approval loaders into one shared implementation with a parse-archive switch.
+- Added regression tests for nearest-first prefetch order, consistent reviewed markers across switching paths, and save-and-leave confirmation/outcome; updated review docs, testing plan, and README.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review`, plus the workspace suite and UI-state verification.
+
+---
+
 ## 2027-01-02 — Speed up snapshot_review build, startup, and drawing
 
 ### tooling: speed up snapshot_review build, startup, and drawing

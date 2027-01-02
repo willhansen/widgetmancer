@@ -166,8 +166,9 @@ editing the tool itself.
 
 Snapshots are loaded as lightweight metadata first, filtered, and then only the
 selected snapshot is rendered before the first frame; remaining views are
-hydrated lazily or by background prefetch. A zero-sized terminal report falls
-back to 120×40 until a valid resize arrives.
+hydrated lazily or by background prefetch ordered nearest-first around the
+selected snapshot. A zero-sized terminal report falls back to 120×40 until a
+valid resize arrives.
 
 ## Font debugging
 

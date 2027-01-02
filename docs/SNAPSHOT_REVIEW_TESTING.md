@@ -78,7 +78,9 @@ structural assertions for performance).
   frame-drag width resize, pane click+wheel scrolling, full-color unfocused
   image, notes word-editing shortcuts and input decoding, off-crop diff counting,
   confirmed note/snapshot deletion, no-diff
-  guidance, warning-status wrapping, and tier prominence cell styles.
+  guidance, warning-status wrapping, tier prominence cell styles, unified
+  switching/reviewed marks, save-and-leave confirmation, and nearest-first
+  prefetch ordering.
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,
   semantic screen text/cell assertions, persistent result/message inspection.

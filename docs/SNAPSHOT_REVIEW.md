@@ -27,8 +27,10 @@ snapshot_review --help
 - `--snapshots-dir DIR` (legacy alias `--issues-dir`): alternate fixture root.
 - Startup loads lightweight metadata for queue/filtering, hydrates/renders only
   the selected queue entry before the first frame, and prefetches the remaining
-  views in the background; navigating to an unhydrated entry hydrates it on
-  demand. `--filter` is applied before any view is rendered.
+  views in the background nearest-first (next before previous on ties) so
+  adjacent snapshots are ready when switching; navigating to an unhydrated entry
+  hydrates it on demand and marks it dirty if it is the active view.
+  `--filter` is applied before any view is rendered.
 - `./snapshot-review` uses the release build by default; set
   `SNAPSHOT_REVIEW_DEBUG=1` for the dev profile.
 
@@ -118,10 +120,14 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 
 - Queue order and edits are in memory. `^n`/`^p` move globally; queue-pane focus
   uses `j`/`k`, arrows (including Left/Right), and the mouse wheel to browse
-  directly, with `PgUp`/`PgDn` paging and click-to-open. Leaving a snapshot
-  with unsaved note or region changes requires `s` to save and leave, `d` to
-  abandon the draft and leave, or `Esc` to stay; switching navigation, queue
-  jumps/clicks, and `^k`/`^t` all enforce this guard. Each snapshot preserves
+  directly, with `PgUp`/`PgDn` paging and click-to-open. All switching paths
+  share one activation routine: hydrate the target, persist the departing
+  session and reviewed marker, restore the target session, reset transient
+  UI, keep the current queue row visible, and save queue state. Leaving a
+  snapshot with unsaved note or region changes requires `s` to save and leave,
+  `d` to abandon the draft and leave, or `Esc` to stay; switching navigation,
+  queue jumps/clicks, and `^k`/`^t` all enforce this guard, and save-and-leave
+  records the normal save confirmation/last result. Each snapshot preserves
   non-draft session state (pan, scroll, alternate reference).
 - `^z` undoes the most recent snapshot-affecting edit LIFO: note edits (bursts of
   typing within ~1 second coalesce into one undo step) and region
