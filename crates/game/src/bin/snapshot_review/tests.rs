@@ -127,21 +127,10 @@ fn region_labels_and_drag_preview_are_visible() {
         linked_snapshot: None,
         reason: None,
     };
-    let pane = build_overlay_pane(
-        &source,
-        &crop,
-        &[region],
-        true,
-        None,
-        2,
-        false,
-        None,
-    );
-    // Label is drawn on the row above the region's top-left (char x=2, y=0)
-    // and includes the status marker: `1:B`.
-    assert_eq!(pane[2][0].character, '1');
-    assert_eq!(pane[3][0].character, ':');
-    assert_eq!(pane[4][0].character, 'B');
+    let pane = build_overlay_pane(&source, &crop, &[region], true, None, 2, None);
+    // Label is drawn on the row above the region's top-left (char x=2, y=0).
+    assert_eq!(pane[2][0].character, '#');
+    assert_eq!(pane[3][0].character, '1');
     assert_eq!(pane[2][0].bg_color, RGB8::new(170, 35, 35));
     // A drag preview is visible even when committed overlays are off.
     let preview = build_overlay_pane(
@@ -151,11 +140,11 @@ fn region_labels_and_drag_preview_are_visible() {
         false,
         None,
         1,
-        false,
         Some([1, 1, 3, 2]),
     );
     assert_ne!(preview[2][1], blank_glyph());
-    assert_eq!(preview[2][0].character, '1');
+    assert_eq!(preview[2][0].character, '#');
+    assert_eq!(preview[3][0].character, '1');
 }
 
 #[test]
@@ -177,11 +166,7 @@ fn golden_mode_drag_creates_and_edits_regions() {
         Action::Redraw
     ));
     match app.gesture {
-        Some(Gesture::Create {
-            anchor,
-            current,
-            good: false,
-        }) => {
+        Some(Gesture::Create { anchor, current }) => {
             assert_eq!(anchor, (1, 1));
             assert_eq!(current, (3, 2));
         }
@@ -394,7 +379,7 @@ fn panels_share_one_crop_size() {
     let before: Vec<Vec<Glyph>> = vec![vec![blank_glyph(); height]; width];
     let after = before.clone();
     let crop = Crop { x0: 2, x1: 6, y0: 1, y1: 5 };
-    let pane = build_overlay_pane(&before, &crop, &[], true, None, 1, false, None);
+    let pane = build_overlay_pane(&before, &crop, &[], true, None, 1, None);
     let diff = build_diff_pane(&before, &after, &crop, &[]);
     assert_eq!(pane.len(), crop.width());
     assert_eq!(pane[0].len(), crop.height());
@@ -423,7 +408,7 @@ fn overlay_pane_tints_only_bad_region_cells() {
         linked_snapshot: None,
         reason: None,
     }];
-    let pane = build_overlay_pane(&source, &crop, &regions, true, None, 2, false, None);
+    let pane = build_overlay_pane(&source, &crop, &regions, true, None, 2, None);
     assert_eq!(pane[0][0], blank_glyph(), "unmarked cell is untouched");
     assert_ne!(pane[2][1], blank_glyph(), "marked region cell is tinted");
 }
@@ -623,36 +608,6 @@ fn ctrl_s_requests_save_and_next() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn good_overlay_masks_bad_region_tint() {
-    let (width, height) = (8, 4);
-    let source = vec![vec![blank_glyph(); height]; width];
-    let crop = Crop {
-        x0: 0,
-        x1: width,
-        y0: 0,
-        y1: height,
-    };
-    let region = |bounds: [i32; 4], status: &str| debug::GoldenRegion {
-        number: 1,
-        bounds,
-        status: status.to_string(),
-        note: None,
-        linked_snapshot: None,
-        reason: None,
-    };
-    let regions = vec![
-        region([0, 0, 1, 3], "good"),
-        region([0, 0, 3, 3], "bad"),
-    ];
-    let pane = build_overlay_pane(&source, &crop, &regions, true, None, 4, false, None);
-    let (color, strength) = golden_region_tint(&regions[0]);
-    let expected = tint_glyph(blank_glyph(), color, strength);
-    assert_eq!(
-        pane[2][1], expected,
-        "good cutout masks overlapping bad region back to good tint"
-    );
-}
 #[test]
 fn stacked_pane_labels_are_not_overwritten_by_separators() {
     let dir = temp_dir("stacked_labels");
@@ -1005,7 +960,7 @@ fn sidebar_scroll_clamps_to_available_lines() {
 }
 
 #[test]
-fn saved_state_tracks_reviewed_fixtures_by_identity() {
+fn saved_state_tracks_current_fixture_by_identity() {
     let dir = temp_dir("state_identity");
     let path = dir.join("state.json");
     let mut first = dummy_view(&dir, true);
@@ -1015,7 +970,6 @@ fn saved_state_tracks_reviewed_fixtures_by_identity() {
     let mut app = ReviewApp::new_golden(vec![first, second]);
     app.state_path = Some(path.clone());
     app.index = 1;
-    app.reviewed[1] = true;
     app.save_state().unwrap();
 
     let mut inserted = dummy_view(&dir, true);
@@ -1028,7 +982,6 @@ fn saved_state_tracks_reviewed_fixtures_by_identity() {
     restored.state_path = Some(path);
     restored.load_state();
     assert_eq!(restored.index, 2);
-    assert_eq!(restored.reviewed, vec![false, false, true]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1042,9 +995,8 @@ fn contextual_hints_are_focus_aware_and_help_lists_everything() {
         let lines = app.hint_lines();
         let joined = lines.join("\n");
         for label in [
-            "IMAGE FOCUS  new:bad",
+            "IMAGE FOCUS",
             "L-drag:new/move/resize",
-            "g:toggle kind",
             "R-drag:pan",
             "^s:save & next",
             "?:help",
@@ -1142,9 +1094,9 @@ fn shrinking_llm_analysis_clamps_scroll() {
 }
 
 #[test]
-fn good_regions_are_numbered_anywhere_and_do_not_delete_bad_regions() {
+fn regions_are_numbered_in_drag_order_and_survive_normalization() {
     use termion::event::MouseButton;
-    let dir = temp_dir("good_overlay");
+    let dir = temp_dir("region_numbering");
     let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
     app.term_width = 80;
     app.term_height = 24;
@@ -1185,37 +1137,21 @@ fn good_regions_are_numbered_anywhere_and_do_not_delete_bad_regions() {
             modifiers: Default::default(),
         }));
     };
-    // `g` arms good-region creation; plain drag on empty space creates it.
     app.focus = Focus::Image;
-    app.handle_event(InputEvent::Key(Key::Char('g')));
     drag(&mut app, 6, 6, 7, 7);
-    assert_eq!(app.views[0].golden_regions.len(), 1);
-    assert_eq!(app.views[0].golden_regions[0].number, 1);
-    assert_eq!(app.views[0].golden_regions[0].status, "good");
-    // `g` toggles back to bad; both share the same counter.
-    app.handle_event(InputEvent::Key(Key::Char('g')));
     drag(&mut app, 1, 1, 3, 3);
-    assert_eq!(app.views[0].golden_regions[1].number, 2);
-    assert_eq!(app.views[0].golden_regions[1].status, "bad");
-    // A good region can overlap a bad one; both stay numbered.
-    app.handle_event(InputEvent::Key(Key::Char('g')));
     drag(&mut app, 4, 4, 2, 2);
     assert_eq!(app.views[0].golden_regions.len(), 3);
-    assert!(app.views[0]
-        .golden_regions
-        .iter()
-        .any(|r| r.status == "bad" && r.number == 2));
-    assert!(app.views[0]
-        .golden_regions
-        .iter()
-        .any(|r| r.status == "good" && r.number == 3));
-    // Even a fully covered bad region survives normalization.
+    assert_eq!(
+        app.views[0]
+            .golden_regions
+            .iter()
+            .map(|r| (r.number, r.status.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(1, "bad"), (2, "bad"), (3, "bad")]
+    );
     normalize_regions(&mut app.views[0].golden_regions);
     assert_eq!(app.views[0].golden_regions.len(), 3);
-    assert!(app.views[0]
-        .golden_regions
-        .iter()
-        .any(|r| r.status == "bad" && r.number == 2));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1249,9 +1185,9 @@ fn new_snapshot_inserts_next_and_moves_current_behind_it() {
 }
 
 #[test]
-fn middle_click_deletes_cutout_and_undo_restores_geometry() {
+fn middle_click_deletes_overlapping_region_and_undo_restores_it() {
     use termion::event::{Event, MouseButton, MouseEvent};
-    let dir = temp_dir("cutout_undo");
+    let dir = temp_dir("region_undo");
     let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
     app.term_width = 80;
     app.term_height = 24;
@@ -1270,10 +1206,9 @@ fn middle_click_deletes_cutout_and_undo_restores_geometry() {
         app.handle_event(InputEvent::Mouse(MouseInput { kind: MouseKind::Release, button: Some(MouseButton::Left), x: tx1, y: ty1, modifiers: Default::default() }));
     };
     drag(&mut app, 1, 1, 3, 3);
-    app.handle_event(InputEvent::Key(Key::Char('g')));
     drag(&mut app, 4, 4, 2, 2);
     assert_eq!(app.views[0].golden_regions.len(), 2);
-    // Middle click inside the masked area removes the cutout only.
+    // Middle click removes the latest region containing the pointer.
     let tx = 2 * 2 + 1;
     let ty = 2 + 3;
     app.handle_event(Event::Mouse(MouseEvent::Press(
@@ -1282,14 +1217,11 @@ fn middle_click_deletes_cutout_and_undo_restores_geometry() {
         ty,
     )));
     assert_eq!(app.views[0].golden_regions.len(), 1);
-    assert_eq!(app.views[0].golden_regions[0].status, "bad");
-    // Undo restores the cutout.
+    assert_eq!(app.views[0].golden_regions[0].number, 1);
+    // Undo restores the removed region.
     app.handle_event(Event::Key(Key::Ctrl('z')));
     assert_eq!(app.views[0].golden_regions.len(), 2);
-    assert!(app.views[0]
-        .golden_regions
-        .iter()
-        .any(|r| r.status == "good"));
+    assert_eq!(app.views[0].golden_regions[1].number, 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1306,9 +1238,9 @@ fn ctrl_d_clears_in_memory_draft_edits() {
 }
 
 #[test]
-fn cutout_can_be_moved_resized_and_deleted() {
+fn overlapping_region_can_be_moved_resized_and_deleted() {
     use termion::event::{Event, MouseButton, MouseEvent};
-    let dir = temp_dir("cutout_drag");
+    let dir = temp_dir("region_drag");
     let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
     app.views[0].golden_regions = vec![
         debug::GoldenRegion {
@@ -1320,9 +1252,9 @@ fn cutout_can_be_moved_resized_and_deleted() {
             reason: None,
         },
         debug::GoldenRegion {
-            number: 0,
+            number: 2,
             bounds: [2, 2, 4, 4],
-            status: "good".to_string(),
+            status: "bad".to_string(),
             note: None,
             linked_snapshot: None,
             reason: None,
@@ -1337,33 +1269,24 @@ fn cutout_can_be_moved_resized_and_deleted() {
         height: 10,
     });
     let term = |sx: i32, sy: i32| ((2 * sx + 1) as u16, (sy + 3) as u16);
-    // Click center of cutout (3,3) and drag +1 right -> move to [3,2,5,4].
+    // Click center of inner region (3,3) and drag +1 right -> move to [3,2,5,4].
     let (x, y) = term(3, 3);
     app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, x, y)));
     let (hx, hy) = term(4, 3);
     app.handle_event(Event::Mouse(MouseEvent::Hold(hx, hy)));
     app.handle_event(Event::Mouse(MouseEvent::Release(hx, hy)));
-    let cutout = app.views[0]
-        .golden_regions
-        .iter()
-        .find(|r| r.status == "good")
-        .unwrap();
-    assert_eq!(cutout.bounds, [3, 2, 5, 4], "interior drag moves cutout");
+    assert_eq!(app.views[0].golden_regions[1].bounds, [3, 2, 5, 4]);
     // Drag right border x=5 at y=3 out to x=6 -> resize to [3,2,6,4].
     let (bx, by) = term(5, 3);
     app.handle_event(Event::Mouse(MouseEvent::Press(MouseButton::Left, bx, by)));
     let (rx, ry) = term(6, 3);
     app.handle_event(Event::Mouse(MouseEvent::Hold(rx, ry)));
     app.handle_event(Event::Mouse(MouseEvent::Release(rx, ry)));
-    let cutout = app.views[0]
-        .golden_regions
-        .iter()
-        .find(|r| r.status == "good")
-        .unwrap();
-    assert_eq!(cutout.bounds, [3, 2, 6, 4], "border drag resizes cutout");
-    // x deletes the selected cutout.
+    assert_eq!(app.views[0].golden_regions[1].bounds, [3, 2, 6, 4]);
+    // x deletes the selected region, leaving the outer one.
     app.handle_event(Event::Key(Key::Char('x')));
-    assert!(!app.views[0].golden_regions.iter().any(|r| r.status == "good"));
+    assert_eq!(app.views[0].golden_regions.len(), 1);
+    assert_eq!(app.views[0].golden_regions[0].number, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1432,7 +1355,7 @@ fn title_and_regions_pane_distinguish_flag_from_archive_approval_and_list_region
         debug::GoldenRegion {
             number: 2,
             bounds: [1, 1, 1, 1],
-            status: "good".to_string(),
+            status: "bad".to_string(),
             note: None,
             linked_snapshot: None,
             reason: None,
@@ -1442,9 +1365,13 @@ fn title_and_regions_pane_distinguish_flag_from_archive_approval_and_list_region
     let app = ReviewApp::new_golden(vec![view]);
     let session = TestSession::new(app, 120, 34);
     let screen = session.screen_text();
-    assert!(screen.contains("#1 bad [1:1:2:2]"), "{screen}");
+    assert!(screen.contains(REGIONS_TABLE_HEADER), "{screen}");
+    let first_row = format!("{:<2} {:>3} {:>3} {:>3} {:>3}", "#1", 1, 1, 2, 2);
+    assert!(screen.contains(&first_row), "{screen}");
     assert!(!screen.contains("note: gap"), "legacy metadata is ignored: {screen}");
-    assert!(screen.contains("#2 good [1:1:1:1]"), "{screen}");
+    let second_row = format!("{:<2} {:>3} {:>3} {:>3} {:>3}", "#2", 1, 1, 1, 1);
+    assert!(screen.contains(&second_row), "{screen}");
+    assert!(screen.contains(QUEUE_TABLE_HEADER), "{screen}");
     assert!(screen.contains("ref=approved"), "{screen}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1528,8 +1455,8 @@ fn save_and_leave_from_queue_jump_confirms_and_leaves() {
 }
 
 #[test]
-fn switching_snapshots_marks_departed_reviewed_across_navigation_paths() {
-    let dir = temp_dir("switch_reviewed");
+fn switching_snapshots_uses_one_activation_path() {
+    let dir = temp_dir("switch_path");
     let mut app = ReviewApp::new_golden(vec![
         dummy_view(&dir, true),
         dummy_view(&dir, true),
@@ -1538,15 +1465,18 @@ fn switching_snapshots_marks_departed_reviewed_across_navigation_paths() {
     app.term_width = 120;
     app.term_height = 20;
     app.focus = Focus::Queue;
+    app.message = Some("stale".to_string());
     app.handle_event(Event::Key(Key::Char('j')));
     assert_eq!(app.index, 1);
-    assert!(app.reviewed[0], "queue browse should mark the departed snapshot reviewed");
+    assert!(app.message.is_none(), "queue browse resets transient UI");
+    app.message = Some("stale".to_string());
     app.jump_to(2);
     assert_eq!(app.index, 2);
-    assert!(app.reviewed[1], "queue click should mark the departed snapshot reviewed");
+    assert!(app.message.is_none(), "queue click resets transient UI");
+    app.message = Some("stale".to_string());
     assert!(app.retreat());
     assert_eq!(app.index, 1);
-    assert!(app.reviewed[2], "previous navigation should mark the departed snapshot reviewed");
+    assert!(app.message.is_none(), "global previous resets transient UI");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2022,14 +1952,18 @@ fn harness_focus_gating_prevents_letter_hotkeys_from_eating_note_text() {
     session.key_char('a');
     assert_eq!(session.app.active.note.text(), "a");
     session.key_char('m');
-    assert_eq!(session.app.active.note.text(), "am");
+    session.key_char('?');
+    assert_eq!(session.app.active.note.text(), "am?");
+    assert!(!session.app.help_open, "? must edit notes in notes focus");
     // Tab moves to image focus; image-only letters toggle controls instead.
     session.key(Key::Char('\t'));
     assert_eq!(session.app.focus, Focus::Image);
     assert!(session.app.active.overlay_on);
     session.key_char('m');
     assert!(!session.app.active.overlay_on);
-    assert_eq!(session.app.active.note.text(), "am");
+    assert_eq!(session.app.active.note.text(), "am?");
+    session.key_char('?');
+    assert!(session.app.help_open, "? opens help outside notes focus");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2067,7 +2001,7 @@ fn mouse_hold_events_are_coalesced_consecutively() {
 }
 
 #[test]
-fn g_toggle_drag_creates_numbered_good_region_and_right_drag_pans() {
+fn drag_creates_numbered_regions_and_right_drag_pans() {
     let dir = temp_dir("harness_gesture");
     let mut view = dummy_view(&dir, true);
     let frame = vec![vec![blank_glyph(); 20]; 20];
@@ -2076,17 +2010,14 @@ fn g_toggle_drag_creates_numbered_good_region_and_right_drag_pans() {
     let app = ReviewApp::new_golden(vec![view]);
     let mut session = TestSession::new(app, 120, 20);
     session.key(Key::Char('\t'));
-    session.key_char('g');
-    assert!(session.screen_contains("new:good"), "{}", session.screen_text());
+    assert!(session.screen_contains("IMAGE FOCUS"), "{}", session.screen_text());
     let from = square_term(&session.app, 2, 5);
     let to = square_term(&session.app, 4, 6);
     session.drag(MouseButton::Left, from, to);
     let regions = &session.app.current().golden_regions;
     assert_eq!(regions.len(), 1);
-    assert_eq!(regions[0].status, "good");
+    assert_eq!(regions[0].status, "bad");
     assert_eq!(regions[0].number, 1);
-    // Toggling `g` back makes the next empty drag a bad region.
-    session.key_char('g');
     let from = square_term(&session.app, 6, 5);
     let to = square_term(&session.app, 7, 6);
     session.drag(MouseButton::Left, from, to);
@@ -2110,7 +2041,6 @@ fn g_toggle_drag_creates_numbered_good_region_and_right_drag_pans() {
     assert_ne!(crop_before.y0, crop_after.y0, "pan did not move the crop");
     session.key(Key::Esc);
     assert_eq!(session.app.active.pan, (0, 0));
-    assert!(session.screen_contains("view pan reset"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2308,7 +2238,7 @@ fn thin_and_single_cell_regions_resize_and_label_drag_moves_them() {
         debug::GoldenRegion {
             number: 2,
             bounds: [5, 2, 5, 2],
-            status: "good".to_string(),
+            status: "bad".to_string(),
             note: None,
             linked_snapshot: None,
             reason: None,
@@ -2442,7 +2372,7 @@ fn inactive_pane_is_strongly_dimmed_by_focus() {
 
     session.key(Key::Char('\t'));
     assert_eq!(session.app.focus, Focus::Image);
-    assert!(session.screen_contains("IMAGE FOCUS  new:bad"), "{}", session.screen_text());
+    assert!(session.screen_contains("IMAGE FOCUS"), "{}", session.screen_text());
     let image_focused = *session.cells().get(image_xy.0, image_xy.1).unwrap();
     let notes_dimmed = *session.cells().get(notes.x + 3, notes.y + 3).unwrap();
     assert_eq!(
@@ -2580,15 +2510,6 @@ fn exercise_command(command: keymap::Command) {
             session.key(key);
             assert!(!session.app.active.overlay_on);
         }
-        Command::ToggleCreateKind => {
-            let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
-            app.focus = Focus::Image;
-            let mut session = TestSession::new(app, 100, 30);
-            assert!(!session.app.create_good);
-            session.key(key);
-            assert!(session.app.create_good);
-            assert!(session.screen_contains("new region kind: good"));
-        }
         Command::DeleteRegion => {
             let mut view = dummy_view(&dir, true);
             view.golden_regions.push(debug::GoldenRegion {
@@ -2644,7 +2565,8 @@ fn exercise_command(command: keymap::Command) {
             }
         }
         Command::ToggleHelp => {
-            let app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+            let mut app = ReviewApp::new_golden(vec![dummy_view(&dir, true)]);
+            app.focus = Focus::Image;
             let mut session = TestSession::new(app, 100, 30);
             session.key(key);
             assert!(session.app.help_open);
@@ -2680,7 +2602,7 @@ fn noop_mouse_holds_do_not_trigger_redraws() {
 }
 
 #[test]
-fn sidebar_panes_scroll_with_mouse_wheel_and_help_opens_from_notes_focus() {
+fn sidebar_panes_scroll_and_help_opens_outside_notes_focus() {
     let base = temp_dir("sidebar_scroll");
     let root = base.join("0001");
     std::fs::create_dir_all(root.join("snapshot")).unwrap();
@@ -2721,6 +2643,12 @@ fn sidebar_panes_scroll_with_mouse_wheel_and_help_opens_from_notes_focus() {
         modifiers: Default::default(),
     });
     assert!(session.app.active.llm_scroll > before, "wheel over llm pane must scroll");
+    let note_before = session.app.active.note.text();
+    session.key(Key::Char('?'));
+    assert!(!session.app.help_open, "? must type in notes instead of opening help");
+    assert_eq!(session.app.active.note.text(), format!("{note_before}?"));
+    session.key(Key::Char('\t'));
+    assert_eq!(session.app.focus, Focus::Image);
     session.key(Key::Char('?'));
     assert!(session.app.help_open);
     assert!(session.screen_contains("Help"), "{}", session.screen_text());
@@ -2804,7 +2732,7 @@ fn sidebar_mouse_wheel_scrolls_panes_and_clicks_focus_and_select() {
     session.mouse(MouseEvent::Press(
         MouseButton::Left,
         regions.x + 1,
-        regions.y + 1,
+        regions.y + 2,
     ));
     assert_eq!(session.app.focus, Focus::Regions);
     assert_eq!(session.app.active.selected_region, Some(0));
@@ -2819,7 +2747,7 @@ fn sidebar_mouse_wheel_scrolls_panes_and_clicks_focus_and_select() {
     session.mouse(MouseEvent::Press(
         MouseButton::Left,
         queue.x + 1,
-        queue.y + 2,
+        queue.y + 3,
     ));
     assert_eq!(session.app.index, 1);
     assert_eq!(session.app.focus, Focus::Queue);

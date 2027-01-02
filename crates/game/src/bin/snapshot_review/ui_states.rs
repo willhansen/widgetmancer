@@ -42,16 +42,16 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         description: "human notes sidebar pane focused/expanded with unsaved typed text; image stays full color",
     },
     UiStateDef {
-        name: "regions-bad-good-selected",
+        name: "regions-selected",
         width: 120,
         height: 34,
-        description: "shared numbered bad/good regions with the regions pane focused/expanded and bad region selected",
+        description: "numbered regions with the regions pane focused/expanded and region selected",
     },
     UiStateDef {
-        name: "good-drag-preview",
+        name: "region-drag-preview",
         width: 120,
         height: 34,
-        description: "active drag creating a good region with live preview (g toggled)",
+        description: "active drag creating a region with live preview",
     },
     UiStateDef {
         name: "save-confirmation",
@@ -87,7 +87,7 @@ pub(crate) const UI_STATES: &[UiStateDef] = &[
         name: "regions-recreate-two",
         width: 120,
         height: 34,
-        description: "two newly recreated bad/good regions with dirty state",
+        description: "two newly recreated regions with dirty state",
     },
     UiStateDef {
         name: "region-delete",
@@ -225,7 +225,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app.help_open = true;
             app
         }
-        "regions-bad-good-selected" => {
+        "regions-selected" => {
             let mut app = base_app(def.width, def.height, false);
             let view = app.current_mut();
             view.after = diff_frame();
@@ -241,7 +241,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
                 debug::GoldenRegion {
                     number: 2,
                     bounds: [11, 5, 13, 6],
-                    status: "good".to_string(),
+                    status: "bad".to_string(),
                     note: None,
                     linked_snapshot: None,
                     reason: None,
@@ -253,16 +253,14 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             app.focus = Focus::Regions;
             app.sidebar_expanded = Focus::Regions;
             app.active.selected_region = Some(0);
-            app.notify("selected #1 bad [8,3,15,8]", MessageLevel::Info);
+            app.notify("selected #1 [8,3,15,8]", MessageLevel::Info);
             app
         }
-        "good-drag-preview" => {
+        "region-drag-preview" => {
             let mut app = base_app(def.width, def.height, false);
-            app.create_good = true;
             app.gesture = Some(Gesture::Create {
                 anchor: (18, 7),
                 current: (24, 11),
-                good: true,
             });
             app
         }
@@ -317,7 +315,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
                 debug::GoldenRegion {
                     number: 2,
                     bounds: [9, 4, 11, 6],
-                    status: "good".to_string(),
+                    status: "bad".to_string(),
                     note: None,
                     linked_snapshot: None,
                     reason: None,
@@ -342,7 +340,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             view.golden_regions = Vec::new();
             view.next_golden_region_number = 2;
             refresh_view_document(view);
-            app.notify("removed region #1 (bad)", MessageLevel::Info);
+            app.notify("removed region #1", MessageLevel::Info);
             app
         }
         "narrow-long-context" => {
@@ -814,7 +812,11 @@ mod tests {
             assert_eq!(first, second, "state {} is not deterministic", def.name);
             assert!(first.contains("FOCUS"), "state {} lacks focus heading", def.name);
             assert!(first.contains("^s:save & next"), "state {} lacks contextual save hint", def.name);
-            assert!(first.contains("?:help"), "state {} lacks help hint", def.name);
+            assert!(
+                first.contains("?:help") || first.contains("NOTES FOCUS"),
+                "state {} lacks help hint or notes focus",
+                def.name
+            );
             assert!(!first.contains("^b:"), "state {} still advertises tmux ^b", def.name);
             assert!(!first.contains("Ctrl+"), "state {} still uses Ctrl+ key notation", def.name);
             assert!(!first.contains("F1:"), "state {} still advertises F1", def.name);
@@ -837,15 +839,25 @@ mod tests {
         assert!(note.contains("human notes [editing]"));
         assert!(note.contains("stale star"));
 
-        let regions = render_plain("regions-bad-good-selected").unwrap();
-        assert!(regions.contains("1:B"), "{regions}");
-        assert!(regions.contains("2:G"), "{regions}");
-        assert!(regions.contains("#1 bad [8:3:15:8]"));
-        assert!(regions.contains("#2 good [11:5:13:6]"));
+        let regions = render_plain("regions-selected").unwrap();
+        assert!(regions.contains("#1"), "{regions}");
+        assert!(regions.contains("#2"), "{regions}");
+        assert!(regions.contains(REGIONS_TABLE_HEADER), "{regions}");
+        assert!(regions.contains(QUEUE_TABLE_HEADER), "{regions}");
+        let first_region = format!(
+            "{:<2} {:>3} {:>3} {:>3} {:>3}",
+            "#1", 8, 3, 15, 8
+        );
+        let second_region = format!(
+            "{:<2} {:>3} {:>3} {:>3} {:>3}",
+            "#2", 11, 5, 13, 6
+        );
+        assert!(regions.contains(&first_region), "{regions}");
+        assert!(regions.contains(&second_region), "{regions}");
 
-        let drag = render_plain("good-drag-preview").unwrap();
-        assert!(drag.contains("1:G"), "good drag preview label missing:\n{drag}");
-        assert!(drag.contains("IMAGE FOCUS  new:good"), "{drag}");
+        let drag = render_plain("region-drag-preview").unwrap();
+        assert!(drag.contains("#1"), "drag preview label missing:\n{drag}");
+        assert!(drag.contains("IMAGE FOCUS"), "{drag}");
 
         let saved = render_plain("save-confirmation").unwrap();
         assert!(saved.contains("saved #9001: 18-char note"));
@@ -856,8 +868,8 @@ mod tests {
 
         let narrow = render_plain("narrow-80-controls").unwrap();
         assert!(narrow.lines().all(|line| line.chars().count() <= 80));
-        assert!(narrow.contains("IMAGE FOCUS  new:bad"), "{narrow}");
-        assert!(narrow.contains("g:toggle kind"), "{narrow}");
+        assert!(narrow.contains("IMAGE FOCUS"), "{narrow}");
+        assert!(!narrow.contains("g:toggle kind"), "{narrow}");
         assert!(narrow.contains("R-drag:pan"), "{narrow}");
 
         let confused = render_plain("no-diff-confused").unwrap();

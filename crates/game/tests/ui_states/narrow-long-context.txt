@@ -8,17 +8,17 @@ approved = current                                    +human notes [editing]---+
  .      * +   .    *       +  *         .*  +       *.|                        |
          +* .        *   .+     *     .    +       .  +------------------------+
  *      + . *          * +        * .     +  *   .    + regions (0) -----------+
-   *   +.     *      .  +*        . *    +     *      |(no regions)            |
-     *+         *  .   +   *    .     * +    .   *    |                        |
+   *   +.     *      .  +*        . *    +     *      |#   X0  Y0  X1  Y1      |
+     *+         *  .   +   *    .     * +    .   *    |(no regions)            |
     .+ *         .*   +      *.        +*  .       *  +------------------------+
   . +    *     .    *+      .  *      +  .*          *+ queue (1/1) -----------+
-*  +       * .      + *   .      *   + .    *       . |>  9001 ok 0/0          |
-  +        . *     +    *          *+.        *   .  +|                        |
+*  +       * .      + *   .      *   + .    *       . |  ID STATUS   REG DRTY  |
+  +        . *     +    *          *+.        *   .  +|9001 approved   0       |
  +  *    .     *  +   .   *        + *          *   + +------------------------+
 +     *.         +  .       *    .+    *      .   *+  + llm notes (not human) -+
      .  *       + .*          *. +       *  .     + * |(no llm notes)          |
 ######################################################|                        |
                                                       +------------------------+
- legend: red bad region  green good region  cyan drag  yellow selected
+ legend: red known-bad region  cyan drag  yellow selected
  NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next
- ^a:approve render   ^z:undo   ^d:revert   ?:help
+ ^a:approve render   ^z:undo   ^d:revert

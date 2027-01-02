@@ -286,29 +286,28 @@ fn golden_review_mouse_drag_creates_a_persisted_region() {
     );
 }
 
-/// Bad and good regions share one stable numbering sequence; both persist in
-/// archive approval. Legacy region metadata editing (`e`) is gone.
+/// Region numbers stay stable across creation and persist in archive
+/// approval. Legacy region metadata editing (`e`) is gone.
 #[test]
-fn golden_review_shared_region_numbers_and_approve_stay() {
+fn golden_review_region_numbers_and_approve_stay() {
     let snapshots = fixture("golden_regions", &["0004"]);
     let approval_path = snapshots.join("0004/snapshot/approval.json");
     let mut pty = spawn_goldens(&snapshots);
     assert!(pty.wait_for(ALT_SCREEN_ON, TIMEOUT), "did not enter alt screen");
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), Duration::from_secs(30)));
 
-    // Left-drag on empty space creates bad region #1.
+    // Left-drag on empty space creates region #1.
     pty.send(b"\x1b[<0;10;8M").unwrap();
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
-    assert!(pty.wait_for_screen("1:B", TIMEOUT), "bad region label missing:\n{}", pty.screen_text());
-    // `g` switches new-region kind to good; plain drag creates #2 in the same counter.
-    pty.send(b"g").unwrap();
+    assert!(pty.wait_for_screen("#1", TIMEOUT), "region label missing:\n{}", pty.screen_text());
+    // A second drag increments the shared counter to #2.
     pty.send(b"\x1b[<0;55;18M").unwrap();
     pty.send(b"\x1b[<32;70;22M").unwrap();
     pty.send(b"\x1b[<0;70;22m").unwrap();
     assert!(
-        pty.wait_for_screen("2:G", TIMEOUT),
-        "good region label missing:\n{}",
+        pty.wait_for_screen("#2", TIMEOUT),
+        "second region label missing:\n{}",
         pty.screen_text()
     );
     // `e` no longer opens a region editor; image-focus non-hotkeys are ignored.
@@ -335,10 +334,10 @@ fn golden_review_shared_region_numbers_and_approve_stay() {
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
 
     assert!(status.success(), "non-zero exit; output:\n{out}");
-    assert!(approval.contains("\"number\": 1"), "bad number missing:\n{approval}");
-    assert!(approval.contains("\"number\": 2"), "good number missing:\n{approval}");
-    assert!(approval.contains("\"status\": \"bad\""), "bad status missing:\n{approval}");
-    assert!(approval.contains("\"status\": \"good\""), "good status missing:\n{approval}");
+    assert!(approval.contains("\"number\": 1"), "first number missing:\n{approval}");
+    assert!(approval.contains("\"number\": 2"), "second number missing:\n{approval}");
+    assert!(approval.contains("\"status\": \"bad\""), "region status missing:\n{approval}");
+    assert!(!approval.contains("\"status\": \"good\""), "single region kind only:\n{approval}");
     assert!(!approval.contains("ignored"), "image-focus typing leaked into metadata:\n{approval}");
 }
 
@@ -483,6 +482,8 @@ fn pty_sidebar_frame_drag_and_help_panel_lists_keys() {
     assert!(wait_for_growth(&pty, before, TIMEOUT), "sidebar frame drag produced no redraw");
     assert!(pty.screen_text().contains("human notes"), "{}", pty.screen_text());
 
+    pty.send(b"\t").unwrap();
+    assert!(pty.wait_for_screen("IMAGE FOCUS", TIMEOUT), "{}", pty.screen_text());
     pty.send(b"?").unwrap();
     assert!(pty.wait_for_screen("Help", TIMEOUT), "{}", pty.screen_text());
     assert!(pty.screen_text().contains("Navigate & help"), "{}", pty.screen_text());
@@ -507,7 +508,6 @@ fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
         "NOTES FOCUS",
         "type:edit notes",
         "^s:save & next",
-        "?:help",
     ] {
         assert!(screen.contains(label), "missing contextual hint {label}:\n{screen}");
     }
@@ -520,6 +520,16 @@ fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
     assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
     assert_eq!(pty.output().len(), before, "F1 should be ignored");
 
+    // '?' is text in notes focus; help is available from the other panes.
+    pty.send(b"?").unwrap();
+    assert!(pty.wait_for_screen("DIRTY(note)", TIMEOUT), "{}", pty.screen_text());
+    pty.send(b"\x04").unwrap();
+    assert!(pty.wait_until_quiet(Duration::from_millis(100), TIMEOUT));
+    assert!(!pty.screen_text().contains("Help — keys"), "{}", pty.screen_text());
+
+    pty.send(b"\t").unwrap();
+    assert!(pty.wait_for_screen("IMAGE FOCUS", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.screen_text().contains("?:help"), "{}", pty.screen_text());
     pty.send(b"?").unwrap();
     assert!(pty.wait_for_screen("Help — keys & mouse", TIMEOUT), "{}", pty.screen_text());
     assert!(pty.screen_text().contains("L-drag") || pty.screen_text().contains("drag"), "{}", pty.screen_text());
@@ -538,7 +548,7 @@ fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
     assert!(pty.wait_for_screen("Snapshot 0004", TIMEOUT));
     assert!(wait_until_quiet(&pty, Duration::from_millis(200), TIMEOUT));
     let narrow = pty.screen_text();
-    for label in ["NOTES FOCUS", "^s:save & next", "?:help"] {
+    for label in ["IMAGE FOCUS", "^s:save & next", "?:help"] {
         assert!(narrow.contains(label), "80-col layout dropped hint {label}:\n{narrow}");
     }
     pty.send(QUIT).unwrap();
@@ -547,7 +557,7 @@ fn contextual_hints_help_panel_and_ctrl_a_toggles_analysis() {
 }
 
 #[test]
-fn g_toggle_good_region_and_right_drag_pan_via_sgr_pty() {
+fn region_drag_and_right_drag_pan_via_sgr_pty() {
     let snapshots = fixture("pty_regions_pan", &["0004"]);
     let approval_path = snapshots.join("0004/snapshot/approval.json");
     let mut pty = spawn_goldens(&snapshots);
@@ -557,14 +567,13 @@ fn g_toggle_good_region_and_right_drag_pan_via_sgr_pty() {
     pty.send(b"\x1b[<0;10;8M").unwrap();
     pty.send(b"\x1b[<32;20;12M").unwrap();
     pty.send(b"\x1b[<0;20;12m").unwrap();
-    assert!(pty.wait_for_screen("1:B", TIMEOUT));
+    assert!(pty.wait_for_screen("#1", TIMEOUT));
 
-    // `g` toggles the new-region kind; plain drag on empty area creates good.
-    pty.send(b"g").unwrap();
+    // Plain drag on empty area creates the next numbered region.
     pty.send(b"\x1b[<0;55;18M").unwrap();
     pty.send(b"\x1b[<32;70;22M").unwrap();
     pty.send(b"\x1b[<0;70;22m").unwrap();
-    assert!(pty.wait_for_screen("2:G", TIMEOUT), "{}", pty.screen_text());
+    assert!(pty.wait_for_screen("#2", TIMEOUT), "{}", pty.screen_text());
 
     // The trimmed frame fits the pane here, so right-drag panning cannot
     // scroll into blank margins; Esc simply leaves the view unchanged.
@@ -581,7 +590,7 @@ fn g_toggle_good_region_and_right_drag_pan_via_sgr_pty() {
     let approval = std::fs::read_to_string(&approval_path).unwrap();
     std::fs::remove_dir_all(snapshots.parent().unwrap()).ok();
     assert!(approval.contains("\"status\": \"bad\""), "{approval}");
-    assert!(approval.contains("\"status\": \"good\""), "{approval}");
+    assert!(!approval.contains("\"status\": \"good\""), "{approval}");
     assert!(approval.contains("\"number\": 1"), "{approval}");
     assert!(approval.contains("\"number\": 2"), "{approval}");
 }

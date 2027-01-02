@@ -23,12 +23,12 @@ structural assertions for performance).
    every registry action.
 3. **Layout-level gesture matrix.** Exercise region gestures through genuinely
    rendered layouts (80x24, 120x40, larger): empty area/interior/corner/edge,
-   thin (1×N, 2-wide) and 1×1 regions, thin-edge resizing, label-drag move, and g-toggle good creation,
-   shared bad/good numbering, zero-distance click threshold, pointer capture
+   thin (1×N, 2-wide) and 1×1 regions, thin-edge resizing, label-drag move,
+   shared numbering, zero-distance click threshold, pointer capture
    outside the pane, clamping, right-drag panning, and Esc cancel/restore.
 4. **Raw input decoding.** `game::input_decode` unit tests cover SGR mouse
    parsing (left/right/middle/wheel, motion, Shift/Ctrl/Alt bits, release),
-   CSI/SS3 keys, UTF-8, and lone-escape flushing. A PTY test sends raw `g` and
+   CSI/SS3 keys, UTF-8, and lone-escape flushing. A PTY test sends raw
    right-button SGR sequences through the real binary to prove the TUI uses the
    decoder rather than Termion 2's mouse parser (which drops right-button
    motion and modifier bits).
@@ -39,8 +39,8 @@ structural assertions for performance).
 6. **Named human-reviewed UI state snapshots.** `snapshot_review ui-states`
    renders deterministic synthetic UI states through the normal draw path into
    checked-in plain-text screens (`crates/game/tests/ui_states/`):
-   `image-focus-clean`, `note-editor-dirty`, `regions-bad-good-selected`,
-   `good-drag-preview`, `save-confirmation`, `quit-prompt`,
+   `image-focus-clean`, `note-editor-dirty`, `regions-selected`,
+   `region-drag-preview`, `save-confirmation`, `quit-prompt`,
    `narrow-80-controls`, `no-diff-confused`, `long-notes-no-regions`,
    `regions-recreate-two`, `region-delete`, `narrow-long-context`, `help-panel`. `verify` runs in tests and fails on layout/copy drift;
    `show <name>` renders truecolor for human inspection (or `show --all` /
@@ -79,13 +79,14 @@ structural assertions for performance).
   expansion, frame-drag width resize, pane click+wheel scrolling, full-color
   unfocused image, notes word-editing shortcuts and input decoding, off-crop
   diff counting, dirty leave/quit prompts, no-diff guidance, warning-status
-  wrapping, tier prominence cell styles, unified switching/reviewed marks,
+  wrapping, tier prominence cell styles, unified switching,
   save-and-leave confirmation, and nearest-first prefetch ordering.
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,
   semantic screen text/cell assertions, persistent result/message inspection.
 - `snapshot_review/keymap.rs` tests: table-driven binding/command contract,
-  focus gating, focus-aware contextual hints, and the complete `?` help list.
+  focus gating (including `?` typing in notes and opening help elsewhere),
+  focus-aware contextual hints, and the complete `?` help list.
 - `snapshot_review/model.rs`/`render.rs`/`draw.rs`/`input.rs`: pure region/
   metrics/crop/overlay helpers, sidebar/layout geometry, drawing, and
   event/gesture dispatch; unit coverage lives in `tests.rs`.
@@ -109,7 +110,7 @@ structural assertions for performance).
 2. Command/keymap registry, contract tests, focus behavior, focus-aware
    contextual hints and `?` help panel replacing the exhaustive controls block.
 3. Region gesture state machine: threshold, corner/interior/edge/thin/1×1/label
-   hit rules, g-toggle good creation anywhere, shared numbering, preview/commit equality,
+   hit rules, shared numbering, preview/commit equality,
    pointer capture/clamping, right-drag pan + Esc reset, real-layout matrix.
 4. Raw stdin/SGR decoder + input coalescing + metrics cache/redraw suppression;
    deterministic burst and cache tests.

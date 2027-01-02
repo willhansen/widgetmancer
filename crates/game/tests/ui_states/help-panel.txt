@@ -1,5 +1,5 @@
 Snapshot 9001 [clean | ref=approved | matches]
-approve+-  Help — keys & mouse (1-23 of 33) — Esc/? closes  --------------------------------+------+
+approve+-  Help — keys & mouse (1-23 of 32) — Esc/? closes  --------------------------------+------+
 #######|== Navigate & help ==                                                               |      |
 # *    |Tab cycle focus: notes / image / regions / queue / llm                              |      |
 #   *  |^s save annotations/candidate and advance (stays on last)                           |      |
@@ -8,7 +8,7 @@ approve+-  Help — keys & mouse (1-23 of 33) — Esc/? closes  ----------------
 #  .   |^p previous snapshot                                                                |      |
 #*     |^c quit (dirty snapshots prompt save-all / discard-all)                             |      |
 #  *   |Esc cancel drag/close help, reset pan                                               |      |
-#    * |? open/close the full keyboard and mouse help list                                  |      |
+#    * |? open/close the full keyboard and mouse help list (outside notes editing)          |      |
 #      |                                                                                    |      |
 #     .|== Panels & notes ==                                                                |------+
 #   . +|PgUp/Dn scroll the focused pane (or open modal/help list)                           |------+
@@ -19,12 +19,12 @@ approve+-  Help — keys & mouse (1-23 of 33) — Esc/? closes  ----------------
 #+     |== Image & regions ==                                                               |------+
 #######|x/Delete remove selected region                                                     |      |
        |m toggle region overlays                                                            |      |
-       |g toggle new-region kind for empty-area drag (bad/good)                             |      |
-       |                                                                                    |------+
+       |                                                                                    |      |
        |== Mouse ==                                                                         |------+
-       |drag empty area: create selected kind; region interior or label: move; edge/corner: |      |
+       |drag empty area: create selected kind; region interior or label: move; edge/corner: |------+
+       |resize                                                                              |      |
        |                                                                                    |      |
        +------------------------------------------------------------------------------------+------+
  no visual difference — type notes, drag regions, ^s save, ? help
- IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region
- ^z:undo   m:overlay   Tab:next pane   ^s:save & next   ?:help
+ IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   ^z:undo   m:overlay
+ Tab:next pane   ^s:save & next   ?:help

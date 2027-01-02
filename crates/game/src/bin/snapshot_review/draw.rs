@@ -24,21 +24,14 @@ impl ReviewApp {
         let title = self.title_for(&metrics);
         self.put_line(&mut cells, 0, &title, TITLE_FG, TITLE_BG);
 
-        let (drag_preview, drag_good) = match self.gesture {
-            Some(Gesture::Create {
-                anchor,
-                current,
-                good,
-            }) => (
-                Some([
-                    anchor.0.min(current.0),
-                    anchor.1.min(current.1),
-                    anchor.0.max(current.0),
-                    anchor.1.max(current.1),
-                ]),
-                good,
-            ),
-            _ => (None, false),
+        let drag_preview = match self.gesture {
+            Some(Gesture::Create { anchor, current }) => Some([
+                anchor.0.min(current.0),
+                anchor.1.min(current.1),
+                anchor.0.max(current.0),
+                anchor.1.max(current.1),
+            ]),
+            _ => None,
         };
         let drag_focus_override = match self.gesture {
             Some(Gesture::Region(RegionDrag::Move { index, original, .. }))
@@ -110,7 +103,6 @@ impl ReviewApp {
                     self.active.overlay_on,
                     self.active.selected_region,
                     view.next_golden_region_number,
-                    drag_good,
                     drag_preview,
                     drag_tint,
                     tints.as_ref(),
@@ -268,7 +260,7 @@ impl ReviewApp {
         {
             "no visual difference — type notes, drag regions, ^s save, ? help".to_string()
         } else if self.active.overlay_on {
-            "legend: red bad region  green good region  cyan drag  yellow selected"
+            "legend: red known-bad region  cyan drag  yellow selected"
                 .to_string()
         } else {
             String::new()
@@ -441,10 +433,11 @@ impl ReviewApp {
             &format!("regions ({})", self.current().golden_regions.len()),
             self.focus == Focus::Regions,
         );
-        if let Some(inner) = self.draw_sidebar_content_lines(
+        self.draw_sidebar_content_lines(
             cells,
             panes.regions,
             self.active.regions_scroll,
+            Some(REGIONS_TABLE_HEADER),
             self.current()
                 .golden_regions
                 .iter()
@@ -452,27 +445,20 @@ impl ReviewApp {
                 .map(|(index, region)| {
                     (
                         format!(
-                            "#{} {} [{}:{}:{}:{}]",
-                            region.number,
-                            region.status,
+                            "{:<2} {:>3} {:>3} {:>3} {:>3}",
+                            format!("#{}", region.number),
                             region.bounds[0],
                             region.bounds[1],
                             region.bounds[2],
                             region.bounds[3],
                         ),
-                        if region.status == "good" {
-                            RGB8::new(150, 230, 170)
-                        } else {
-                            RGB8::new(255, 180, 160)
-                        },
+                        RGB8::new(255, 180, 160),
                         Some(index) == self.active.selected_region,
                     )
                 })
                 .collect::<Vec<_>>(),
             "(no regions)",
-        ) {
-            let _ = inner;
-        }
+        );
 
         let queue_lines: Vec<(String, RGB8, bool)> = (0..self.views.len())
             .map(|index| {
@@ -490,31 +476,12 @@ impl ReviewApp {
                 } else {
                     format!(" D({})", dirty_parts.join(","))
                 };
-                let approval = match view.approval.state {
-                    ApprovalState::Approved => "ok",
-                    ApprovalState::ChangedSince => "CHG",
-                    ApprovalState::Unapproved => "unap",
-                    ApprovalState::InvalidArchive { .. } => "INV",
-                };
-                let regions = view
-                    .golden_regions
-                    .iter()
-                    .fold((0usize, 0usize), |(bad, good), region| {
-                        if region.status == "good" {
-                            (bad, good + 1)
-                        } else {
-                            (bad + 1, good)
-                        }
-                    });
-                let reviewed = if self.reviewed.get(index).copied().unwrap_or(false) { "*" } else { " " };
-                let marker = if index == self.index { ">" } else { " " };
                 (
                     format!(
-                        "{marker}{reviewed} {:>4} {} {}/{}{}",
+                        "{:>4} {:<8} {:>3}{}",
                         view.number,
-                        approval,
-                        regions.0,
-                        regions.1,
+                        view.approval.state.status_label(),
+                        view.golden_regions.len(),
                         dirty
                     )
                     .trim_end()
@@ -538,10 +505,11 @@ impl ReviewApp {
             ),
             self.focus == Focus::Queue,
         );
-        let _ = self.draw_sidebar_content_lines(
+        self.draw_sidebar_content_lines(
             cells,
             panes.queue,
             self.queue_scroll,
+            Some(QUEUE_TABLE_HEADER),
             queue_lines,
             "(empty queue)",
         );
@@ -563,29 +531,54 @@ impl ReviewApp {
             .into_iter()
             .map(|line| (line, RGB8::new(130, 140, 160), false))
             .collect();
-        let _ = self.draw_sidebar_content_lines(
+        self.draw_sidebar_content_lines(
             cells,
             panes.llm,
             self.active.llm_scroll,
+            None,
             llm_entries,
             "(no llm notes)",
         );
     }
 
-    /// Draw lines clipped/scrolled inside a sidebar pane's inner rectangle.
+    /// Draw lines clipped/scrolled inside a sidebar pane's inner rectangle,
+    /// with an optional fixed header row above the scrollable body.
     pub(crate) fn draw_sidebar_content_lines(
         &self,
         cells: &mut CellGrid,
         rect: Rect,
         scroll: usize,
+        header: Option<&str>,
         lines: Vec<(String, RGB8, bool)>,
         empty_text: &str,
-    ) -> Option<Rect> {
+    ) {
         let inner = rect.inner();
         let width = inner.width as usize;
         let height = inner.height as usize;
         if width == 0 || height == 0 {
-            return None;
+            return;
+        }
+        let header_fg = RGB8::new(130, 140, 160);
+        let mut body_y = inner.y;
+        let mut body_height = height;
+        if let Some(header) = header {
+            ui::fill_rect(cells, self.term_width, self.term_height, inner.x, inner.y, inner.width, 1, header_fg, DOC_BG);
+            ui::put_text_at(
+                cells,
+                self.term_width,
+                self.term_height,
+                inner.x,
+                inner.y,
+                header,
+                header_fg,
+                DOC_BG,
+                inner.width,
+            );
+            body_y += 1;
+            body_height = body_height.saturating_sub(1);
+            if body_height == 0 {
+                return;
+            }
         }
         if lines.is_empty() {
             ui::put_text_at(
@@ -593,21 +586,21 @@ impl ReviewApp {
                 self.term_width,
                 self.term_height,
                 inner.x,
-                inner.y,
+                body_y,
                 empty_text,
                 RGB8::new(130, 140, 160),
                 DOC_BG,
                 inner.width,
             );
-            return Some(inner);
+            return;
         }
         for (row, (text, fg, selected)) in lines
             .iter()
             .skip(scroll)
-            .take(height)
+            .take(body_height)
             .enumerate()
         {
-            let y = inner.y + row as u16;
+            let y = body_y + row as u16;
             let (fg, bg) = if *selected {
                 (
                     review_ui::REGION_SELECTED_LABEL_FG,
@@ -629,7 +622,6 @@ impl ReviewApp {
                 inner.width,
             );
         }
-        Some(inner)
     }
 
     pub(crate) fn draw_help_modal(&mut self, cells: &mut CellGrid, main_bottom: u16) {

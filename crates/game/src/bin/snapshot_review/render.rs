@@ -143,25 +143,14 @@ pub(crate) fn window_crop(
 
 // --- note ---
 
-pub(crate) fn golden_status_marker(status: &str) -> char {
-    match status {
-        "good" => 'G',
-        "bad" => 'B',
-        _ => '?',
-    }
-}
-
-pub(crate) fn golden_label_colors(status: &str, selected: bool) -> (RGB8, RGB8) {
+pub(crate) fn golden_label_colors(selected: bool) -> (RGB8, RGB8) {
     if selected {
         return (
             review_ui::REGION_SELECTED_LABEL_FG,
             review_ui::REGION_SELECTED_LABEL_BG,
         );
     }
-    match status {
-        "good" => (RGB8::new(0, 0, 0), RGB8::new(60, 190, 90)),
-        _ => (RGB8::new(255, 255, 255), RGB8::new(170, 35, 35)),
-    }
+    (RGB8::new(255, 255, 255), RGB8::new(170, 35, 35))
 }
 
 pub(crate) fn draw_selected_border(
@@ -224,17 +213,13 @@ pub(crate) fn build_overlay_tints(
             let selected_contains = selected
                 .and_then(|index| golden_regions.get(index))
                 .is_some_and(|region| region_contains(region, sx, sy_i));
-            let good_index = containing_good_region(golden_regions, sx, sy_i);
-            let bad_index = containing_bad_region(golden_regions, sx, sy_i);
             let tint = if selected_contains {
                 Some((
                     review_ui::REGION_SELECTED_TINT,
                     review_ui::REGION_SELECTED_TINT_STRENGTH,
                 ))
-            } else if let Some(index) = good_index {
-                Some(golden_region_tint(&golden_regions[index]))
-            } else if let Some(index) = bad_index {
-                Some(golden_region_tint(&golden_regions[index]))
+            } else if containing_region(golden_regions, sx, sy_i).is_some() {
+                Some(golden_region_tint())
             } else {
                 None
             };
@@ -260,7 +245,6 @@ pub(crate) fn build_overlay_pane_with_tints(
     overlay_on: bool,
     selected: Option<usize>,
     next_region_number: u32,
-    drag_good: bool,
     drag_preview: Option<[i32; 4]>,
     drag_tint: (RGB8, f32),
     tints: Option<&OverlayTints>,
@@ -292,7 +276,7 @@ pub(crate) fn build_overlay_pane_with_tints(
             draw_selected_border(&mut pane, crop, &bounds);
         }
     }
-    let mut draw_label = |bounds: &[i32; 4], label: &str, status: &str, is_selected: bool| {
+    let mut draw_label = |bounds: &[i32; 4], label: &str, is_selected: bool| {
         let px = 2 * bounds[0] - crop.x0 as i32;
         let mut py = bounds[1] - crop.y0 as i32;
         if px < 0 || py < 0 {
@@ -304,7 +288,7 @@ pub(crate) fn build_overlay_pane_with_tints(
         if py >= height as i32 {
             return;
         }
-        let (fg, bg) = golden_label_colors(status, is_selected);
+        let (fg, bg) = golden_label_colors(is_selected);
         for (offset, ch) in label.chars().enumerate() {
             let x = px + offset as i32;
             if x >= 0 && (x as usize) < width {
@@ -314,20 +298,12 @@ pub(crate) fn build_overlay_pane_with_tints(
     };
     if overlay_on {
         for (index, region) in golden_regions.iter().enumerate() {
-            if region.status != "bad" && region.status != "good" {
-                continue;
-            }
-            let label = format!("{}:{}", region.number, golden_status_marker(&region.status));
-            draw_label(&region.bounds, &label, &region.status, selected == Some(index));
+            let label = format!("#{}", region.number);
+            draw_label(&region.bounds, &label, selected == Some(index));
         }
     }
     if let Some(bounds) = drag_preview {
-        let (label, status) = if drag_good {
-            (format!("{}:G", next_region_number), "good")
-        } else {
-            (format!("{}:B", next_region_number), "bad")
-        };
-        draw_label(&bounds, &label, status, true);
+        draw_label(&bounds, &format!("#{next_region_number}"), true);
     }
     pane
 }
@@ -340,7 +316,6 @@ pub(crate) fn build_overlay_pane(
     overlay_on: bool,
     selected: Option<usize>,
     next_region_number: u32,
-    drag_good: bool,
     drag_preview: Option<[i32; 4]>,
 ) -> Vec<Vec<Glyph>> {
     let tints = overlay_on.then(|| build_overlay_tints(crop, golden_regions, selected));
@@ -351,7 +326,6 @@ pub(crate) fn build_overlay_pane(
         overlay_on,
         selected,
         next_region_number,
-        drag_good,
         drag_preview,
         (
             review_ui::REGION_DRAG_TINT,
@@ -361,11 +335,8 @@ pub(crate) fn build_overlay_pane(
     )
 }
 
-pub(crate) fn golden_region_tint(region: &debug::GoldenRegion) -> (RGB8, f32) {
-    match region.status.as_str() {
-        "good" => (RGB8::new(60, 220, 90), 0.20),
-        _ => (RGB8::new(255, 80, 60), 0.35),
-    }
+pub(crate) fn golden_region_tint() -> (RGB8, f32) {
+    (RGB8::new(255, 80, 60), 0.35)
 }
 
 /// Diff pane: current render with changed characters highlighted in

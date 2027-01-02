@@ -8,17 +8,17 @@ approved = current                                    +human notes-------------+
  .      * +   .    *       +  *         .*  +       *.|                        |
          +* .        *   .+     *     .    +       .  +------------------------+
  *      + . *          * +        * .     +  *   .    + regions (0) -----------+
-   *   +.     *      .  +*        . *    +     *      |(no regions)            |
-     *+         *  .   +   *    .     * +    .   *    |                        |
+   *   +.     *      .  +*        . *    +     *      |#   X0  Y0  X1  Y1      |
+     *+         *  .   +   *    .     * +    .   *    |(no regions)            |
     .+ *         .*   +      *.        +*  .       *  +------------------------+
   . +    *     .    *+      .  *      +  .*          *+ queue (1/1) -----------+
-*  +       * .      + *   .      *   + .    *       . |>  9001 ok 0/0          |
-  +        . *     +    *          *+.        *   .  +|                        |
+*  +       * .      + *   .      *   + .    *       . |  ID STATUS   REG DRTY  |
+  +        . *     +    *          *+.        *   .  +|9001 approved   0       |
  +  *    .     *  +   .   *        + *          *   + +------------------------+
 +     *.         +  .       *    .+    *      .   *+  + llm notes (not human) -+
      .  *       + .*          *. +       *  .     + * |(no llm notes)          |
 ######################################################|                        |
                                                       +------------------------+
  no visual difference — type notes, drag regions, ^s save, ? help
- IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind
- x:delete region   ^z:undo   m:overlay   Tab:next pane   ^s:save & next   ?:help
+ IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   ^z:undo
+ m:overlay   Tab:next pane   ^s:save & next   ?:help

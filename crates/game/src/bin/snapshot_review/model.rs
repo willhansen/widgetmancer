@@ -124,6 +124,17 @@ pub(crate) enum ApprovalState {
     InvalidArchive { reason: String },
 }
 
+impl ApprovalState {
+    pub(crate) fn status_label(&self) -> &'static str {
+        match self {
+            ApprovalState::Approved => "approved",
+            ApprovalState::ChangedSince => "changed",
+            ApprovalState::Unapproved => "pending",
+            ApprovalState::InvalidArchive { .. } => "invalid",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ApprovalInfo {
     pub(crate) state: ApprovalState,
@@ -283,8 +294,7 @@ impl SnapshotView {
             .map(|approved| diff_pane_count(approved, &self.candidate))
     }
 
-    /// Stable identity for persisted reviewed state, independent of queue
-    /// position.
+    /// Stable identity for persisted queue position, independent of index.
     pub(crate) fn state_key(&self) -> String {
         self.number.clone()
     }
@@ -364,19 +374,8 @@ pub(crate) fn region_contains(region: &debug::GoldenRegion, sx: i32, sy: i32) ->
     region_bounds_contain(&region.bounds, sx, sy)
 }
 
-/// Latest good region containing `(sx, sy)`, matching draw-order priority.
-pub(crate) fn containing_good_region(
-    regions: &[debug::GoldenRegion],
-    sx: i32,
-    sy: i32,
-) -> Option<usize> {
-    regions
-        .iter()
-        .rposition(|region| region.status == "good" && region_contains(region, sx, sy))
-}
-
-/// Latest bad region containing `(sx, sy)`, ignoring good-region masking.
-pub(crate) fn containing_bad_region(
+/// Latest region containing `(sx, sy)`, matching draw-order priority.
+pub(crate) fn containing_region(
     regions: &[debug::GoldenRegion],
     sx: i32,
     sy: i32,
@@ -386,18 +385,9 @@ pub(crate) fn containing_bad_region(
         .rposition(|region| region.status == "bad" && region_contains(region, sx, sy))
 }
 
-/// True if `(sx, sy)` is covered by a good region (which masks overlapping bad
-/// regions back to the golden/gated default for diff classification).
-pub(crate) fn covered_by_good(regions: &[debug::GoldenRegion], sx: i32, sy: i32) -> bool {
-    containing_good_region(regions, sx, sy).is_some()
-}
-
-/// Keep only supported region statuses. Good regions mask bad areas for diff
-/// classification but never delete bad regions or each other.
+/// Keep only the supported known-bad region kind.
 pub(crate) fn normalize_regions(regions: &mut Vec<debug::GoldenRegion>) {
-    // Keep numbered reference regions intact; good regions mask bad areas for
-    // diff classification only, without deleting either annotation.
-    regions.retain(|region| matches!(region.status.as_str(), "bad" | "good"));
+    regions.retain(|region| region.status == "bad");
 }
 
 pub(crate) fn assign_missing_region_numbers(
@@ -412,19 +402,6 @@ pub(crate) fn assign_missing_region_numbers(
             seen.insert(region.number);
         }
     }
-}
-
-/// The effective bad region controlling `(sx, sy)`: good regions mask bad
-/// regions; bad regions union, with latest winning ties for selection.
-pub(crate) fn effective_golden_region_index(
-    regions: &[debug::GoldenRegion],
-    sx: i32,
-    sy: i32,
-) -> Option<usize> {
-    if covered_by_good(regions, sx, sy) {
-        return None;
-    }
-    containing_bad_region(regions, sx, sy)
 }
 
 /// Character-cell bounds for golden regions (inclusive screen-square bounds).

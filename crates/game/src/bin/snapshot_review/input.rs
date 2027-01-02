@@ -11,7 +11,7 @@ impl ReviewApp {
         Some((local_x as i32, local_y as i32))
     }
 
-    /// Region whose drawn `N:B`/`N:G` label covers the terminal cell, if any.
+    /// Region whose drawn `#N` label covers the terminal cell, if any.
     /// Later-drawn labels win, matching render order.
     pub(crate) fn region_label_at(&self, term_x: u16, term_y: u16) -> Option<usize> {
         if !self.active.overlay_on {
@@ -20,10 +20,7 @@ impl ReviewApp {
         let (cell_x, cell_y) = self.pane_cell(term_x, term_y)?;
         let pane = self.after_pane.as_ref()?;
         for (index, region) in self.current().golden_regions.iter().enumerate().rev() {
-            if region.status != "bad" && region.status != "good" {
-                continue;
-            }
-            let label = format!("{}:{}", region.number, golden_status_marker(&region.status));
+            let label = format!("#{}", region.number);
             let px = 2 * region.bounds[0] - pane.crop.x0 as i32;
             let mut py = region.bounds[1] - pane.crop.y0 as i32;
             if px < 0 || py < 0 {
@@ -84,12 +81,11 @@ impl ReviewApp {
     }
 
     pub(crate) fn golden_region_at(&self, sx: i32, sy: i32) -> Option<usize> {
-        effective_golden_region_index(&self.current().golden_regions, sx, sy)
+        containing_region(&self.current().golden_regions, sx, sy)
     }
 
     pub(crate) fn region_at_click(&self, sx: i32, sy: i32) -> Option<usize> {
-        let regions = &self.current().golden_regions;
-        effective_golden_region_index(regions, sx, sy).or_else(|| containing_good_region(regions, sx, sy))
+        containing_region(&self.current().golden_regions, sx, sy)
     }
 
     pub(crate) fn frame_square_bounds(&self) -> (i32, i32) {
@@ -327,20 +323,17 @@ impl ReviewApp {
                         self.gesture = Some(Gesture::Region(drag));
                         self.notify(
                             format!(
-                                "#{} {} [{},{},{},{}]",
+                                "#{} [{},{},{},{}]",
                                 self.current().golden_regions[index].number,
-                                self.current().golden_regions[index].status,
                                 bounds[0], bounds[1], bounds[2], bounds[3]
                             ),
                             MessageLevel::Info,
                         );
                     } else {
                         self.active.selected_region = None;
-                        let good = self.create_good;
                         self.gesture = Some(Gesture::Create {
                             anchor: (sx, sy),
                             current: (sx, sy),
-                            good,
                         });
                     }
                     Action::Redraw
@@ -357,24 +350,14 @@ impl ReviewApp {
                 }
                 Some(MouseButton::Middle) => {
                     if let Some((sx, sy)) = self.pane_screen_square(x, y) {
-                        let target = self.golden_region_at(sx, sy).or_else(|| {
-                            self.current()
-                                .golden_regions
-                                .iter()
-                                .rposition(|region| region_contains(region, sx, sy))
-                        });
-                        if let Some(index) = target {
-                            let status = self.current().golden_regions[index].status.clone();
+                        if let Some(index) = self.golden_region_at(sx, sy) {
                             let number = self.current().golden_regions[index].number;
                             self.push_region_undo();
                             self.current_mut().golden_regions.remove(index);
                             normalize_regions(&mut self.current_mut().golden_regions);
                             self.active.selected_region = None;
                             self.refresh_current_document();
-                            self.notify(
-                                format!("removed region #{number} ({status})"),
-                                MessageLevel::Info,
-                            );
+                            self.notify(format!("removed region #{number}"), MessageLevel::Info);
                             return Action::Redraw;
                         }
                     }
@@ -393,17 +376,12 @@ impl ReviewApp {
                     }
                     Action::None
                 }
-                Some(Gesture::Create {
-                    anchor,
-                    current,
-                    good,
-                }) => {
+                Some(Gesture::Create { anchor, current }) => {
                     if let Some((sx, sy)) = self.pane_screen_square_clamped(x, y) {
                         if current != (sx, sy) {
                             self.gesture = Some(Gesture::Create {
                                 anchor,
                                 current: (sx, sy),
-                                good,
                             });
                             return Action::Redraw;
                         }
@@ -447,9 +425,8 @@ impl ReviewApp {
                             let bounds = region.bounds;
                             self.notify(
                                 format!(
-                                    "updated #{} {} [{},{},{},{}]",
+                                    "updated #{} [{},{},{},{}]",
                                     region.number,
-                                    region.status,
                                     bounds[0], bounds[1], bounds[2], bounds[3]
                                 ),
                                 MessageLevel::Info,
@@ -465,11 +442,7 @@ impl ReviewApp {
                     self.refresh_current_document();
                     Action::Redraw
                 }
-                Some(Gesture::Create {
-                    anchor,
-                    current,
-                    good,
-                }) => {
+                Some(Gesture::Create { anchor, current }) => {
                     let current = self
                         .pane_screen_square_clamped(x, y)
                         .unwrap_or(current);
@@ -490,7 +463,7 @@ impl ReviewApp {
                     view.golden_regions.push(debug::GoldenRegion {
                         number,
                         bounds,
-                        status: if good { "good" } else { "bad" }.to_string(),
+                        status: "bad".to_string(),
                         note: None,
                         linked_snapshot: None,
                         reason: None,
@@ -503,9 +476,8 @@ impl ReviewApp {
                     self.active.selected_region = selected;
                     self.refresh_current_document();
                     if selected.is_some() {
-                        let kind = if good { "good" } else { "bad" };
                         self.notify(
-                            format!("created region #{number} ({kind}) {bounds:?}"),
+                            format!("created region #{number} {bounds:?}"),
                             MessageLevel::Info,
                         );
                     }
@@ -829,19 +801,23 @@ impl ReviewApp {
                         }
                         Focus::Regions => {
                             let inner = rect.inner();
-                            let row =
-                                pos_y.saturating_sub(inner.y) as usize + self.active.regions_scroll;
-                            if row < self.current().golden_regions.len() {
-                                self.active.selected_region = Some(row);
+                            if pos_y > inner.y {
+                                let row = (pos_y - inner.y - 1) as usize + self.active.regions_scroll;
+                                if row < self.current().golden_regions.len() {
+                                    self.active.selected_region = Some(row);
+                                }
                             }
                         }
                         Focus::Queue => {
                             let inner = rect.inner();
-                            let row = pos_y.saturating_sub(inner.y) as usize + self.queue_scroll;
-                            if row < self.views.len() {
-                                let expanded = self.sidebar_expanded;
-                                self.jump_to(row);
-                                self.sidebar_expanded = expanded;
+                            if pos_y > inner.y {
+                                let row =
+                                    (pos_y - inner.y - 1) as usize + self.queue_scroll;
+                                if row < self.views.len() {
+                                    let expanded = self.sidebar_expanded;
+                                    self.jump_to(row);
+                                    self.sidebar_expanded = expanded;
+                                }
                             }
                         }
                         Focus::Llm | Focus::Image => {}
@@ -862,7 +838,7 @@ impl ReviewApp {
             }
             return Action::None;
         }
-        if let Some(command) = keymap::command_for_event(&event, self.focus == Focus::Image) {
+        if let Some(command) = keymap::command_for_event(&event, self.focus) {
             return self.dispatch_command(command);
         }
         if self.focus == Focus::Editor {
@@ -1094,30 +1070,15 @@ impl ReviewApp {
                 );
                 Action::Redraw
             }
-            Command::ToggleCreateKind => {
-                self.create_good = !self.create_good;
-                self.notify(
-                    format!(
-                        "new region kind: {} (drag empty area)",
-                        if self.create_good { "good" } else { "bad" }
-                    ),
-                    MessageLevel::Info,
-                );
-                Action::Redraw
-            }
             Command::DeleteRegion => {
                 if let Some(index) = self.active.selected_region.take() {
                     if index < self.current().golden_regions.len() {
-                        let status = self.current().golden_regions[index].status.clone();
                         let number = self.current().golden_regions[index].number;
                         self.push_region_undo();
                         self.current_mut().golden_regions.remove(index);
                         normalize_regions(&mut self.current_mut().golden_regions);
                         self.refresh_current_document();
-                        self.notify(
-                            format!("removed region #{number} ({status})"),
-                            MessageLevel::Info,
-                        );
+                        self.notify(format!("removed region #{number}"), MessageLevel::Info);
                     }
                 } else {
                     self.notify("no region selected", MessageLevel::Warning);

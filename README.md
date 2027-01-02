@@ -99,7 +99,8 @@ Ctrl+Delete word deletion, Ctrl+Left/Right word movement, Ctrl+Home/End).
 `Tab` cycles notes -> image -> regions -> queue -> llm notes. Focus is reinforced
 by pane borders/cursor and dimming of inactive sidebar panes while the image
 stays full color. A compact focus-aware hint strip replaces the old exhaustive
-controls block, and `?` opens a plain grouped list of every key/gesture. Mouse
+controls block, and `?` opens a plain grouped list of every key/gesture from
+non-notes panes (in notes focus `?` types literally). Mouse
 wheel scrolling works in the scrollable panes, queue pane, and help list; the
 diff pane label shows `(+N off-view)` when changed cells are outside the shared
 crop.
@@ -124,15 +125,19 @@ Keys and gestures (notation: leading `^` = Ctrl):
   `d` abandon & leave, or `Esc` to stay.
 - `Tab` / click — cycle/focus notes, image, regions, queue, and read-only
   LLM-notes panes; drag the sidebar frame to resize. `PageUp`/`PageDown` scroll
-  the focused pane/help list; `?` opens the plain help panel. `Esc` cancels a
-  drag/pan or closes help; it does not quit.
+  the focused pane/help list; `?` opens the plain help panel outside notes
+  editing (in notes focus `?` types text). `Esc` cancels a drag/pan or closes
+  help; it does not quit.
 - Queue pane focus: `j`/`k`, arrows (including Left/Right), and the mouse wheel
   browse previous/next snapshot directly; clicking a row opens it. Queue rows
-  show approval tag, bad/good region counts, and dirty markers.
-- Image focus: left-drag creates/moves/resizes numbered bad/good regions (`g`
-  toggles kind), `x`/Delete/Backspace or middle-click removes, `m` toggles
-  overlays, right-drag pans. `^z` undoes notes/regions (typing bursts within
-  about one second coalesce; region deletes/edits undo individually).
+  use headed columns (`ID STATUS REG DRTY`) with full status words
+  (`approved`/`changed`/`pending`/`invalid`), region count, and dirty marker;
+  the current row is highlighted. The regions pane uses headed columns
+  (`# X0 Y0 X1 Y1`).
+- Image focus: left-drag creates/moves/resizes numbered regions (`#N` labels),
+  `x`/Delete/Backspace or middle-click removes, `m` toggles overlays, right-drag
+  pans. `^z` undoes notes/regions (typing bursts within about one second
+  coalesce; region deletes/edits undo individually).
 - `^d` reverts the current snapshot's unsaved note and region edits; `^c` quits
   (dirty quit prompt: `s` save all & quit, `d` discard all & quit, `Esc` stay).
   `^k` creates an in-memory snapshot from the current render, copying the
@@ -142,12 +147,11 @@ Keys and gestures (notation: leading `^` = Ctrl):
 - `snapshot_review ui-states list|show|verify|bless` manages the named,
   human-reviewed UI state snapshots under `crates/game/tests/ui_states/`.
 
-Region semantics: the default plane is golden/gated. `bad` and `good` regions
-share one stable number sequence (persisted in `review.json`
-`max_region_number`); bad regions are known tolerated defects (differences count
-as known-bad), while good regions mark acceptable areas and mask overlapping bad
-area back to gated. Neither kind is auto-deleted or renumbered. Region
-text notes/links from older metadata are ignored in the UI (read-compatible).
+Region semantics: the default plane is golden/gated. Regions are known-bad
+tolerated areas with one stable number sequence (persisted in `review.json`
+`max_region_number`); differences inside count as known-bad. Regions are never
+auto-deleted or renumbered. Region text notes/links from older metadata are
+ignored in the UI (read-compatible).
 The sidebar notes pane edits the human description directly; regions, queue, and
 LLM analysis are separate panes, and mouse drag motion is coalesced. Input uses
 a custom SGR decoder so right-drag motion, wheel events, and modifier bits work

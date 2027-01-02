@@ -9,6 +9,38 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Simplify queue markers/statuses and use one region kind
+
+### tooling: simplify queue markers/statuses and use one region kind
+
+- Removed the redundant queue `C` (current) and `R` (reviewed) marker columns and the persisted `reviewed` tracking: the current row is already highlighted, and the visited flag did not reflect approval or review quality. Saved state now stores only the current queue position (old `reviewed` keys are ignored).
+- Replaced cryptic `ok`/`CHG`/`unap`/`INV` approval abbreviations with a `STATUS` column using full labels (`approved`, `changed`, `pending`, `invalid`), and display the single region count (`REG`) instead of bad/good counts.
+- Collapsed the two region kinds (`bad` and `good`) into one known-bad region kind: removed the `g` toggle/create-kind command and `good` UI mode, green cutout tints/labels, good/bad masking helpers, and two-kind counts; region labels are now `#N`, and legacy `good` regions are dropped during normalization. Region pane header is `# X0 Y0 X1 Y1`; queue header is `ID STATUS REG DRTY`.
+- Renamed UI-state fixtures `regions-bad-good-selected` -> `regions-selected`, `good-drag-preview` -> `region-drag-preview` (both re-blessed; all fixtures pending human approval); updated tests, README, and snapshot review docs for the simplified model.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (112 tests), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states`, `./snapshot-review ui-states verify`, and `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`.
+
+---
+
+## 2027-01-02 — Split queue C/R marker header columns
+
+### tooling: split queue C/R marker header columns
+
+- Clarified the queue pane header: `C` (current `>`) and `R` (reviewed `*`) are now spaced as two aligned marker columns (`C R   ID APPR  B/G  DRTY`) instead of the ambiguous `CR` prefix; row formatting and docs match, and UI-state fixtures were re-blessed (pending human approval).
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review --test snapshot_review_ui_states`, `./snapshot-review ui-states verify`.
+
+---
+
+## 2027-01-02 — Clarify sidebar table headers and let notes type question marks
+
+### tooling: add sidebar table headers and let notes type question marks
+
+- Addressed feedback captured in `snapshots/0070`: region and queue sidebar rows now use aligned columns with fixed headers — regions `# KIND X0 Y0 X1 Y1`, queue `CR ID APPR B/G DRTY` — with the header pinned above the scrollable rows and click/scroll math accounting for it.
+- `?` now types a literal question mark in the notes pane; help opens with `?` from the image, regions, queue, or LLM panes (`FocusGate::NotEditor`), and notes hints no longer advertise `?:help`. Updated keymap/PTY/harness tests and docs accordingly.
+- Re-blessed the 13 checked-in UI-state fixtures for the header rows and notes-hint change (pending human approval).
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (113 tests), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states`, and `./snapshot-review ui-states verify`.
+
+---
+
 ## 2027-01-02 — Consolidate snapshot_review state, layout, and modules
 
 ### tooling: consolidate snapshot_review state, layout, and modules

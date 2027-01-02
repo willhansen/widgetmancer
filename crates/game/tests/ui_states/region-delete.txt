@@ -15,13 +15,13 @@ approved = current                                                              
 # *  +       * .      + *   .      *   + .    *       . +* #                    |                                      |
 #   +        . *     +    *          *+.        *   .  +   #                    +--------------------------------------+
 #  +  *    .     *  +   .   *        + *          *   +    #                    + regions (0) -------------------------+
-# +     *.         +  .       *    .+    *      .   *+     #                    |(no regions)                          |
-#+     .  *       + .*          *. +       *  .     + *    #                    |                                      |
+# +     *.         +  .       *    .+    *      .   *+     #                    |#   X0  Y0  X1  Y1                    |
+#+     .  *       + .*          *. +       *  .     + *    #                    |(no regions)                          |
 ############################################################                    |                                      |
                                                                                 +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
-                                                                                |>  9001 ok 0/0 D(reg)                 |
-                                                                                |                                      |
+                                                                                |  ID STATUS   REG DRTY                |
+                                                                                |9001 approved   0 D(reg)              |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
                                                                                 + llm notes (not human-approved) ------+
@@ -29,6 +29,6 @@ approved = current                                                              
                                                                                 |                                      |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
- removed region #1 (bad)
- IMAGE FOCUS  new:bad  L-drag:new/move/resize   R-drag:pan   g:toggle kind   x:delete region   ^z:undo   m:overlay
- Tab:next pane   ^s:save & next   ?:help
+ removed region #1
+ IMAGE FOCUS  L-drag:new/move/resize   R-drag:pan   x:delete region   ^z:undo   m:overlay   Tab:next pane
+ ^s:save & next   ?:help

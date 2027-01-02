@@ -27,7 +27,7 @@ snapshot_review --help
 - Explicit numeric/path targets: reviewed in order. Numbers zero-pad to four
   digits.
 - `goldens`: alias for the full snapshot queue.
-- `--fresh`: ignore saved queue position and reviewed markers.
+- `--fresh`: ignore the saved queue position.
 - `--filter FILTER`: limit the loaded queue to `all`, `review-needed`
   (anything not currently `approved`), `dirty`, or `approved`. `dirty` is
   normally empty at startup because unsaved drafts are in-memory only.
@@ -78,12 +78,12 @@ ignored because parsed screen text cannot carry it).
 
 `approval.json` latest entry yields:
 
-| State | Meaning |
+| Queue `STATUS` | Meaning |
 |---|---|
-| `unapproved` | no approval entry |
-| `approved by <reviewer>` | candidate hash equals manifest hash and archive validates |
-| `CHANGED since <reviewer>` | candidate hash differs from manifest |
-| `INVALID archive (<reviewer>)` | archive missing/corrupt/mismatched; the queue tag is `INV` and the status row surfaces the archive error reason |
+| `pending` | no approval entry (previously "unapproved") |
+| `approved` | candidate hash equals manifest hash and archive validates (`approved by <reviewer>`) |
+| `changed` | candidate hash differs from manifest (`CHANGED since <reviewer>`) |
+| `invalid` | archive missing/corrupt/mismatched (`INVALID archive (<reviewer>)`); the status row surfaces the archive error reason |
 
 Agent work may re-bless `screen.txt` but must not record human approval. Human
 review compares `CHANGED` fixtures against the prior human-approved archive and
@@ -93,10 +93,9 @@ records approval with `snapshot-tool approve` or the interactive `^s` action.
 
 Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
 
-- **bad** (`status: "bad"`): known-bad/tolerated area. Differences inside are
-  counted as known-bad instead of gated.
-- **good** (`status: "good"`): acceptable area; tinted green, numbered, and
-  masks overlapping bad areas back to gated.
+- **bad** (`status: "bad"`): known-bad/tolerated area. Differences inside
+  are counted as known-bad instead of gated. Legacy `good` regions were removed;
+  the reviewer normalizes to this single kind.
 - Region numbers are stable and never reused (`max_region_number` persisted).
 - `review.json` stores `{ "kind", "max_region_number", "regions" }`. Live
   `review.json` regions take precedence over `approval.json` manifest regions,
@@ -120,7 +119,7 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
   (`snapshots/.snapshot_review.lock`). Existing-snapshot saves roll back notes,
   review metadata, and approval on failure.
 - `^d` reverts unsaved note and region drafts to baseline.
-- Queue position/reviewed marks live under `$XDG_STATE_HOME` or
+- Queue position lives under `$XDG_STATE_HOME` or
   `~/.local/state/snapshot_review/<hash>.json`.
 
 ## 3. Navigation, drafts, undo, and quitting
@@ -129,8 +128,8 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
   uses `j`/`k`, arrows (including Left/Right), and the mouse wheel to browse
   directly, with `PgUp`/`PgDn` paging and click-to-open. All switching paths
   share one activation routine: hydrate the target, persist the departing
-  session and reviewed marker, restore the target session, reset transient
-  UI, keep the current queue row visible, and save queue state. Leaving a
+  session, restore the target session, reset transient UI, keep the current
+  queue row visible, and save queue state. Leaving a
   snapshot with unsaved note or region changes requires `s` to save and leave,
   `d` to abandon the draft and leave, or `Esc` to stay; switching navigation,
   queue jumps/clicks, and `^k`/`^t` all enforce this guard, and save-and-leave
@@ -170,11 +169,13 @@ row -m.. contextual hints for the focused pane                   +--------------
 - List auto-scroll (queue browsing and region selection) uses a near-edge margin
   so the selector only scrolls when it comes close to the viewport edge, instead
   of pinning to the same row on every selection.
-- Bad regions tint red, good green, selected yellow with outline; `m` hides
-  overlays. Drag empty area to create, interior/label to move, edges to resize;
-  `g` toggles bad/good. Middle-click removes. Right-drag pans; `Esc` resets.
-- Queue rows show current/reviewed markers, approval tag (`ok`/`CHG`/`unap`/
-  `INV`), bad/good region counts, and `D(note,reg)` dirty markers.
+- Regions tint red, selected yellow with outline; `m` hides overlays. Drag
+  empty area to create, interior/label to move, edges to resize; labels use `#N`.
+  Middle-click removes. Right-drag pans; `Esc` resets.
+- Queue rows use fixed columns with a header (`ID`, `STATUS`, `REG`, `DRTY`):
+  full status words (`approved`/`changed`/`pending`/`invalid`), region count,
+  and `D(note,reg)` dirty markers; the current row is highlighted by style.
+  Region rows use headed columns (`# X0 Y0 X1 Y1`).
 
 ## 5. Interaction model
 
@@ -189,7 +190,7 @@ row -m.. contextual hints for the focused pane                   +--------------
 | `^d` | revert current in-memory note and region edits to baseline |
 | `^r` | toggle alternate candidate reference when it differs |
 | `^c` | quit (dirty prompt) |
-| `?` | open/close help panel |
+| `?` | open/close help panel outside notes editing (types `?` in notes focus) |
 | `Tab` | cycle focus: notes / image / regions / queue / llm |
 | `PgUp` / `PgDn` | scroll focused pane, page queue, or scroll help |
 | `^k` / `^t` | create in-memory game snapshot / reviewer self-snapshot |
@@ -197,17 +198,19 @@ row -m.. contextual hints for the focused pane                   +--------------
 
 ### Focus keys
 
-- **Notes:** type directly; standard editor keys (Enter, Backspace/Delete,
-  arrows, Home/End, Ctrl+Backspace/Delete word deletion, Ctrl+Left/Right word
-  movement, Ctrl+Home/End buffer start/end).
-- **Image:** left-drag create/move/resize; right-drag pan; `g` bad/good kind;
+- **Notes:** type directly, including `?`; standard editor keys (Enter,
+  Backspace/Delete, arrows, Home/End, Ctrl+Backspace/Delete word deletion,
+  Ctrl+Left/Right word movement, Ctrl+Home/End buffer start/end). To open help
+  from notes, `Tab` to another pane and press `?`.
+- **Image:** left-drag create/move/resize; right-drag pan;
   `x`/Delete/Backspace remove selected region; `m` overlays; `^z` undo; `a` is
   plain text only in notes (removed as approval shortcut).
 - **Regions:** `j`/`k` select; `x`/Delete/Backspace remove; `^z` undo.
 - **Queue:** `j`/`k` and arrows (including Left/Right) browse snapshots; wheel
   browses; `PgUp`/`PgDn` page; click opens row.
 - **LLM notes:** read-only; `j`/`k`/arrows and `PgUp`/`PgDn` scroll.
-- **Help:** `Esc`/`^c`/`?` close; arrows, PgUp/PgDn, Home/End, wheel scroll.
+- **Help:** opened from non-notes panes with `?`; `Esc`/`^c`/`?` close; arrows,
+  PgUp/PgDn, Home/End, wheel scroll.
 
 ## 6. Verification
 

@@ -31,8 +31,8 @@ fn checked_in_ui_state_snapshots_match_current_renders() {
     for name in [
         "image-focus-clean",
         "note-editor-dirty",
-        "regions-bad-good-selected",
-        "good-drag-preview",
+        "regions-selected",
+        "region-drag-preview",
         "save-confirmation",
         "quit-prompt",
         "narrow-80-controls",
@@ -52,7 +52,7 @@ fn ui_states_list_and_show_work_through_the_cli() {
     let list = run(&["ui-states", "list"]);
     assert!(list.status.success());
     let list_text = String::from_utf8_lossy(&list.stdout);
-    assert!(list_text.contains("regions-bad-good-selected"));
+    assert!(list_text.contains("regions-selected"));
     assert!(list_text.contains("narrow-80-controls"));
 
     let show = run(&["ui-states", "show", "note-editor-dirty", "--plain"]);
@@ -62,7 +62,7 @@ fn ui_states_list_and_show_work_through_the_cli() {
     assert!(screen.contains("human notes [editing]"));
     assert!(screen.contains("DIRTY(note)"));
 
-    let ansi = run(&["ui-states", "show", "regions-bad-good-selected"]);
+    let ansi = run(&["ui-states", "show", "regions-selected"]);
     assert!(ansi.status.success());
     let ansi_text = String::from_utf8_lossy(&ansi.stdout);
     assert!(ansi_text.contains("\x1b[48;2;"), "show should emit truecolor by default");

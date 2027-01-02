@@ -14,13 +14,13 @@ approved = current                                                              
 #   . +    *     .    *+      .  *      +  .*          *.+ #                    |                                      |
 # *  +       * .      +- Quit with unsaved edits ------------------------------------------------+---------------------+
 #   +        . *     +|Unsubmitted in-memory edits will be lost if discarded.                    |---------------------+
-#  +  *    .     *  + |s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay    |                     |
+#  +  *    .     *  + |s: save all dirty snapshots & quit   d: discard all & quit   Esc: stay    |1                    |
 # +     *.         +  |                                                                          |                     |
 #+     .  *       + .*+--------------------------------------------------------------------------+                     |
 ############################################################                    +--------------------------------------+
                                                                                 + queue (1/1) -------------------------+
-                                                                                |>  9001 ok 0/0 D(note)                |
-                                                                                |                                      |
+                                                                                |  ID STATUS   REG DRTY                |
+                                                                                |9001 approved   0 D(note)             |
                                                                                 |                                      |
                                                                                 +--------------------------------------+
                                                                                 + llm notes (not human-approved) ------+
@@ -30,5 +30,5 @@ approved = current                                                              
                                                                                 +--------------------------------------+
  unsaved edits in 1 snapshot: s=save all & quit, d=discard all & quit, Esc=stay
 
- NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   ^d:revert   ?:help
+ NOTES FOCUS  type:edit notes   Tab:next pane   ^s:save & next   ^a:approve render   ^z:undo   ^d:revert
 

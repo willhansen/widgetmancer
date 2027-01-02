@@ -54,6 +54,9 @@ const HELP_FG: RGB8 = RGB8::new(255, 220, 220);
 const DOC_BG: RGB8 = RGB8::new(16, 18, 26);
 const DOC_FG: RGB8 = RGB8::new(210, 214, 226);
 const DOC_BORDER: RGB8 = RGB8::new(90, 90, 130);
+const REGIONS_TABLE_HEADER: &str = "#   X0  Y0  X1  Y1";
+const QUEUE_TABLE_HEADER: &str = "  ID STATUS   REG DRTY";
+
 const EDITOR_COLORS: EditorColors = EditorColors {
     fg: RGB8::new(214, 218, 232),
     bg: RGB8::new(10, 12, 22),
@@ -260,7 +263,6 @@ enum Gesture {
     Create {
         anchor: (i32, i32),
         current: (i32, i32),
-        good: bool,
     },
     Region(RegionDrag),
     Pan {
@@ -340,8 +342,6 @@ struct ReviewApp {
     /// Active mouse gesture (creation drag or move/resize of a region).
     gesture: Option<Gesture>,
     after_pane: Option<PaneGeometry>,
-    /// Kind used by the next empty-area creation drag (`g` toggles).
-    create_good: bool,
     quit_prompt: bool,
     leave_prompt: Option<LeaveTarget>,
     sidebar_width: Option<u16>,
@@ -349,7 +349,6 @@ struct ReviewApp {
     sidebar_resizing: bool,
     help_open: bool,
     help_scroll: usize,
-    reviewed: Vec<bool>,
     state_path: Option<PathBuf>,
     base_dir: Option<PathBuf>,
     /// Save outcomes accumulated while resolving a quit prompt, flushed into
@@ -391,7 +390,6 @@ impl ReviewApp {
         fresh: bool,
     ) -> Self {
         let (term_width, term_height) = current_terminal_size();
-        let session_count = views.len();
         let sessions: Vec<SessionState> = views
             .iter()
             .map(SessionState::for_view)
@@ -415,7 +413,6 @@ impl ReviewApp {
             focus: Focus::Editor,
             gesture: None,
             after_pane: None,
-            create_good: false,
             quit_prompt: false,
             leave_prompt: None,
             sidebar_width: None,
@@ -423,7 +420,6 @@ impl ReviewApp {
             sidebar_resizing: false,
             help_open: false,
             help_scroll: 0,
-            reviewed: vec![false; session_count],
             state_path,
             base_dir: base,
             pending_outcomes: Vec::new(),
@@ -501,33 +497,14 @@ impl ReviewApp {
                 self.index = index;
             }
         }
-        if let Some(reviewed) = value.get("reviewed").and_then(|v| v.as_object()) {
-            for (index, view) in self.views.iter().enumerate() {
-                if let Some(flag) = reviewed.get(&view.state_key()).and_then(|v| v.as_bool()) {
-                    self.reviewed[index] = flag;
-                }
-            }
-        } else if let Some(flags) = value.get("reviewed").and_then(|v| v.as_array()) {
-            for (i, flag) in flags.iter().enumerate().take(self.reviewed.len()) {
-                self.reviewed[i] = flag.as_bool().unwrap_or(false);
-            }
-        }
     }
 
     fn save_state(&self) -> Result<(), String> {
         let Some(path) = self.state_path.as_ref() else {
             return Ok(());
         };
-        let mut reviewed = serde_json::Map::new();
-        for (index, view) in self.views.iter().enumerate() {
-            reviewed.insert(
-                view.state_key(),
-                serde_json::Value::Bool(self.reviewed.get(index).copied().unwrap_or(false)),
-            );
-        }
         let body = serde_json::json!({
             "current": self.current().state_key(),
-            "reviewed": reviewed,
         });
         let text = serde_json::to_string_pretty(&body)
             .map_err(|error| format!("could not serialize review state: {error}"))?;
@@ -661,7 +638,6 @@ impl ReviewApp {
         let at = self.index;
         self.views.insert(at, view);
         self.sessions.insert(at, SessionState::default());
-        self.reviewed.insert(at, false);
         self.load_session();
         self.sidebar_expanded = Focus::Editor;
         self.focus = Focus::Editor;
@@ -885,9 +861,6 @@ impl ReviewApp {
             return false;
         }
         self.store_session();
-        if self.index < self.reviewed.len() {
-            self.reviewed[self.index] = true;
-        }
         self.index = target;
         self.load_session();
         self.reset_transient_state();
@@ -900,14 +873,11 @@ impl ReviewApp {
 
     fn finish_sweep(&mut self) {
         self.store_session();
-        if self.index < self.reviewed.len() {
-            self.reviewed[self.index] = true;
-        }
         let _ = self.save_state();
     }
 
     /// Move by a signed snapshot offset; `false` when the queue edge is hit.
-    /// Advancing past the last snapshot marks it reviewed and ends the sweep.
+    /// Advancing past the last snapshot ends the sweep.
     fn move_by(&mut self, delta: i32) -> bool {
         if delta == 0 {
             return false;
@@ -1010,11 +980,19 @@ impl ReviewApp {
         (visible_rows / 4).clamp(1, 3)
     }
 
-    fn ensure_current_queue_visible(&mut self) {
-        let Some(rect) = self.sidebar_pane_rect(Focus::Queue) else {
-            return;
+    fn sidebar_list_rows(&self, pane: Focus) -> usize {
+        let Some(inner) = self.sidebar_pane_rect(pane).map(|rect| rect.inner()) else {
+            return 1;
         };
-        let visible_rows = rect.inner().height.max(1) as usize;
+        let header_rows = u16::from(matches!(pane, Focus::Regions | Focus::Queue));
+        inner.height.saturating_sub(header_rows).max(1) as usize
+    }
+
+    fn ensure_current_queue_visible(&mut self) {
+        if self.sidebar_pane_rect(Focus::Queue).is_none() {
+            return;
+        }
+        let visible_rows = self.sidebar_list_rows(Focus::Queue);
         self.queue_scroll = scroll_with_margin(
             self.index,
             self.queue_scroll,
@@ -1028,10 +1006,10 @@ impl ReviewApp {
         let Some(selected) = self.active.selected_region else {
             return;
         };
-        let Some(rect) = self.sidebar_pane_rect(Focus::Regions) else {
+        if self.sidebar_pane_rect(Focus::Regions).is_none() {
             return;
-        };
-        let visible_rows = rect.inner().height.max(1) as usize;
+        }
+        let visible_rows = self.sidebar_list_rows(Focus::Regions);
         self.active.regions_scroll = scroll_with_margin(
             selected,
             self.active.regions_scroll,
@@ -1071,18 +1049,12 @@ impl ReviewApp {
     }
 
     fn compute_hint_lines(&self) -> Vec<String> {
-        let mut lines = keymap::contextual_lines(
-            self.term_width,
-            self.focus,
-            self.create_good,
-        );
+        let mut lines = keymap::contextual_lines(self.term_width, self.focus);
         // Reserve the tallest focus hint strip so switching focus never jumps
         // the sidebar/pane geometry under the mouse.
         let max_lines = [Focus::Editor, Focus::Image, Focus::Regions, Focus::Queue, Focus::Llm]
             .iter()
-            .map(|focus| {
-                keymap::contextual_lines(self.term_width, *focus, self.create_good).len()
-            })
+            .map(|focus| keymap::contextual_lines(self.term_width, *focus).len())
             .max()
             .unwrap_or(1);
         while lines.len() < max_lines {
@@ -1267,7 +1239,7 @@ impl ReviewApp {
             return;
         };
         let inner = rect.inner();
-        let inner_h = inner.height.max(1) as usize;
+        let inner_h = self.sidebar_list_rows(pane);
         match pane {
             Focus::Regions => {
                 let lines = self.current().golden_regions.len().max(1);
@@ -1334,10 +1306,7 @@ impl ReviewApp {
                 }
             }
             Focus::Queue => {
-                let inner_h = self
-                    .sidebar_pane_rect(Focus::Queue)
-                    .map(|rect| rect.inner().height.max(1) as i32)
-                    .unwrap_or(1);
+                let inner_h = self.sidebar_list_rows(Focus::Queue) as i32;
                 let delta = if page {
                     direction * inner_h.saturating_sub(1).max(1)
                 } else {
@@ -1346,10 +1315,7 @@ impl ReviewApp {
                 self.browse_queue(delta)
             }
             pane => {
-                let inner_h = self
-                    .sidebar_pane_rect(pane)
-                    .map(|rect| rect.inner().height.max(1) as i32)
-                    .unwrap_or(1);
+                let inner_h = self.sidebar_list_rows(pane) as i32;
                 let delta = if page {
                     direction * inner_h.saturating_sub(1).max(1)
                 } else {

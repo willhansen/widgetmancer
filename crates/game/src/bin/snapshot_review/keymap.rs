@@ -19,7 +19,6 @@ pub(crate) enum Command {
     ClearDraft,
     Focus,
     ToggleOverlay,
-    ToggleCreateKind,
     DeleteRegion,
     Undo,
     PageUp,
@@ -67,13 +66,15 @@ impl KeyCode {
 enum FocusGate {
     Any,
     Image,
+    NotEditor,
 }
 
 impl FocusGate {
-    fn allows(self, image_focus: bool) -> bool {
+    fn allows(self, focus: Focus) -> bool {
         match self {
             FocusGate::Any => true,
-            FocusGate::Image => image_focus,
+            FocusGate::Image => focus == Focus::Image,
+            FocusGate::NotEditor => focus != Focus::Editor,
         }
     }
 }
@@ -112,14 +113,13 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "^p", action: "previous snapshot", bindings: &[binding(Command::Previous, KeyCode::Ctrl('p'), FocusGate::Any)], group: "Navigate & help" },
     KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", bindings: &[binding(Command::Quit, KeyCode::Ctrl('c'), FocusGate::Any)], group: "Navigate & help" },
     KeyHint { key: "Esc", action: "cancel drag/close help, reset pan", bindings: &[], group: "Navigate & help" },
-    KeyHint { key: "?", action: "open/close the full keyboard and mouse help list", bindings: &[binding(Command::ToggleHelp, KeyCode::Char('?'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "?", action: "open/close the full keyboard and mouse help list (outside notes editing)", bindings: &[binding(Command::ToggleHelp, KeyCode::Char('?'), FocusGate::NotEditor)], group: "Navigate & help" },
     KeyHint { key: "PgUp/Dn", action: "scroll the focused pane (or open modal/help list)", bindings: &[binding(Command::PageUp, KeyCode::PageUp, FocusGate::Any), binding(Command::PageDown, KeyCode::PageDown, FocusGate::Any)], group: "Panels & notes" },
     KeyHint { key: "^d", action: "revert current in-memory note and region edits", bindings: &[binding(Command::ClearDraft, KeyCode::Ctrl('d'), FocusGate::Any)], group: "Panels & notes" },
     KeyHint { key: "type", action: "edit the human-written description directly (notes focus only)", bindings: &[], group: "Panels & notes" },
     KeyHint { key: "x/Delete", action: "remove selected region", bindings: &[binding(Command::DeleteRegion, KeyCode::Char('x'), FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Delete, FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Backspace, FocusGate::Image)], group: "Image & regions" },
     KeyHint { key: "^z", action: "undo note or region edit (typing coalesced to ~1s)", bindings: &[binding(Command::Undo, KeyCode::Ctrl('z'), FocusGate::Any)], group: "Panels & notes" },
     KeyHint { key: "m", action: "toggle region overlays", bindings: &[binding(Command::ToggleOverlay, KeyCode::Char('m'), FocusGate::Image)], group: "Image & regions" },
-    KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", bindings: &[binding(Command::ToggleCreateKind, KeyCode::Char('g'), FocusGate::Image)], group: "Image & regions" },
     KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", bindings: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", bindings: &[], group: "Mouse" },
     KeyHint { key: "middle-click", action: "remove region under pointer", bindings: &[], group: "Mouse" },
@@ -151,12 +151,12 @@ pub(crate) fn key_for_command(command: Command) -> Option<Key> {
         .map(|binding| binding.key.to_key())
 }
 
-pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option<Command> {
+pub(crate) fn command_for_event(event: &InputEvent, focus: Focus) -> Option<Command> {
     let InputEvent::Key(key) = event else {
         return None;
     };
     KEY_HINTS.iter().flat_map(|hint| hint.bindings).find_map(|binding| {
-        (binding.focus.allows(image_focus) && binding.key.matches(key)).then_some(binding.command)
+        (binding.focus.allows(focus) && binding.key.matches(key)).then_some(binding.command)
     })
 }
 
@@ -183,11 +183,7 @@ fn wrap_tokens(width: usize, heading: String, tokens: &[String]) -> Vec<String> 
 }
 
 /// Compact, focus-aware hint strip. Detailed commands live in `?`/help_lines.
-pub(crate) fn contextual_lines(
-    term_width: u16,
-    focus: Focus,
-    create_good: bool,
-) -> Vec<String> {
+pub(crate) fn contextual_lines(term_width: u16, focus: Focus) -> Vec<String> {
     let available = term_width.saturating_sub(1).max(10) as usize;
     let (heading, tokens): (String, Vec<&str>) = match focus {
         Focus::Editor => (
@@ -199,18 +195,13 @@ pub(crate) fn contextual_lines(
                 "^a:approve render",
                 "^z:undo",
                 "^d:revert",
-                "?:help",
             ],
         ),
         Focus::Image => (
-            format!(
-                "IMAGE FOCUS  new:{}",
-                if create_good { "good" } else { "bad" }
-            ),
+            "IMAGE FOCUS".to_string(),
             vec![
                 "L-drag:new/move/resize",
                 "R-drag:pan",
-                "g:toggle kind",
                 "x:delete region",
                 "^z:undo",
                 "m:overlay",
@@ -288,7 +279,7 @@ pub(crate) fn usage_text() -> String {
          omit leading zeros and resolve snapshot numbers. With no target (or\n\
          --all) every snapshot is reviewed in turn; `goldens` is an alias for the\n\
          full snapshot queue. `--fresh` ignores saved\n\
-         queue position/reviewed state. `--filter` limits the loaded queue to\n\
+         queue position. `--filter` limits the loaded queue to\n\
          all, review-needed, dirty, or approved (dirty is empty at startup).\n\n\
          Notation: ^x = Ctrl+x; letter case respects Shift (^X = Ctrl+Shift+x).\n\n",
     );
@@ -331,23 +322,46 @@ mod tests {
                 continue;
             }
             for (event, expected, gate) in events_for_hint(hint) {
-                if gate == FocusGate::Image {
-                    assert_eq!(command_for_event(&event, false), None);
+                match gate {
+                    FocusGate::Any => {
+                        assert_eq!(command_for_event(&event, Focus::Image), Some(expected));
+                        assert_eq!(command_for_event(&event, Focus::Editor), Some(expected));
+                    }
+                    FocusGate::Image => {
+                        assert_eq!(command_for_event(&event, Focus::Editor), None);
+                        assert_eq!(command_for_event(&event, Focus::Image), Some(expected));
+                    }
+                    FocusGate::NotEditor => {
+                        assert_eq!(command_for_event(&event, Focus::Editor), None);
+                        assert_eq!(command_for_event(&event, Focus::Image), Some(expected));
+                    }
                 }
-                assert_eq!(command_for_event(&event, true), Some(expected));
             }
         }
     }
 
     #[test]
     fn image_only_letter_commands_do_not_fire_in_editor_focus() {
-        for ch in ['m', 'g', 'x'] {
+        for ch in ['m', 'x'] {
             let event = InputEvent::Key(Key::Char(ch));
-            assert!(command_for_event(&event, false).is_none());
-            assert!(command_for_event(&event, true).is_some());
+            assert!(command_for_event(&event, Focus::Editor).is_none());
+            assert!(command_for_event(&event, Focus::Image).is_some());
         }
-        assert!(command_for_event(&InputEvent::Key(Key::Esc), true).is_none());
-        assert!(command_for_event(&InputEvent::Key(Key::Char('u')), true).is_none());
+        assert!(command_for_event(&InputEvent::Key(Key::Esc), Focus::Image).is_none());
+        assert!(command_for_event(&InputEvent::Key(Key::Char('u')), Focus::Image).is_none());
+    }
+
+    #[test]
+    fn question_mark_edits_notes_but_opens_help_elsewhere() {
+        let question = InputEvent::Key(Key::Char('?'));
+        assert_eq!(command_for_event(&question, Focus::Editor), None);
+        for focus in [Focus::Image, Focus::Regions, Focus::Queue, Focus::Llm] {
+            assert_eq!(
+                command_for_event(&question, focus),
+                Some(Command::ToggleHelp),
+                "{focus:?}"
+            );
+        }
     }
 
     #[test]
@@ -355,9 +369,9 @@ mod tests {
         let ctrl_p = InputEvent::Key(Key::Ctrl('p'));
         let ctrl_b = InputEvent::Key(Key::Ctrl('b'));
         let ctrl_c = InputEvent::Key(Key::Ctrl('c'));
-        assert_eq!(command_for_event(&ctrl_p, true), Some(Command::Previous));
-        assert_eq!(command_for_event(&ctrl_b, true), None);
-        assert_eq!(command_for_event(&ctrl_c, true), Some(Command::Quit));
+        assert_eq!(command_for_event(&ctrl_p, Focus::Image), Some(Command::Previous));
+        assert_eq!(command_for_event(&ctrl_b, Focus::Image), None);
+        assert_eq!(command_for_event(&ctrl_c, Focus::Image), Some(Command::Quit));
     }
 
     #[test]
@@ -371,27 +385,25 @@ mod tests {
         assert!(!help.contains("^v"));
         assert!(!help.contains("F1"));
         for width in [80u16, 120, 200] {
-            let image = contextual_lines(width, Focus::Image, false).join("\n");
-            assert!(image.contains("IMAGE FOCUS  new:bad"));
+            let image = contextual_lines(width, Focus::Image).join("\n");
+            assert!(image.contains("IMAGE FOCUS"));
             assert!(image.contains("^s:save & next"));
             assert!(image.contains("?:help"));
-            let lines = contextual_lines(width, Focus::Image, false);
+            let lines = contextual_lines(width, Focus::Image);
             assert!(lines.iter().all(|line| line.chars().count() <= width as usize));
-            let notes = contextual_lines(width, Focus::Editor, false).join("\n");
+            let notes = contextual_lines(width, Focus::Editor).join("\n");
             assert!(notes.contains("NOTES FOCUS"));
             assert!(notes.contains("type:edit notes"));
             assert!(!notes.contains("^v"));
         }
-        let good = contextual_lines(120, Focus::Image, true).join("\n");
-        assert!(good.contains("IMAGE FOCUS  new:good"));
-        assert!(contextual_lines(120, Focus::Regions, false).join("\n").contains("REGIONS FOCUS"));
-        assert!(contextual_lines(120, Focus::Queue, false).join("\n").contains("QUEUE FOCUS"));
-        assert!(contextual_lines(120, Focus::Llm, false).join("\n").contains("LLM FOCUS"));
+        assert!(contextual_lines(120, Focus::Regions).join("\n").contains("REGIONS FOCUS"));
+        assert!(contextual_lines(120, Focus::Queue).join("\n").contains("QUEUE FOCUS"));
+        assert!(contextual_lines(120, Focus::Llm).join("\n").contains("LLM FOCUS"));
     }
 
     #[test]
     fn controls_use_caret_shorthand_with_case_for_shift() {
-        let image = contextual_lines(120, Focus::Image, false).join("\n");
+        let image = contextual_lines(120, Focus::Image).join("\n");
         assert!(image.contains("^s:save & next"));
         assert!(image.contains("^n:next") || image.contains("Tab:next pane"));
         assert!(!image.contains("Ctrl+"));
