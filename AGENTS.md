@@ -84,6 +84,18 @@ approval status. New issue fixtures do not need approval to be blessed;
 approval is occasional review, not a gate on every fix. The gitignored root
 `snapshot/` directory is a local scratch dump, not a golden reference.
 
+## UI changes (`snapshot_review`)
+
+Before adding or changing visible `snapshot_review` UI (columns, labels,
+commands, panes, hints, modes, prompts, or status states), apply the UI change
+checklist in
+[`docs/SNAPSHOT_REVIEW_UI.md`](docs/SNAPSHOT_REVIEW_UI.md). Also run the periodic
+simplification audit there before substantial UI work or when feedback suggests
+accumulated clutter, and record design decisions/outcomes in its decision log.
+Keep stable design intent there; exact behavior, key bindings, and layout
+thresholds belong in [`docs/SNAPSHOT_REVIEW.md`](docs/SNAPSHOT_REVIEW.md), the
+keymap table, and tests.
+
 ## Regression tests: match the rule to the change
 
 The goal is meaningful evidence at the layer where the bug lives, not a

@@ -9,6 +9,16 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Slim snapshot_review UI design doc and add review checklists
+
+### docs: slim snapshot_review UI design doc and add review checklists
+
+- Replaced the exhaustive `docs/SNAPSHOT_REVIEW_UI.md` inventory with stable design goals/non-goals, reviewer hierarchy, interaction and visual-prominence principles, a pre-change UI checklist, a periodic deletion/simplification audit procedure, and a decision log recording the recent simplifications.
+- Added an `AGENTS.md` pointer requiring the UI checklist before visible `snapshot_review` changes and the audit for substantial UI work or clutter feedback; exact behavior stays in `docs/SNAPSHOT_REVIEW.md`, the keymap table, and tests.
+- Documentation-only change; verified with `git diff --check`.
+
+---
+
 ## 2027-01-02 — Simplify queue markers/statuses and use one region kind
 
 ### tooling: simplify queue markers/statuses and use one region kind
