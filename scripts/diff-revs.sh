@@ -2,6 +2,10 @@
 # Render a snapshot directory at two git revisions and report structured diffs.
 # Usage: scripts/diff-revs.sh [--layers] <revA> <revB> <snapshot-dir>
 set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/dev-shell.sh"
+ensure_dev_shell "$ROOT" "${BASH_SOURCE[0]}" "$@"
+require_tools cargo git python3
 layers=false
 if [[ "${1:-}" == "--layers" ]]; then
   layers=true
@@ -14,7 +18,7 @@ fi
 rev_a="$1"
 rev_b="$2"
 dir="$3"
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$ROOT"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "$root/scripts/render-at-rev.sh" "$rev_a" render "$dir" >"$tmp/a.txt"

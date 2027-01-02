@@ -81,7 +81,9 @@ structural assertions for performance).
   unfocused image, notes word-editing shortcuts and input decoding, off-crop
   diff counting, dirty leave/quit prompts, no-diff guidance, warning-status
   wrapping, tier prominence cell styles, unified switching,
-  save-and-leave confirmation, and nearest-first prefetch ordering.
+  save-and-leave confirmation, nearest-first prefetch ordering, and
+  per-snapshot undo of saves/approvals across snapshot switches (with new
+  snapshot creation non-undoable).
 - `snapshot_review/harness.rs` (`cfg/test`): `TestSession` over `ReviewApp`:
   synthetic events including `InputEvent` modifiers/buttons, immediate redraw,
   semantic screen text/cell assertions, persistent result/message inspection.

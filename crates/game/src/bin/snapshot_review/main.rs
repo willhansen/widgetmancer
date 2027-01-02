@@ -530,6 +530,27 @@ impl ReviewApp {
         &mut self.views[self.index]
     }
 
+    fn restore_saved_action(&mut self, saved: &SavedUndo) -> Result<String, String> {
+        let base = self.snapshot_base_dir();
+        restore_persisted_files(&saved.files, &base)?;
+        let idx = self.index;
+        self.views[idx].restore_undo_state(saved.view.clone());
+        self.sessions[idx] = saved.session.clone();
+        self.active = saved.session.clone();
+        self.store_session();
+        self.metrics_cache = None;
+        self.last_note_undo = None;
+        self.dirty = true;
+        Ok(format!(
+            "undid {} of #{}",
+            match saved.kind {
+                SavedUndoKind::Save => "save",
+                SavedUndoKind::Approve => "approval",
+            },
+            saved.number
+        ))
+    }
+
     fn note_dirty(&self) -> bool {
         self.active.note.text() != self.active.note_baseline
     }
@@ -587,7 +608,8 @@ impl ReviewApp {
         self.last_note_undo = None;
         let view = &mut self.views[self.index];
         view.golden_regions = view.golden_regions_baseline.clone();
-        view.undo_stack.clear();
+        view.undo_stack
+            .retain(|action| matches!(action, UndoAction::Saved(_)));
         self.active.note = TextBuffer::from_text(&self.active.note_baseline);
         self.active.note_tail_cursor = false;
         self.active.selected_region = None;
@@ -797,6 +819,9 @@ impl ReviewApp {
         let old_root = self.current().snapshot_root.clone();
         let game_state_text = self.current().game_state_text.clone();
         let input_history_text = self.current().input_history_text.clone();
+        let undo_view = self.current().capture_undo_state();
+        let undo_session = self.active.clone();
+        let undo_files = capture_persisted_files(&old_root, &rendered);
         let commit = save_snapshot(&SaveRequest {
             base: &base,
             old_root: &old_root,
@@ -823,7 +848,6 @@ impl ReviewApp {
                 view.has_persisted_note || !trimmed.trim().is_empty()
             };
             view.golden_regions_baseline = regions.clone();
-            view.undo_stack.clear();
         }
         if commit.approval_committed {
             self.refresh_after_approval()?;
@@ -840,6 +864,26 @@ impl ReviewApp {
         }
         self.last_note_undo = None;
         self.refresh_current_document();
+        if in_memory {
+            // Creating a new snapshot is final: its undo stack starts clean.
+            self.current_mut().undo_stack.clear();
+        } else {
+            let stack = &mut self.current_mut().undo_stack;
+            stack.push(UndoAction::Saved(Box::new(SavedUndo {
+                kind: if force_approve {
+                    SavedUndoKind::Approve
+                } else {
+                    SavedUndoKind::Save
+                },
+                number: number.clone(),
+                view: undo_view,
+                session: undo_session,
+                files: undo_files,
+            })));
+            if stack.len() > 32 {
+                stack.remove(0);
+            }
+        }
         Ok(commit.outcome)
     }
 
@@ -937,7 +981,6 @@ impl ReviewApp {
                     .unwrap_or(0),
             )
             .saturating_add(1);
-        view.undo_stack.clear();
         self.last_note_undo = None;
         refresh_view_document(view);
         self.active.alternate_reference = false;
@@ -958,7 +1001,6 @@ impl ReviewApp {
         let view = &mut self.views[self.index];
         view.candidate = candidate;
         view.approval = info;
-        view.undo_stack.clear();
         self.last_note_undo = None;
         refresh_view_document(view);
         Ok(())

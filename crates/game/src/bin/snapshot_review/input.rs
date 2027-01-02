@@ -250,6 +250,21 @@ impl ReviewApp {
                 }
                 self.notify("undid note edit", MessageLevel::Info);
             }
+            UndoAction::Saved(saved) => match self.restore_saved_action(&saved) {
+                Ok(message) => {
+                    self.last_result = None;
+                    self.notify(message, MessageLevel::Success);
+                }
+                Err(error) => {
+                    // Restore the entry so a failed undo can be retried.
+                    let stack = &mut self.current_mut().undo_stack;
+                    stack.push(UndoAction::Saved(saved));
+                    if stack.len() > 32 {
+                        stack.remove(0);
+                    }
+                    self.notify(format!("undo failed: {error}"), MessageLevel::Error);
+                }
+            },
         }
         Action::Redraw
     }
@@ -683,7 +698,13 @@ impl ReviewApp {
                             } => (index, original, pushed),
                         };
                         if pushed {
-                            self.current_mut().undo_stack.pop();
+                            let popped_region = matches!(
+                                self.current().undo_stack.last(),
+                                Some(UndoAction::Regions(_))
+                            );
+                            if popped_region {
+                                self.current_mut().undo_stack.pop();
+                            }
                         }
                         if let Some(region) = self.current_mut().golden_regions.get_mut(index) {
                             region.bounds = original;

@@ -915,6 +915,186 @@ fn ctrl_z_undoes_bursts_of_typing_and_region_actions() {
 }
 
 #[test]
+fn ctrl_z_undoes_save_restoring_files_and_pre_save_draft() {
+    let base = temp_dir("undo_save");
+    let root = base.join("0001");
+    let snapshot_dir = root.join("snapshot");
+    std::fs::create_dir_all(&snapshot_dir).unwrap();
+    std::fs::write(root.join("notes.md"), "# old\n").unwrap();
+    let old_glyph = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+    let new_glyph = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+    let old_buf = vec![vec![old_glyph; 2]; 2];
+    let new_buf = vec![vec![new_glyph; 2]; 2];
+    let old_text = serialize_screen_buffer(&old_buf);
+    let new_text = serialize_screen_buffer(&new_buf);
+    std::fs::write(snapshot_dir.join("screen.txt"), &old_text).unwrap();
+    let old_review = "{\"kind\":\"self_snapshot\",\"max_region_number\":1,\"regions\":[]}\n";
+    std::fs::write(snapshot_dir.join("review.json"), old_review).unwrap();
+    let region = debug::GoldenRegion {
+        number: 1,
+        bounds: [0, 0, 1, 1],
+        status: "bad".to_string(),
+        note: None,
+        linked_snapshot: None,
+        reason: None,
+    };
+    let mut view = dummy_view(&root, false);
+    view.number = "0001".to_string();
+    view.kind = SnapshotKind::SelfSnapshot;
+    view.candidate = old_buf;
+    view.after = new_buf;
+    view.golden_regions = vec![region.clone()];
+    view.golden_regions_baseline = Vec::new();
+    view.next_golden_region_number = 2;
+    let mut app = ReviewApp::new_golden(vec![view]);
+    app.base_dir = Some(base.clone());
+    let mut session = TestSession::new(app, 100, 30);
+    for ch in " added".chars() {
+        session.key_char(ch);
+    }
+    let draft_note = session.app.active.note.text();
+    assert!(session.app.note_dirty());
+    let (_, exit) = session.key_ctrl('s');
+    assert!(!exit);
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes.md")).unwrap(),
+        "# old\n added\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(snapshot_dir.join("screen.txt")).unwrap(),
+        new_text
+    );
+    assert!(std::fs::read_to_string(snapshot_dir.join("review.json"))
+        .unwrap()
+        .contains("\"bounds\": ["));
+
+    session.key_ctrl('z');
+    assert_eq!(std::fs::read_to_string(root.join("notes.md")).unwrap(), "# old\n");
+    assert_eq!(
+        std::fs::read_to_string(snapshot_dir.join("screen.txt")).unwrap(),
+        old_text
+    );
+    assert_eq!(
+        std::fs::read_to_string(snapshot_dir.join("review.json")).unwrap(),
+        old_review
+    );
+    assert_eq!(session.app.active.note.text(), draft_note);
+    assert!(session.app.note_dirty(), "pre-save draft note is restored");
+    assert!(session.app.regions_dirty(), "pre-save region draft is restored");
+    assert_eq!(session.app.current().golden_regions, vec![region]);
+    assert!(session.screen_contains("undid save of #0001"), "{}", session.screen_text());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn approval_undo_is_per_snapshot_and_survives_switching() {
+    let base = temp_dir("undo_approval_switch");
+    let root1 = base.join("0001");
+    let snapshot1 = root1.join("snapshot");
+    std::fs::create_dir_all(&snapshot1).unwrap();
+    let old_glyph = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+    let new_glyph = Glyph::new('B', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+    let old_buf = vec![vec![old_glyph; 2]; 2];
+    let new_buf = vec![vec![new_glyph; 2]; 2];
+    let old_text = serialize_screen_buffer(&old_buf);
+    let new_hash = debug::golden_screen_hash(&serialize_screen_buffer(&new_buf));
+    std::fs::write(snapshot1.join("screen.txt"), &old_text).unwrap();
+    debug::record_snapshot_approval(&snapshot1, "tester", "old").unwrap();
+    let old_manifest = std::fs::read_to_string(snapshot1.join("approval.json")).unwrap();
+    let new_archive = snapshot1
+        .join("approved")
+        .join(format!("screen-{new_hash}.txt"));
+
+    let mut view1 = dummy_view(&root1, true);
+    view1.number = "0001".to_string();
+    view1.kind = SnapshotKind::Game;
+    view1.candidate = old_buf.clone();
+    view1.after = new_buf.clone();
+    view1.approval = load_approval_info(&snapshot1, &old_text, Some((2, 2))).unwrap();
+    view1.golden_regions = view1.approval.regions.clone();
+    view1.golden_regions_baseline = view1.golden_regions.clone();
+    let root2 = base.join("0002");
+    std::fs::create_dir_all(root2.join("snapshot")).unwrap();
+    let mut view2 = dummy_view(&root2, true);
+    view2.number = "0002".to_string();
+    let mut app = ReviewApp::new_golden(vec![view1, view2]);
+    app.base_dir = Some(base.clone());
+
+    app.handle_event(Event::Key(Key::Ctrl('a')));
+    assert!(matches!(app.current().approval.state, ApprovalState::Approved));
+    assert!(new_archive.exists());
+    assert_ne!(
+        std::fs::read_to_string(snapshot1.join("approval.json")).unwrap(),
+        old_manifest
+    );
+
+    let (_, exit) = app.process_event(Event::Key(Key::Ctrl('n')));
+    assert!(!exit);
+    assert_eq!(app.index, 1);
+    app.handle_event(Event::Key(Key::Ctrl('z')));
+    assert_eq!(app.index, 1, "undo stays on a snapshot with an empty stack");
+    assert_eq!(app.message.as_deref(), Some("nothing to undo"));
+    assert_ne!(
+        std::fs::read_to_string(snapshot1.join("approval.json")).unwrap(),
+        old_manifest,
+        "the previous snapshot's approval is not undone from another snapshot"
+    );
+    assert!(new_archive.exists());
+
+    let (_, exit) = app.process_event(Event::Key(Key::Ctrl('p')));
+    assert!(!exit);
+    assert_eq!(app.index, 0);
+    app.handle_event(Event::Key(Key::Ctrl('z')));
+
+    assert_eq!(
+        std::fs::read_to_string(snapshot1.join("approval.json")).unwrap(),
+        old_manifest
+    );
+    assert_eq!(
+        std::fs::read_to_string(snapshot1.join("screen.txt")).unwrap(),
+        old_text
+    );
+    assert!(!new_archive.exists(), "new archive copy is removed on undo");
+    assert!(matches!(app.current().approval.state, ApprovalState::Approved));
+    assert_eq!(app.current().approval.archived.as_ref(), Some(&old_buf));
+    assert_eq!(app.message.as_deref(), Some("undid approval of #0001"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn new_snapshot_save_is_not_undoable() {
+    let base = temp_dir("undo_new_snapshot");
+    let root = base.join("0009");
+    let mut view = dummy_view(&root, false);
+    view.number = "0009".to_string();
+    view.kind = SnapshotKind::SelfSnapshot;
+    view.in_memory = true;
+    let glyph = Glyph::new('A', RGB8::new(255, 255, 255), RGB8::new(0, 0, 0));
+    view.candidate = vec![vec![glyph; 2]; 2];
+    view.after = view.candidate.clone();
+    let mut app = ReviewApp::new(vec![view]);
+    app.base_dir = Some(base.clone());
+    app.active.note = TextBuffer::from_text("draft");
+    app.active.note_baseline.clear();
+    app.views[0]
+        .undo_stack
+        .push(UndoAction::Note(TextBuffer::new()));
+
+    app.save_current_snapshot().unwrap();
+    assert!(root.exists());
+    assert!(!app.current().in_memory);
+    assert!(
+        app.current().undo_stack.is_empty(),
+        "creating the snapshot clears its draft history"
+    );
+    app.handle_event(Event::Key(Key::Ctrl('z')));
+    assert!(root.exists(), "undo must not remove a created snapshot");
+    assert!(!app.current().in_memory);
+    assert_eq!(app.message.as_deref(), Some("nothing to undo"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn cli_filter_parses_and_filters_queue() {
     let golden = match parse_args(&[
         "goldens".to_string(),

@@ -10,17 +10,13 @@
 #   SNAPSHOT_REVIEW_DEBUG=1 ./snapshot-review --help
 set -euo pipefail
 
-# Re-exec inside the nix dev shell when cargo isn't on PATH (e.g. invoked
-# from a bare shell). The guard var prevents an infinite loop if the dev
-# shell itself fails to provide cargo.
-if ! command -v cargo >/dev/null 2>&1 && [[ -z "${_DEV_SHELL_GUARD:-}" ]]; then
-  export _DEV_SHELL_GUARD=1
-  exec nix develop --command "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
-fi
-
-cd "$(dirname "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$ROOT/scripts/dev-shell.sh"
+ensure_dev_shell "$ROOT" "${BASH_SOURCE[0]}" "$@"
+require_tools cargo
+cd "$ROOT"
 if [[ -n "${SNAPSHOT_REVIEW_DEBUG:-}" ]]; then
-  exec cargo run -p game --features debug-tools --bin snapshot_review -- "$@"
+  exec cargo run --locked -p game --features debug-tools --bin snapshot_review -- "$@"
 else
-  exec cargo run --release -p game --features debug-tools --bin snapshot_review -- "$@"
+  exec cargo run --release --locked -p game --features debug-tools --bin snapshot_review -- "$@"
 fi

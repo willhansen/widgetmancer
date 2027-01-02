@@ -182,7 +182,11 @@ The actual game. Modules:
 
 - Unit tests live alongside source (snapshot data in
   `crates/terminal_rendering/test_data/`); `tests/integration_tests.rs` covers
-  end-to-end behavior. Recommended runner: `cargo nextest run`.
+  end-to-end behavior. Recommended runner: `./run-tests` (`cargo nextest run`).
+- `flake.nix` pins Rust `nightly-2026-09-22` (matching `rust-toolchain.toml`),
+  `Cargo.lock` is committed, and repo wrappers source `scripts/dev-shell.sh` to
+  re-enter `nix develop` automatically when run outside it; cargo invocations
+  use `--locked`.
 - `.config/nextest.toml` sets a default per-test timeout
   (`slow-timeout = { period = "60s", terminate-after = 2 }`): a test is marked
   slow after 60s and terminated after 120s, so a runaway test fails fast
@@ -192,8 +196,8 @@ The actual game. Modules:
   overlay; it implies `debug-tools`, which gates the headless `snapshot_tool` /
   `glyph_vocabulary` bins and `game/snapshot.rs`'s introspection helpers. Run
   `snapshot_tool` through the repo-root `./snapshot-tool` wrapper (which does
-  `cargo run -p game --features debug-tools --bin snapshot_tool --`) so the
-  binary always matches the sources; `snapshot_tool` can `diff`/`bless`
+  `cargo run --locked -p game --features debug-tools --bin snapshot_tool --`)
+  so the binary always matches the sources; `snapshot_tool` can `diff`/`bless`
   captures, `explain` a cell, dump `fov-trace`, `heights`, `invariants`, and
   `minimize` a repro.
 - Live bug captures are the numbered `snapshots/NNNN/` directories, each a
@@ -210,7 +214,9 @@ The actual game. Modules:
   advances (or sweeps every snapshot when given no target), and `^a` records
   approval. It never moves directories.
 - `bacon.toml` — bacon watch config (incl. a `clippy` job); `flake.nix` — Nix
-  dev shell; `scripts/` — test recording/printing and profiling helpers.
+  dev shell (also supplies `python3`, `ripgrep`, `fontconfig`, and `gawk` for
+  the scripts); `scripts/` — shared dev-shell helper, test recording/printing,
+  and profiling helpers.
 
 ### Profiling (what actually runs in this sandbox)
 

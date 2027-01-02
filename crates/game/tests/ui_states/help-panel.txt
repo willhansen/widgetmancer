@@ -14,7 +14,7 @@ approve+-  Help — keys & mouse (1-23 of 31) — Esc/? closes  ----------------
 #   . +|PgUp/Dn scroll the focused pane (or open modal/help list)                           |------+
 # *  + |^d revert current in-memory note and region edits                                   |      |
 #   +  |type edit the human-written description directly (notes focus only)                 |      |
-#  +  *|^z undo note or region edit (typing coalesced to ~1s)                               |      |
+#  +  *|^z undo last edit, save, or approval in this snapshot (typing coalesced to ~1s)     |      |
 # +    |                                                                                    |------+
 #+     |== Image & regions ==                                                               |------+
 #######|x/Delete remove selected region                                                     |IRTY  |

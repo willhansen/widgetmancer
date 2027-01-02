@@ -8,9 +8,12 @@ if [[ $# -lt 2 ]]; then
   echo "usage: $0 <rev> <snapshot-tool args...>" >&2
   exit 2
 fi
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$root/scripts/dev-shell.sh"
+ensure_dev_shell "$root" "${BASH_SOURCE[0]}" "$@"
+require_tools cargo git
 rev="$1"
 shift
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sha="$(git -C "$root" rev-parse --verify "${rev}^{commit}")"
 cache_root="${WIDGETMANCER_REV_CACHE:-/tmp/widgetmancer-revs}"
 target_root="${WIDGETMANCER_REV_TARGET:-/tmp/widgetmancer-rev-target}"

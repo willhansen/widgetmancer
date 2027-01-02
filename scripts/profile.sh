@@ -12,5 +12,9 @@
 # RUSTFLAGS *replaces* .cargo/config.toml's rustflags rather than appending,
 # so the frame-pointer flag is repeated here.
 set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/dev-shell.sh"
+ensure_dev_shell "$ROOT" "${BASH_SOURCE[0]}" "$@"
+require_tools cargo
 export RUSTFLAGS="${RUSTFLAGS:-} -Cforce-frame-pointers=yes -Zinstrument-mcount -Cpasses=ee-instrument<post-inline>"
 exec "$@"

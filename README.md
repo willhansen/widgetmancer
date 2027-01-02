@@ -2,9 +2,14 @@
 
 A roguelike in rust featuring portals.
 
-Run with `cargo run --release`
+Run with `./play-game` (or `cargo run --release` inside `nix develop`)
 
-run tests with `cargo nextest run`
+Run tests with `./run-tests` (or `cargo nextest run` inside `nix develop`)
+
+The Nix dev shell (`flake.nix`) pins Rust `nightly-2026-09-22`, matching
+`rust-toolchain.toml` for rustup users, and `Cargo.lock` is committed. The repo
+wrappers re-enter `nix develop` automatically when invoked outside it so builds
+share one toolchain and Cargo cache.
 
 ## Gameplay
 
@@ -139,8 +144,10 @@ Keys and gestures (notation: leading `^` = Ctrl):
   (`# X0 Y0 X1 Y1`).
 - Image focus: left-drag creates/moves/resizes numbered regions (`#N` labels),
   `x`/Delete/Backspace or middle-click removes, `m` toggles overlays, right-drag
-  pans. `^z` undoes notes/regions (typing bursts within about one second
-  coalesce; region deletes/edits undo individually).
+  pans. `^z` undoes the current snapshot's last note/region edit, save, or
+  approval (typing bursts within about one second coalesce; saves/approvals on
+  existing snapshots restore the prior files and draft state; histories are
+  per-snapshot, in-memory only, and creating a new snapshot is not undoable).
 - `^d` reverts the current snapshot's unsaved note and region edits; `^c` quits
   (dirty quit prompt: `s` save all & quit, `d` discard all & quit, `Esc` stay).
   `^k` creates an in-memory snapshot from the current render, copying the

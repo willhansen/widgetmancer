@@ -200,10 +200,47 @@ impl SnapshotKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SavedUndoKind {
+    Save,
+    Approve,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ViewUndoState {
+    pub(crate) number: String,
+    pub(crate) snapshot_root: PathBuf,
+    pub(crate) kind: SnapshotKind,
+    pub(crate) in_memory: bool,
+    pub(crate) game_state_text: Option<String>,
+    pub(crate) input_history_text: Option<String>,
+    pub(crate) candidate: Vec<Vec<Glyph>>,
+    pub(crate) after: Vec<Vec<Glyph>>,
+    pub(crate) has_persisted_note: bool,
+    pub(crate) golden_regions: Vec<debug::GoldenRegion>,
+    pub(crate) golden_regions_baseline: Vec<debug::GoldenRegion>,
+    pub(crate) next_golden_region_number: u32,
+    pub(crate) approval: ApprovalInfo,
+    pub(crate) analysis: String,
+    pub(crate) state_revision: u64,
+    pub(crate) hydrated: bool,
+    pub(crate) hydration_error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SavedUndo {
+    pub(crate) kind: SavedUndoKind,
+    pub(crate) number: String,
+    pub(crate) view: ViewUndoState,
+    pub(crate) session: SessionState,
+    pub(crate) files: crate::store::PersistedFiles,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum UndoAction {
     Regions(Vec<debug::GoldenRegion>),
     Note(TextBuffer),
+    Saved(Box<SavedUndo>),
 }
 
 /// One snapshot loaded for review.
@@ -232,7 +269,7 @@ pub(crate) struct SnapshotView {
     /// Next number assigned to a newly drawn region; never decreases, so
     /// deleting a region does not cause its number (or others) to be reused.
     pub(crate) next_golden_region_number: u32,
-    /// Per-snapshot undo stack (notes and region edits).
+    /// Per-snapshot in-memory undo stack (note/region edits, saves, approvals).
     pub(crate) undo_stack: Vec<UndoAction>,
     pub(crate) approval: ApprovalInfo,
     /// Raw `analysis.md` text for the read-only LLM-notes sidebar pane.
@@ -248,6 +285,48 @@ pub(crate) struct SnapshotView {
 }
 
 impl SnapshotView {
+    pub(crate) fn capture_undo_state(&self) -> ViewUndoState {
+        ViewUndoState {
+            number: self.number.clone(),
+            snapshot_root: self.snapshot_root.clone(),
+            kind: self.kind,
+            in_memory: self.in_memory,
+            game_state_text: self.game_state_text.clone(),
+            input_history_text: self.input_history_text.clone(),
+            candidate: self.candidate.clone(),
+            after: self.after.clone(),
+            has_persisted_note: self.has_persisted_note,
+            golden_regions: self.golden_regions.clone(),
+            golden_regions_baseline: self.golden_regions_baseline.clone(),
+            next_golden_region_number: self.next_golden_region_number,
+            approval: self.approval.clone(),
+            analysis: self.analysis.clone(),
+            state_revision: self.state_revision,
+            hydrated: self.hydrated,
+            hydration_error: self.hydration_error.clone(),
+        }
+    }
+
+    pub(crate) fn restore_undo_state(&mut self, state: ViewUndoState) {
+        self.number = state.number;
+        self.snapshot_root = state.snapshot_root;
+        self.kind = state.kind;
+        self.in_memory = state.in_memory;
+        self.game_state_text = state.game_state_text;
+        self.input_history_text = state.input_history_text;
+        self.candidate = state.candidate;
+        self.after = state.after;
+        self.has_persisted_note = state.has_persisted_note;
+        self.golden_regions = state.golden_regions;
+        self.golden_regions_baseline = state.golden_regions_baseline;
+        self.next_golden_region_number = state.next_golden_region_number;
+        self.approval = state.approval;
+        self.analysis = state.analysis;
+        self.state_revision = state.state_revision;
+        self.hydrated = state.hydrated;
+        self.hydration_error = state.hydration_error;
+    }
+
     pub(crate) fn primary_reference(&self) -> ActiveReference<'_> {
         if let Some(buffer) = self.approval.archived.as_ref() {
             ActiveReference {
@@ -554,7 +633,7 @@ impl QueueFilter {
 }
 
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct SessionState {
     pub(crate) note: TextBuffer,
     pub(crate) note_baseline: String,

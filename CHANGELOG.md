@@ -9,6 +9,40 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Scope undo stacks per snapshot
+
+### tooling: scope undo stacks per snapshot
+
+- Restored per-snapshot in-memory 32-entry undo stacks (preserved across switching): `^z` only affects the current snapshot, and save/approval undo restores the prior files and pre-save draft/session on existing snapshots. Undo history is never persisted to disk and is lost on exit.
+- Creating a new snapshot (`^s` on an in-memory `^k`/`^t` snapshot) is final and not undoable, and clears that snapshot's draft history. `^d` still reverts unsaved draft edits while preserving saved-action undo for the current snapshot.
+- Updated keymap help, README, and review/testing/UI-design docs; re-blessed the `help-panel` UI-state fixture; replaced the cross-snapshot undo test with per-snapshot scope and non-undoable creation coverage.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (116), PTY/UI-state integration tests, `./snapshot-review ui-states verify`, and workspace nextest suite excluding known pending golden approvals.
+
+---
+
+## 2027-01-02 — Undo saves and approvals across snapshot switches
+
+### tooling: undo saves and approvals across snapshot switches
+
+- Moved undo history from per-snapshot views to one app-wide 32-entry LIFO stack (`UndoEntry` keyed by snapshot root), so note/region edits and successful saves/approvals survive navigation. Every successful `^s`/`^a` pushes a `Saved` undo entry carrying the previous note/review/screen/approval files plus the pre-save view/session draft state.
+- `^z` now restores those files and pre-save draft state (switching back to the affected snapshot when needed), removes newly archived approval copies for new snapshots, removes a newly created snapshot directory for in-memory saves, and reports `undid save/approval of #NNNN`; failed undo re-pushes the entry. `^d` still reverts unsaved drafts and drops their undo entries while preserving saved-action undo.
+- Updated keymap help/hints and README/review/testing/UI-design docs, re-blessed the `help-panel` UI-state fixture, and added tests for undo save restoring files/drafts, undo approval after switching to the next snapshot, and undo new-snapshot save removing the directory.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (116), PTY/UI-state integration tests, `./snapshot-review ui-states verify`, and workspace nextest suite excluding known pending golden approvals.
+
+---
+
+## 2027-01-02 — Harden build pipeline reproducibility
+
+### tooling: harden build pipeline reproducibility
+
+- Pinned the Nix devShell toolchain to Rust nightly 2026-09-22 (`flake.nix`), added matching `rust-toolchain.toml` for bare rustup shells, removed the duplicate clippy devShell package, and added `python3`, `ripgrep`, `fontconfig`, and `gawk` needed by repo scripts.
+- Stopped ignoring and committed `Cargo.lock`; added `--locked` to repo cargo wrappers and helper cargo invocations.
+- Centralized dev-shell re-entry and tool checks in `scripts/dev-shell.sh`; wrappers/scripts now enter the pinned Nix dev shell when available and not already inside one (`IN_NIX_SHELL`), instead of only checking whether some `cargo` exists, and fail fast on missing tools. Added executable bits/shebangs and dev-shell fallbacks to the remainder of the helper scripts; `force-rebuild` now also touches `floating-square-debug` sources.
+- Updated README, AGENTS, and architecture docs to point at `./run-tests` and document the pinned toolchain/lockfile behaviour.
+- Tests: `./run-tests -p utility` (104 passed), `./run-tests -E 'not test(solved_goldens_match_approved_references)'` (910 passed, 10 skipped), `./snapshot-review --help`, `./snapshot-tool --help`, all modified shell scripts pass `bash -n`, and `nix-instantiate --parse flake.nix` passes. Full `./run-tests` still hits the 7 known pending-approval golden fixtures.
+
+---
+
 ## 2027-01-02 — Keep human notes freeform
 
 ### tooling: stop generating headers and flagged-region lists in notes.md

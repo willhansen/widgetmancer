@@ -923,6 +923,100 @@ impl ExistingSnapshotBackup {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PersistedFiles {
+    root: PathBuf,
+    existing: Option<PersistedExistingFiles>,
+    archive_created: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+struct PersistedExistingFiles {
+    note_path: PathBuf,
+    old_note: Option<String>,
+    review_path: PathBuf,
+    old_review: Option<String>,
+    screen_path: PathBuf,
+    old_screen: Option<String>,
+    approval_path: PathBuf,
+    old_approval: Option<String>,
+}
+
+/// Capture the files a save/approval can modify before it runs. A missing root
+/// means the snapshot is new in-memory and undo removes the created directory.
+pub(crate) fn capture_persisted_files(root: &Path, rendered: &str) -> PersistedFiles {
+    if !root.exists() {
+        return PersistedFiles {
+            root: root.to_path_buf(),
+            existing: None,
+            archive_created: None,
+        };
+    }
+    let note_path = snapshot_note_path(root).unwrap_or_else(|| root.join("notes.md"));
+    let review_path = root.join("snapshot/review.json");
+    let screen_path = root.join("snapshot/screen.txt");
+    let approval_path = root.join("snapshot/approval.json");
+    let archive_path = root
+        .join("snapshot/approved")
+        .join(format!("screen-{}.txt", debug::golden_screen_hash(rendered)));
+    PersistedFiles {
+        root: root.to_path_buf(),
+        existing: Some(PersistedExistingFiles {
+            old_note: std::fs::read_to_string(&note_path).ok(),
+            old_review: std::fs::read_to_string(&review_path).ok(),
+            old_screen: std::fs::read_to_string(&screen_path).ok(),
+            old_approval: std::fs::read_to_string(&approval_path).ok(),
+            note_path,
+            review_path,
+            screen_path,
+            approval_path,
+        }),
+        archive_created: (!archive_path.exists()).then_some(archive_path),
+    }
+}
+
+fn restore_optional_file(path: &Path, contents: Option<&str>) -> Result<(), String> {
+    match contents {
+        Some(text) => atomic_write(path, text),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("could not remove {}: {error}", path.display())),
+        },
+    }
+}
+
+pub(crate) fn restore_persisted_files(files: &PersistedFiles, base: &Path) -> Result<(), String> {
+    let _lock = SnapshotLock::acquire(base)?;
+    match &files.existing {
+        None => {
+            if files.root.exists() {
+                std::fs::remove_dir_all(&files.root)
+                    .map_err(|error| format!("could not remove {}: {error}", files.root.display()))?;
+                if let Some(parent) = files.root.parent() {
+                    let _ = sync_dir(parent);
+                }
+            }
+        }
+        Some(existing) => {
+            restore_optional_file(&existing.note_path, existing.old_note.as_deref())?;
+            restore_optional_file(&existing.review_path, existing.old_review.as_deref())?;
+            restore_optional_file(&existing.screen_path, existing.old_screen.as_deref())?;
+            restore_optional_file(&existing.approval_path, existing.old_approval.as_deref())?;
+            if let Some(archive) = &files.archive_created {
+                match std::fs::remove_file(archive) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("could not remove {}: {error}", archive.display()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn save_existing_snapshot(
     request: &SaveRequest<'_>,
     max_region_number: u32,

@@ -60,6 +60,67 @@
       "reviewer": "will",
       "saved_copy": "approved/screen-484fb260bac419c4.txt",
       "screen_hash": "484fb260bac419c4"
+    },
+    {
+      "approved_at": "2027-01-02",
+      "note": "",
+      "regions": [
+        {
+          "bounds": [
+            73,
+            10,
+            75,
+            10
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 1,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            31,
+            10,
+            36,
+            16
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 2,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            31,
+            37,
+            49,
+            55
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 3,
+          "reason": null,
+          "status": "bad"
+        },
+        {
+          "bounds": [
+            54,
+            47,
+            54,
+            55
+          ],
+          "linked_snapshot": null,
+          "note": null,
+          "number": 4,
+          "reason": null,
+          "status": "bad"
+        }
+      ],
+      "reviewer": "will",
+      "saved_copy": "approved/screen-3bb6f230824f262c.txt",
+      "screen_hash": "3bb6f230824f262c"
     }
   ]
 }

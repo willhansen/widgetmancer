@@ -118,7 +118,7 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     KeyHint { key: "^d", action: "revert current in-memory note and region edits", bindings: &[binding(Command::ClearDraft, KeyCode::Ctrl('d'), FocusGate::Any)], group: "Panels & notes" },
     KeyHint { key: "type", action: "edit the human-written description directly (notes focus only)", bindings: &[], group: "Panels & notes" },
     KeyHint { key: "x/Delete", action: "remove selected region", bindings: &[binding(Command::DeleteRegion, KeyCode::Char('x'), FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Delete, FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Backspace, FocusGate::Image)], group: "Image & regions" },
-    KeyHint { key: "^z", action: "undo note or region edit (typing coalesced to ~1s)", bindings: &[binding(Command::Undo, KeyCode::Ctrl('z'), FocusGate::Any)], group: "Panels & notes" },
+    KeyHint { key: "^z", action: "undo last edit, save, or approval in this snapshot (typing coalesced to ~1s)", bindings: &[binding(Command::Undo, KeyCode::Ctrl('z'), FocusGate::Any)], group: "Panels & notes" },
     KeyHint { key: "m", action: "toggle region overlays", bindings: &[binding(Command::ToggleOverlay, KeyCode::Char('m'), FocusGate::Image)], group: "Image & regions" },
     KeyHint { key: "drag", action: "empty area: create region; region interior or label: move; edge/corner: resize", bindings: &[], group: "Mouse" },
     KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", bindings: &[], group: "Mouse" },

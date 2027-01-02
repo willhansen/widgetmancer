@@ -3,53 +3,43 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    #stable.url = "github:NixOS/nixpkgs/nixos-23.05";
     rust-overlay.url = "github:oxalica/rust-overlay";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
   outputs =
     {
-      self,
       nixpkgs,
       rust-overlay,
       flake-utils,
+      ...
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
       let
-
         overlays = [ (import rust-overlay) ];
         pkgs = import nixpkgs { inherit system overlays; };
+        rust = pkgs.rust-bin.nightly."2026-09-22".default.override {
+          extensions = [ "llvm-tools-preview" ];
+        };
       in
       {
         devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            # rustup
-            # (rust-bin.stable.latest.default.override {
-            (rust-bin.nightly.latest.default.override {
-              extensions = [
-                "llvm-tools-preview" # for code coverage
-              ];
-            })
-            # cargo
-            # rustc
-            # cargo-watch
-            # rustfmt
-            rust-analyzer
-            clippy
-            # lldb
-            # gdb
-            bacon
-            cargo-flamegraph
-            cargo-profiler
-            cargo-nextest
-            cargo-limit
-            cargo-llvm-cov
-            # luarocks
-            uftrace
+          buildInputs = [
+            rust
+            pkgs.rust-analyzer
+            pkgs.bacon
+            pkgs.cargo-flamegraph
+            pkgs.cargo-profiler
+            pkgs.cargo-nextest
+            pkgs.cargo-limit
+            pkgs.cargo-llvm-cov
+            pkgs.uftrace
+            pkgs.python3
+            pkgs.ripgrep
+            pkgs.fontconfig
+            pkgs.gawk
           ];
-          shellHook = "";
         };
       }
     );

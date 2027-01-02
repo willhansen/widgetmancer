@@ -56,7 +56,7 @@ headless game-state control/inspection, see **`docs/HEADLESS_API.md`**:
 
 Run the workspace tests before committing:
 
-- `cargo test --workspace --features game/debug-tools`
+- `./run-tests`
 
 The workspace tests include `crates/game/tests/solved_goldens.rs`, which runs
 the solved-golden fixture check, so `./run-tests` fails on solved render

@@ -1,0 +1,4 @@
+# Keep bare-shell cargo/rustup builds on the same nightly as flake.nix.
+[toolchain]
+channel = "nightly-2026-09-22"
+components = ["clippy", "rustfmt", "llvm-tools-preview"]

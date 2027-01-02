@@ -18,7 +18,11 @@
 #   scripts/collect-fonts.sh --dry-run
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/dev-shell.sh"
+ensure_dev_shell "$ROOT" "${BASH_SOURCE[0]}" "$@"
+require_tools cargo fc-match awk sha1sum
+cd "$ROOT"
 
 DEFAULT_FAMILY='CaskaydiaMono Nerd Font'
 

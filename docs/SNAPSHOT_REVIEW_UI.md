@@ -147,6 +147,14 @@ release):
 Newest first. Record design intent changes and simplification outcomes, not a
 full inventory of current layout.
 
+- **2027-01-02 — Per-snapshot undo for saves and approvals:** `^z` undoes
+  successful `^s` saves and `^a` approvals on existing snapshots as well as
+  note/region edits, restoring the previous snapshot files and pre-save
+  draft/session. Histories are per-snapshot and preserved across switching, but
+  never reach into another snapshot; they are in-memory only and lost on exit.
+  Creating a new snapshot (`^s` on an in-memory `^k`/`^t` snapshot) is final,
+  is not undoable, and clears that snapshot's draft history. `^d` still reverts
+  only unsaved draft edits (and preserves saved-action undo).
 - **2027-01-02 — Human notes stay freeform:** report filing and new-snapshot
   setup had generated title/map/capture-date/`Description`/`Flagged regions`
   wrappers inside `notes.md`. Removed those generators so `notes.md` contains

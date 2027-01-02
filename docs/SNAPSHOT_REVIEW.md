@@ -135,9 +135,16 @@ Regions are inclusive screen-square bounds `[x0, y0, x1, y1]`:
   queue jumps/clicks, and `^k`/`^t` all enforce this guard, and save-and-leave
   records the normal save confirmation/last result. Each snapshot preserves
   non-draft session state (pan, scroll, alternate reference).
-- `^z` undoes the most recent snapshot-affecting edit LIFO: note edits (bursts of
-  typing within ~1 second coalesce into one undo step) and region
-  create/move/resize/delete actions. Region delete via `x`/Delete or
+- `^z` undoes the current snapshot's most recent action LIFO from its
+  per-snapshot 32-entry in-memory history: note edits (bursts of typing within
+  ~1 second coalesce into one undo step), region create/move/resize/delete
+  actions, and successful `^s` saves / `^a` approvals on existing snapshots.
+  Undoing a save or approval restores the previous notes/review/screen/approval
+  files and the pre-save in-memory draft/session. Switching snapshots preserves
+  each snapshot's own history, but undo never reaches into another snapshot;
+  history is in-memory only and is lost on exit. Creating a new snapshot
+  (`^s` on an in-memory `^k`/`^t` snapshot) is final and not undoable, and
+  clears that snapshot's draft history. Region delete via `x`/Delete or
   middle-click is undoable.
 - `Esc` cancels an active drag/pan or closes help; it does not quit. `^c` quits;
   with unsaved edits anywhere it prompts: `s` saves all dirty snapshots and
@@ -192,7 +199,7 @@ row -m.. contextual hints for the focused pane                   +--------------
 | `^s` | save annotations/candidate and advance; auto/update approval when appropriate |
 | `^a` | explicitly approve current render as the official reference |
 | `^n` / `^p` | next / previous snapshot globally |
-| `^z` | undo last note/region edit (typing bursts ~1s) |
+| `^z` | undo last note/region edit, save, or approval in the current snapshot (typing bursts ~1s; per-snapshot, in-memory) |
 | `^d` | revert current in-memory note and region edits to baseline |
 | `^r` | toggle alternate candidate reference when it differs |
 | `^c` | quit (dirty prompt) |
