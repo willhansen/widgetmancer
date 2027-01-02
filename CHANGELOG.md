@@ -9,6 +9,21 @@ Newest first.
 
 ---
 
+## 2027-01-02 — Consolidate snapshot_review state, layout, and modules
+
+### tooling: consolidate snapshot_review state, layout, and modules
+
+- Consolidated active-session state: `ReviewApp` now owns one `active: SessionState` (notes buffer/baseline/cursor, pane scrolls, selection, overlay, alternate reference, pan) plus an app-global `queue_scroll`, replacing nine mirrored fields and the manual copy blocks in `store_session`/`load_session`; callers update the active session then persist it.
+- Folded navigation intents into `SnapshotMove`/`LeaveTarget`: `Action::Move(SnapshotMove)`, `Action::SaveAndLeave(LeaveTarget)`, and the old `PendingLeave` now share one vocabulary, and next/previous/end-of-sweep use one `move_by(delta)` path with `finish_sweep`.
+- Precomputed `FrameLayout` (hint lines, status height, main bottom, sidebar rect/panes) once per frame/hit-test instead of recomputing contextual hints and sidebar geometry through memoized accessors; sidebar panes expose `iter`/`rect`/`hit`, and `ui::draw_box`/`fill_rect` replace the duplicate sidebar border and row-fill loops.
+- Made the keymap table carry its dispatch bindings/command/focus gates so `command_for_event`, `all_commands`, and `key_for_command` derive from the same rows as `?`/`--help` instead of parallel match tables; removed the remaining test-only `ApprovalState` detail/short-label surface and surfaced invalid-archive reasons in the status row.
+- Split `store.rs` loading into shared `SnapshotMeta` reads plus metadata/full finish paths (single review.json parse helper for `is_self_snapshot` and loading), and decomposed `save_snapshot` into new-snapshot and existing-snapshot helpers with an `ExistingSnapshotBackup` capture/restore type.
+- Centralized region containment/good/bad lookup helpers in `model.rs` and reused them in render overlays, diff/overlay geometry, and pointer hit-testing.
+- Split the ~6,800-line `snapshot_review/main.rs` into `main.rs` (startup/state/TUI), `draw.rs` (frame/sidebar drawing), `input.rs` (event/gesture dispatch), and `tests.rs` (in-process tests), with updated review/testing docs and stale UI doc sections pruned to current behavior; extended the logical-time wall-clock allowlist to the split snapshot_review files.
+- Tests: `cargo test -p game --features debug-tools --bin snapshot_review` (112 tests), `cargo test -p game --features debug-tools --test snapshot_review_tui --test snapshot_review_ui_states`, `./snapshot-review ui-states verify`, and `cargo test --workspace --features game/debug-tools -- --skip solved_goldens_match_approved_references`.
+
+---
+
 ## 2027-01-02 — Simplify snapshot switching and prefetch nearby views
 
 ### tooling: simplify snapshot switching and prefetch nearby views

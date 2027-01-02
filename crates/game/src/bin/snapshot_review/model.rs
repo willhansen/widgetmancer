@@ -117,33 +117,16 @@ impl std::fmt::Display for NoteOutcome {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ApprovalState {
     Unapproved,
-    Approved { reviewer: String },
-    ChangedSince { reviewer: String },
-    InvalidArchive { reviewer: String },
-}
-
-impl ApprovalState {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn short_label(&self) -> String {
-        match self {
-            ApprovalState::Unapproved => "unapproved".to_string(),
-            ApprovalState::Approved { reviewer } => format!("approved by {reviewer}"),
-            ApprovalState::ChangedSince { reviewer } => format!("CHANGED since {reviewer}"),
-            ApprovalState::InvalidArchive { reviewer } => {
-                format!("INVALID archive ({reviewer})")
-            }
-        }
-    }
+    Approved,
+    ChangedSince,
+    InvalidArchive { reason: String },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ApprovalInfo {
     pub(crate) state: ApprovalState,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) detail: String,
     pub(crate) regions: Vec<debug::GoldenRegion>,
     /// Validated archived approved copy, when one could be loaded.
     pub(crate) archived: Option<Vec<Vec<Glyph>>>,
@@ -156,7 +139,6 @@ impl Default for ApprovalInfo {
     fn default() -> Self {
         ApprovalInfo {
             state: ApprovalState::Unapproved,
-            detail: "not yet human-approved".to_string(),
             regions: Vec::new(),
             archived: None,
             max_region_number: 0,
@@ -374,16 +356,40 @@ pub(crate) fn golden_focus_rect(regions: &[debug::GoldenRegion]) -> Option<(usiz
     })
 }
 
+pub(crate) fn region_bounds_contain(bounds: &[i32; 4], sx: i32, sy: i32) -> bool {
+    sx >= bounds[0] && sx <= bounds[2] && sy >= bounds[1] && sy <= bounds[3]
+}
+
+pub(crate) fn region_contains(region: &debug::GoldenRegion, sx: i32, sy: i32) -> bool {
+    region_bounds_contain(&region.bounds, sx, sy)
+}
+
+/// Latest good region containing `(sx, sy)`, matching draw-order priority.
+pub(crate) fn containing_good_region(
+    regions: &[debug::GoldenRegion],
+    sx: i32,
+    sy: i32,
+) -> Option<usize> {
+    regions
+        .iter()
+        .rposition(|region| region.status == "good" && region_contains(region, sx, sy))
+}
+
+/// Latest bad region containing `(sx, sy)`, ignoring good-region masking.
+pub(crate) fn containing_bad_region(
+    regions: &[debug::GoldenRegion],
+    sx: i32,
+    sy: i32,
+) -> Option<usize> {
+    regions
+        .iter()
+        .rposition(|region| region.status == "bad" && region_contains(region, sx, sy))
+}
+
 /// True if `(sx, sy)` is covered by a good region (which masks overlapping bad
 /// regions back to the golden/gated default for diff classification).
 pub(crate) fn covered_by_good(regions: &[debug::GoldenRegion], sx: i32, sy: i32) -> bool {
-    regions.iter().any(|region| {
-        region.status == "good"
-            && sx >= region.bounds[0]
-            && sx <= region.bounds[2]
-            && sy >= region.bounds[1]
-            && sy <= region.bounds[3]
-    })
+    containing_good_region(regions, sx, sy).is_some()
 }
 
 /// Keep only supported region statuses. Good regions mask bad areas for diff
@@ -418,18 +424,7 @@ pub(crate) fn effective_golden_region_index(
     if covered_by_good(regions, sx, sy) {
         return None;
     }
-    regions
-        .iter()
-        .enumerate()
-        .filter(|(_, region)| {
-            region.status == "bad"
-                && sx >= region.bounds[0]
-                && sx <= region.bounds[2]
-                && sy >= region.bounds[1]
-                && sy <= region.bounds[3]
-        })
-        .map(|(index, _)| index)
-        .last()
+    containing_bad_region(regions, sx, sy)
 }
 
 /// Character-cell bounds for golden regions (inclusive screen-square bounds).
@@ -573,10 +568,10 @@ impl QueueFilter {
         match self {
             QueueFilter::All => true,
             QueueFilter::ReviewNeeded => {
-                !matches!(view.approval.state, ApprovalState::Approved { .. })
+                !matches!(view.approval.state, ApprovalState::Approved)
             }
             QueueFilter::Dirty => view.regions_dirty() || note_dirty,
-            QueueFilter::Approved => matches!(view.approval.state, ApprovalState::Approved { .. }),
+            QueueFilter::Approved => matches!(view.approval.state, ApprovalState::Approved),
         }
     }
 }
@@ -588,7 +583,6 @@ pub(crate) struct SessionState {
     pub(crate) note_baseline: String,
     pub(crate) note_tail_cursor: bool,
     pub(crate) regions_scroll: usize,
-    pub(crate) queue_scroll: usize,
     pub(crate) llm_scroll: usize,
     pub(crate) selected_region: Option<usize>,
     pub(crate) overlay_on: bool,
@@ -603,7 +597,6 @@ impl Default for SessionState {
             note_baseline: String::new(),
             note_tail_cursor: false,
             regions_scroll: 0,
-            queue_scroll: 0,
             llm_scroll: 0,
             selected_region: None,
             overlay_on: true,
@@ -614,12 +607,11 @@ impl Default for SessionState {
 }
 
 impl SessionState {
-    pub(crate) fn for_view(view: &SnapshotView, queue_index: usize) -> Self {
+    pub(crate) fn for_view(view: &SnapshotView) -> Self {
         let note_baseline = persisted_note_text(view);
         SessionState {
             note: TextBuffer::from_text(&note_baseline),
             note_baseline,
-            queue_scroll: queue_index.saturating_sub(1),
             ..SessionState::default()
         }
     }

@@ -152,10 +152,7 @@ fn synthetic_view(number: &str, solved: bool, diff: bool) -> SnapshotView {
     let after = if diff { diff_frame() } else { reference.clone() };
     let approval = if solved {
         ApprovalInfo {
-            state: ApprovalState::Approved {
-                reviewer: "ui-review".to_string(),
-            },
-            detail: "approved by ui-review on 2026-01-01".to_string(),
+            state: ApprovalState::Approved,
             regions: Vec::new(),
             archived: Some(reference.clone()),
             max_region_number: 0,
@@ -217,10 +214,10 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         "note-editor-dirty" => {
             let mut app = base_app(def.width, def.height, false);
             app.focus = Focus::Editor;
-            app.editor = TextBuffer::from_text(
+            app.active.note = TextBuffer::from_text(
                 "Portal edge still shows stale star.\nNext: compare with 0004.",
             );
-            app.note_baseline.clear();
+            app.active.note_baseline.clear();
             app
         }
         "help-panel" => {
@@ -255,7 +252,7 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             refresh_view_document(view);
             app.focus = Focus::Regions;
             app.sidebar_expanded = Focus::Regions;
-            app.selected_golden_region = Some(0);
+            app.active.selected_region = Some(0);
             app.notify("selected #1 bad [8,3,15,8]", MessageLevel::Info);
             app
         }
@@ -279,8 +276,8 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         "quit-prompt" => {
             let mut app = base_app(def.width, def.height, false);
             app.focus = Focus::Editor;
-            app.editor = TextBuffer::from_text("unsaved note draft");
-            app.note_baseline.clear();
+            app.active.note = TextBuffer::from_text("unsaved note draft");
+            app.active.note_baseline.clear();
             app.dispatch_command(keymap::Command::Quit);
             app
         }
@@ -296,13 +293,13 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
             let mut app = base_app(def.width, def.height, false);
             app.focus = Focus::Editor;
             app.current_mut().has_persisted_note = true;
-            app.editor = TextBuffer::from_text(
+            app.active.note = TextBuffer::from_text(
                 &(0..80)
                     .map(|line| format!("Placeholder capture rationale line {}: the image looks fine, but this explains why it was saved.", line + 1))
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
-            app.note_baseline = app.editor.text();
+            app.active.note_baseline = app.active.note.text();
             app
         }
         "regions-recreate-two" => {
@@ -351,13 +348,13 @@ fn build_app(name: &str) -> Result<ReviewApp, String> {
         "narrow-long-context" => {
             let mut app = base_app(def.width, def.height, false);
             app.current_mut().has_persisted_note = true;
-            app.editor = TextBuffer::from_text(
+            app.active.note = TextBuffer::from_text(
                 &(0..80)
                     .map(|line| format!("Placeholder capture rationale line {}: the image looks fine, but this explains why it was saved.", line + 1))
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
-            app.note_baseline = app.editor.text();
+            app.active.note_baseline = app.active.note.text();
             app.focus = Focus::Editor;
             app
         }

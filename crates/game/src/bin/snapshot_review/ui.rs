@@ -93,29 +93,48 @@ pub(crate) fn put_text_at(
     }
 }
 
-fn draw_border(
+pub(crate) fn fill_rect(
     cells: &mut CellGrid,
+    term_width: u16,
+    term_height: u16,
     x: u16,
     y: u16,
     width: u16,
     height: u16,
-    border: RGB8,
+    fg: RGB8,
     bg: RGB8,
 ) {
-    for row in 0..height {
-        for col in 0..width {
-            let ch = if row == 0 || row == height - 1 {
-                if col == 0 || col == width - 1 {
+    let max_x = x.saturating_add(width).min(term_width);
+    let max_y = y.saturating_add(height).min(term_height);
+    for cy in y..max_y {
+        for cx in x..max_x {
+            cells.insert(cx, cy, Glyph::new(' ', fg, bg));
+        }
+    }
+}
+
+pub(crate) fn draw_box(
+    cells: &mut CellGrid,
+    rect: Rect,
+    border: RGB8,
+    bg: RGB8,
+    interior_fg: RGB8,
+) {
+    for row in 0..rect.height {
+        for col in 0..rect.width {
+            let ch = if row == 0 || row == rect.height - 1 {
+                if col == 0 || col == rect.width - 1 {
                     '+'
                 } else {
                     '-'
                 }
-            } else if col == 0 || col == width - 1 {
+            } else if col == 0 || col == rect.width - 1 {
                 '|'
             } else {
                 ' '
             };
-            cells.insert(x + col, y + row, Glyph::new(ch, border, bg));
+            let fg = if ch == ' ' { interior_fg } else { border };
+            cells.insert(rect.x + col, rect.y + row, Glyph::new(ch, fg, bg));
         }
     }
 }
@@ -162,7 +181,7 @@ pub(crate) fn draw_modal_box_at(
     let fg = RGB8::new(230, 232, 242);
     let bg = RGB8::new(24, 26, 40);
     let border = RGB8::new(220, 190, 90);
-    draw_border(cells, rect.x, rect.y, rect.width, rect.height, border, bg);
+    draw_box(cells, rect, border, bg, border);
     put_text_at(
         cells,
         term_width,

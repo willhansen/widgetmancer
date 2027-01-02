@@ -221,18 +221,11 @@ pub(crate) fn build_overlay_tints(
     for sy in crop.y0..crop.y1 {
         let sy_i = sy as i32;
         for sx in sx0..=sx1 {
-            let contains = |bounds: &[i32; 4]| {
-                sx >= bounds[0] && sx <= bounds[2] && sy_i >= bounds[1] && sy_i <= bounds[3]
-            };
             let selected_contains = selected
                 .and_then(|index| golden_regions.get(index))
-                .is_some_and(|region| contains(&region.bounds));
-            let good_index = golden_regions
-                .iter()
-                .rposition(|region| region.status == "good" && contains(&region.bounds));
-            let bad_index = golden_regions
-                .iter()
-                .rposition(|region| region.status == "bad" && contains(&region.bounds));
+                .is_some_and(|region| region_contains(region, sx, sy_i));
+            let good_index = containing_good_region(golden_regions, sx, sy_i);
+            let bad_index = containing_bad_region(golden_regions, sx, sy_i);
             let tint = if selected_contains {
                 Some((
                     review_ui::REGION_SELECTED_TINT,
@@ -275,11 +268,6 @@ pub(crate) fn build_overlay_pane_with_tints(
     let width = crop.width();
     let height = crop.height();
     let mut pane = vec![vec![blank_glyph(); height]; width];
-    let in_bounds = |bounds: &[i32; 4], cx: usize, cy: usize| {
-        let sx = (cx / 2) as i32;
-        let sy = cy as i32;
-        sx >= bounds[0] && sx <= bounds[2] && sy >= bounds[1] && sy <= bounds[3]
-    };
     for cx in crop.x0..crop.x1 {
         for cy in crop.y0..crop.y1 {
             let mut glyph = source[cx][cy];
@@ -292,7 +280,7 @@ pub(crate) fn build_overlay_pane_with_tints(
                 }
             }
             if let Some(bounds) = drag_preview {
-                if in_bounds(&bounds, cx, cy) {
+                if region_bounds_contain(&bounds, (cx / 2) as i32, cy as i32) {
                     glyph = tint_glyph(glyph, drag_tint.0, drag_tint.1);
                 }
             }

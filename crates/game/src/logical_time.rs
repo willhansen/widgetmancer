@@ -102,6 +102,8 @@ mod tests {
         "src/bin/portal_playground.rs",
         // Snapshot review is an interactive UI, not deterministic game simulation.
         "src/bin/snapshot_review/main.rs",
+        "src/bin/snapshot_review/input.rs",
+        "src/bin/snapshot_review/tests.rs",
         // This audit test contains the literal it searches for.
         "src/logical_time.rs",
     ];

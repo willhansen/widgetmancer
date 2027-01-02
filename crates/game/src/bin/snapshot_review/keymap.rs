@@ -27,31 +27,72 @@ pub(crate) enum Command {
     ToggleHelp,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const ALL_COMMANDS: &[Command] = &[
-    Command::Quit,
-    Command::SaveAndNext,
-    Command::ApproveCurrent,
-    Command::Next,
-    Command::Previous,
-    Command::ToggleAlternate,
-    Command::NewGame,
-    Command::NewSelf,
-    Command::ClearDraft,
-    Command::Focus,
-    Command::ToggleOverlay,
-    Command::ToggleCreateKind,
-    Command::Undo,
-    Command::PageUp,
-    Command::PageDown,
-    Command::ToggleHelp,
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyCode {
+    Ctrl(char),
+    Char(char),
+    PageUp,
+    PageDown,
+    Delete,
+    Backspace,
+}
+
+impl KeyCode {
+    fn matches(self, key: &Key) -> bool {
+        match (self, key) {
+            (KeyCode::Ctrl(expected), Key::Ctrl(actual)) => expected == *actual,
+            (KeyCode::Char(expected), Key::Char(actual)) => expected == *actual,
+            (KeyCode::PageUp, Key::PageUp) => true,
+            (KeyCode::PageDown, Key::PageDown) => true,
+            (KeyCode::Delete, Key::Delete) => true,
+            (KeyCode::Backspace, Key::Backspace) => true,
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    fn to_key(self) -> Key {
+        match self {
+            KeyCode::Ctrl(ch) => Key::Ctrl(ch),
+            KeyCode::Char(ch) => Key::Char(ch),
+            KeyCode::PageUp => Key::PageUp,
+            KeyCode::PageDown => Key::PageDown,
+            KeyCode::Delete => Key::Delete,
+            KeyCode::Backspace => Key::Backspace,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusGate {
+    Any,
+    Image,
+}
+
+impl FocusGate {
+    fn allows(self, image_focus: bool) -> bool {
+        match self {
+            FocusGate::Any => true,
+            FocusGate::Image => image_focus,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Binding {
+    command: Command,
+    key: KeyCode,
+    focus: FocusGate,
+}
+
+const fn binding(command: Command, key: KeyCode, focus: FocusGate) -> Binding {
+    Binding { command, key, focus }
+}
 
 pub(crate) struct KeyHint {
     pub key: &'static str,
     pub action: &'static str,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub commands: &'static [Command],
+    bindings: &'static [Binding],
     pub group: &'static str,
 }
 
@@ -64,54 +105,59 @@ const GROUPS: &[&str] = &[
 ];
 
 pub(crate) const KEY_HINTS: &[KeyHint] = &[
-    KeyHint { key: "Tab", action: "cycle focus: notes / image / regions / queue / llm", commands: &[Command::Focus], group: "Navigate & help" },
-    KeyHint { key: "^s", action: "save annotations/candidate and advance (stays on last)", commands: &[Command::SaveAndNext], group: "Navigate & help" },
-    KeyHint { key: "^a", action: "approve current render as the official snapshot reference", commands: &[Command::ApproveCurrent], group: "Navigate & help" },
-    KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", commands: &[Command::Next], group: "Navigate & help" },
-    KeyHint { key: "^p", action: "previous snapshot", commands: &[Command::Previous], group: "Navigate & help" },
-    KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", commands: &[Command::Quit], group: "Navigate & help" },
-    KeyHint { key: "Esc", action: "cancel drag/close help, reset pan", commands: &[], group: "Navigate & help" },
-    KeyHint { key: "?", action: "open/close the full keyboard and mouse help list", commands: &[Command::ToggleHelp], group: "Navigate & help" },
-    KeyHint { key: "PgUp/Dn", action: "scroll the focused pane (or open modal/help list)", commands: &[Command::PageUp, Command::PageDown], group: "Panels & notes" },
-    KeyHint { key: "^d", action: "revert current in-memory note and region edits", commands: &[Command::ClearDraft], group: "Panels & notes" },
-    KeyHint { key: "type", action: "edit the human-written description directly (notes focus only)", commands: &[], group: "Panels & notes" },
-    KeyHint { key: "x/Delete", action: "remove selected region", commands: &[Command::DeleteRegion], group: "Image & regions" },
-    KeyHint { key: "^z", action: "undo note or region edit (typing coalesced to ~1s)", commands: &[Command::Undo], group: "Panels & notes" },
-    KeyHint { key: "m", action: "toggle region overlays", commands: &[Command::ToggleOverlay], group: "Image & regions" },
-    KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", commands: &[Command::ToggleCreateKind], group: "Image & regions" },
-    KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", commands: &[], group: "Mouse" },
-    KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", commands: &[], group: "Mouse" },
-    KeyHint { key: "middle-click", action: "remove region under pointer", commands: &[], group: "Mouse" },
-    KeyHint { key: "frame-drag", action: "drag the sidebar frame to resize its width (image keeps at least 40 columns)", commands: &[], group: "Mouse" },
-    KeyHint { key: "^r", action: "toggle alternate reference when it differs", commands: &[Command::ToggleAlternate], group: "Extra / advanced" },
-    KeyHint { key: "^k", action: "create in-memory game snapshot from current render", commands: &[Command::NewGame], group: "Extra / advanced" },
-    KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", commands: &[Command::NewSelf], group: "Extra / advanced" },
+    KeyHint { key: "Tab", action: "cycle focus: notes / image / regions / queue / llm", bindings: &[binding(Command::Focus, KeyCode::Char('\t'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "^s", action: "save annotations/candidate and advance (stays on last)", bindings: &[binding(Command::SaveAndNext, KeyCode::Ctrl('s'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "^a", action: "approve current render as the official snapshot reference", bindings: &[binding(Command::ApproveCurrent, KeyCode::Ctrl('a'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "^n", action: "next snapshot (drafts stay in memory)", bindings: &[binding(Command::Next, KeyCode::Ctrl('n'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "^p", action: "previous snapshot", bindings: &[binding(Command::Previous, KeyCode::Ctrl('p'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "^c", action: "quit (dirty snapshots prompt save-all / discard-all)", bindings: &[binding(Command::Quit, KeyCode::Ctrl('c'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "Esc", action: "cancel drag/close help, reset pan", bindings: &[], group: "Navigate & help" },
+    KeyHint { key: "?", action: "open/close the full keyboard and mouse help list", bindings: &[binding(Command::ToggleHelp, KeyCode::Char('?'), FocusGate::Any)], group: "Navigate & help" },
+    KeyHint { key: "PgUp/Dn", action: "scroll the focused pane (or open modal/help list)", bindings: &[binding(Command::PageUp, KeyCode::PageUp, FocusGate::Any), binding(Command::PageDown, KeyCode::PageDown, FocusGate::Any)], group: "Panels & notes" },
+    KeyHint { key: "^d", action: "revert current in-memory note and region edits", bindings: &[binding(Command::ClearDraft, KeyCode::Ctrl('d'), FocusGate::Any)], group: "Panels & notes" },
+    KeyHint { key: "type", action: "edit the human-written description directly (notes focus only)", bindings: &[], group: "Panels & notes" },
+    KeyHint { key: "x/Delete", action: "remove selected region", bindings: &[binding(Command::DeleteRegion, KeyCode::Char('x'), FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Delete, FocusGate::Image), binding(Command::DeleteRegion, KeyCode::Backspace, FocusGate::Image)], group: "Image & regions" },
+    KeyHint { key: "^z", action: "undo note or region edit (typing coalesced to ~1s)", bindings: &[binding(Command::Undo, KeyCode::Ctrl('z'), FocusGate::Any)], group: "Panels & notes" },
+    KeyHint { key: "m", action: "toggle region overlays", bindings: &[binding(Command::ToggleOverlay, KeyCode::Char('m'), FocusGate::Image)], group: "Image & regions" },
+    KeyHint { key: "g", action: "toggle new-region kind for empty-area drag (bad/good)", bindings: &[binding(Command::ToggleCreateKind, KeyCode::Char('g'), FocusGate::Image)], group: "Image & regions" },
+    KeyHint { key: "drag", action: "empty area: create selected kind; region interior or label: move; edge/corner: resize", bindings: &[], group: "Mouse" },
+    KeyHint { key: "R-drag", action: "pan the shared viewport (Esc resets pan)", bindings: &[], group: "Mouse" },
+    KeyHint { key: "middle-click", action: "remove region under pointer", bindings: &[], group: "Mouse" },
+    KeyHint { key: "frame-drag", action: "drag the sidebar frame to resize its width (image keeps at least 40 columns)", bindings: &[], group: "Mouse" },
+    KeyHint { key: "^r", action: "toggle alternate reference when it differs", bindings: &[binding(Command::ToggleAlternate, KeyCode::Ctrl('r'), FocusGate::Any)], group: "Extra / advanced" },
+    KeyHint { key: "^k", action: "create in-memory game snapshot from current render", bindings: &[binding(Command::NewGame, KeyCode::Ctrl('k'), FocusGate::Any)], group: "Extra / advanced" },
+    KeyHint { key: "^t", action: "create reviewer terminal self-snapshot", bindings: &[binding(Command::NewSelf, KeyCode::Ctrl('t'), FocusGate::Any)], group: "Extra / advanced" },
 ];
+
+#[cfg(test)]
+pub(crate) fn all_commands() -> Vec<Command> {
+    let mut commands = Vec::new();
+    for hint in KEY_HINTS {
+        for binding in hint.bindings {
+            if !commands.contains(&binding.command) {
+                commands.push(binding.command);
+            }
+        }
+    }
+    commands
+}
+
+#[cfg(test)]
+pub(crate) fn key_for_command(command: Command) -> Option<Key> {
+    KEY_HINTS
+        .iter()
+        .flat_map(|hint| hint.bindings)
+        .find(|binding| binding.command == command)
+        .map(|binding| binding.key.to_key())
+}
 
 pub(crate) fn command_for_event(event: &InputEvent, image_focus: bool) -> Option<Command> {
     let InputEvent::Key(key) = event else {
         return None;
     };
-    match key {
-        Key::Ctrl('c') => Some(Command::Quit),
-        Key::Ctrl('s') => Some(Command::SaveAndNext),
-        Key::Ctrl('a') => Some(Command::ApproveCurrent),
-        Key::Ctrl('n') => Some(Command::Next),
-        Key::Ctrl('p') => Some(Command::Previous),
-        Key::Ctrl('r') => Some(Command::ToggleAlternate),
-        Key::Ctrl('k') => Some(Command::NewGame),
-        Key::Ctrl('t') => Some(Command::NewSelf),
-        Key::Ctrl('d') => Some(Command::ClearDraft),
-        Key::Char('?') => Some(Command::ToggleHelp),
-        Key::Char('\t') => Some(Command::Focus),
-        Key::PageUp => Some(Command::PageUp),
-        Key::PageDown => Some(Command::PageDown),
-        Key::Char('x') | Key::Delete | Key::Backspace if image_focus => Some(Command::DeleteRegion),
-        Key::Char('m') if image_focus => Some(Command::ToggleOverlay),
-        Key::Char('g') if image_focus => Some(Command::ToggleCreateKind),
-        Key::Ctrl('z') => Some(Command::Undo),
-        _ => None,
-    }
+    KEY_HINTS.iter().flat_map(|hint| hint.bindings).find_map(|binding| {
+        (binding.focus.allows(image_focus) && binding.key.matches(key)).then_some(binding.command)
+    })
 }
 
 fn wrap_tokens(width: usize, heading: String, tokens: &[String]) -> Vec<String> {
@@ -265,49 +311,30 @@ pub(crate) fn usage_text() -> String {
 mod tests {
     use super::*;
 
-    fn events_for_hint(hint: &KeyHint) -> Vec<(InputEvent, Command)> {
-        let key = |c| InputEvent::Key(Key::Char(c));
-        match hint.key {
-            "Tab" => vec![(key('\t'), Command::Focus)],
-            "^s" => vec![(InputEvent::Key(Key::Ctrl('s')), Command::SaveAndNext)],
-            "^a" => vec![(InputEvent::Key(Key::Ctrl('a')), Command::ApproveCurrent)],
-            "^n" => vec![(InputEvent::Key(Key::Ctrl('n')), Command::Next)],
-            "^p" => vec![(InputEvent::Key(Key::Ctrl('p')), Command::Previous)],
-            "^c" => vec![(InputEvent::Key(Key::Ctrl('c')), Command::Quit)],
-            "?" => vec![(key('?'), Command::ToggleHelp)],
-            "x/Delete" => vec![
-                (key('x'), Command::DeleteRegion),
-                (InputEvent::Key(Key::Delete), Command::DeleteRegion),
-            ],
-            "^z" => vec![(InputEvent::Key(Key::Ctrl('z')), Command::Undo)],
-            "m" => vec![(key('m'), Command::ToggleOverlay)],
-            "g" => vec![(key('g'), Command::ToggleCreateKind)],
-            "PgUp/Dn" => vec![
-                (InputEvent::Key(Key::PageUp), Command::PageUp),
-                (InputEvent::Key(Key::PageDown), Command::PageDown),
-            ],
-            "^d" => vec![(InputEvent::Key(Key::Ctrl('d')), Command::ClearDraft)],
-            "^r" => vec![(InputEvent::Key(Key::Ctrl('r')), Command::ToggleAlternate)],
-            "^k" => vec![(InputEvent::Key(Key::Ctrl('k')), Command::NewGame)],
-            "^t" => vec![(InputEvent::Key(Key::Ctrl('t')), Command::NewSelf)],
-            _ => Vec::new(),
-        }
+    fn events_for_hint(hint: &KeyHint) -> Vec<(InputEvent, Command, FocusGate)> {
+        hint.bindings
+            .iter()
+            .map(|binding| {
+                (
+                    InputEvent::Key(binding.key.to_key()),
+                    binding.command,
+                    binding.focus,
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn every_advertised_keyboard_command_dispatches_to_its_declared_command() {
         for hint in KEY_HINTS {
-            if hint.commands.is_empty() {
+            if hint.bindings.is_empty() {
                 continue;
             }
-            let events = events_for_hint(hint);
-            assert!(!events.is_empty(), "hint {:?} has no event samples", hint.key);
-            for (event, expected) in &events {
-                assert!(hint.commands.contains(expected));
-                assert_eq!(command_for_event(event, true), Some(*expected));
-            }
-            for command in hint.commands {
-                assert!(events.iter().any(|(_, expected)| expected == command));
+            for (event, expected, gate) in events_for_hint(hint) {
+                if gate == FocusGate::Image {
+                    assert_eq!(command_for_event(&event, false), None);
+                }
+                assert_eq!(command_for_event(&event, true), Some(expected));
             }
         }
     }
@@ -376,8 +403,13 @@ mod tests {
 
     #[test]
     fn every_command_is_advertised_in_the_keymap_table() {
-        for command in ALL_COMMANDS {
-            assert!(KEY_HINTS.iter().any(|hint| hint.commands.contains(command)));
+        for command in all_commands() {
+            assert!(
+                KEY_HINTS.iter().any(|hint| {
+                    hint.bindings.iter().any(|binding| binding.command == command)
+                })
+            );
+            assert!(key_for_command(command).is_some());
         }
     }
 }

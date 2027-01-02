@@ -5,6 +5,13 @@
 current working tree beside the saved reference, shows a classified diff, edits
 snapshot notes and regions, and archives human approval.
 
+Module layout: `main.rs` owns CLI startup, app state, session/navigation, and
+the TUI loop; `model.rs` holds domain types/metrics/region helpers,
+`store.rs` persistence and loading, `render.rs` pure pane/crop/overlay
+builders, `ui.rs` shared box/text primitives, `draw.rs` frame/sidebar drawing,
+`input.rs` event/gesture dispatch, `keymap.rs` the command table, and
+`tests.rs` the in-process test suite.
+
 ## 1. CLI and queues
 
 ```
@@ -76,7 +83,7 @@ ignored because parsed screen text cannot carry it).
 | `unapproved` | no approval entry |
 | `approved by <reviewer>` | candidate hash equals manifest hash and archive validates |
 | `CHANGED since <reviewer>` | candidate hash differs from manifest |
-| `INVALID archive (<reviewer>)` | archive missing/corrupt/mismatched |
+| `INVALID archive (<reviewer>)` | archive missing/corrupt/mismatched; the queue tag is `INV` and the status row surfaces the archive error reason |
 
 Agent work may re-bless `screen.txt` but must not record human approval. Human
 review compares `CHANGED` fixtures against the prior human-approved archive and

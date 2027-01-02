@@ -69,24 +69,6 @@ fn load_approval_with(
         .get("screen_hash")
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let reviewer = entry
-        .get("reviewer")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let approved_at = entry
-        .get("approved_at")
-        .and_then(|value| value.as_str())
-        .unwrap_or("?");
-    let note = entry
-        .get("note")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let note_suffix = if note.is_empty() {
-        String::new()
-    } else {
-        format!(" — {note}")
-    };
     let saved_copy = entry
         .get("saved_copy")
         .and_then(|value| value.as_str())
@@ -139,12 +121,7 @@ fn load_approval_with(
 
     Ok(match archived_result {
         Err(reason) => ApprovalInfo {
-            state: ApprovalState::InvalidArchive {
-                reviewer: reviewer.clone(),
-            },
-            detail: format!(
-                "approval archive invalid ({reason}); last approved copy: {saved_copy}{note_suffix}"
-            ),
+            state: ApprovalState::InvalidArchive { reason },
             regions,
             archived: None,
             max_region_number,
@@ -152,22 +129,14 @@ fn load_approval_with(
         Ok(archived) => {
             if approved_hash == saved_hash {
                 ApprovalInfo {
-                    state: ApprovalState::Approved {
-                        reviewer: reviewer.clone(),
-                    },
-                    detail: format!("approved by {reviewer} on {approved_at}{note_suffix}"),
+                    state: ApprovalState::Approved,
                     regions,
                     archived,
                     max_region_number,
                 }
             } else {
                 ApprovalInfo {
-                    state: ApprovalState::ChangedSince {
-                        reviewer: reviewer.clone(),
-                    },
-                    detail: format!(
-                        "changed since approval by {reviewer} on {approved_at}; last approved copy: {saved_copy}{note_suffix}"
-                    ),
+                    state: ApprovalState::ChangedSince,
                     regions,
                     archived,
                     max_region_number,
@@ -177,12 +146,26 @@ fn load_approval_with(
     })
 }
 
-pub(crate) fn is_self_snapshot(snapshot_dir: &Path) -> bool {
+fn read_review_value(snapshot_dir: &Path) -> Option<serde_json::Value> {
     std::fs::read_to_string(snapshot_dir.join("review.json"))
         .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_owned))
-        == Some("self_snapshot".to_string())
+        .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+fn review_kind(review_value: Option<&serde_json::Value>) -> SnapshotKind {
+    if review_value
+        .and_then(|v| v.get("kind"))
+        .and_then(|k| k.as_str())
+        == Some("self_snapshot")
+    {
+        SnapshotKind::SelfSnapshot
+    } else {
+        SnapshotKind::Game
+    }
+}
+
+pub(crate) fn is_self_snapshot(snapshot_dir: &Path) -> bool {
+    review_kind(read_review_value(snapshot_dir).as_ref()) == SnapshotKind::SelfSnapshot
 }
 
 pub(crate) fn is_snapshot_root(root: &Path) -> bool {
@@ -385,168 +368,189 @@ pub(crate) fn cells_to_buffer(rows: &[Vec<debug::Cell>]) -> Vec<Vec<Glyph>> {
     buffer
 }
 
+/// Shared metadata read by both the lightweight queue view and full hydration.
+struct SnapshotMeta {
+    snapshot_root: PathBuf,
+    snapshot_dir: PathBuf,
+    number: String,
+    kind: SnapshotKind,
+    saved_text: String,
+    review_regions: Option<Vec<debug::GoldenRegion>>,
+    review_max_region_number: u32,
+    unified_flags: Vec<debug::GoldenRegion>,
+    has_persisted_note: bool,
+}
+
+impl SnapshotMeta {
+    fn read(snapshot_root: &Path) -> Result<Self, String> {
+        let snapshot_dir = snapshot_root.join("snapshot");
+        let number = snapshot_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let review_value = read_review_value(&snapshot_dir);
+        let kind = review_kind(review_value.as_ref());
+        let flag_regions = load_flags(&snapshot_root.join("flags.json"))?;
+        let unified_flags = flag_regions
+            .into_iter()
+            .map(|region| debug::GoldenRegion {
+                number: region.number,
+                bounds: [
+                    region.screen_min.x,
+                    region.screen_min.y,
+                    region.screen_max.x,
+                    region.screen_max.y,
+                ],
+                status: "bad".to_string(),
+                note: None,
+                linked_snapshot: None,
+                reason: None,
+            })
+            .collect();
+        let screen_path = snapshot_dir.join("screen.txt");
+        let saved_text = std::fs::read_to_string(&screen_path)
+            .map_err(|error| format!("could not read {}: {error}", screen_path.display()))?;
+        let review_regions_value = review_value
+            .as_ref()
+            .and_then(|v| v.get("regions"))
+            .and_then(|v| v.as_array());
+        let review_regions = review_regions_value.map(|items| {
+            debug::approval_regions(&serde_json::json!({ "regions": items.clone() }))
+        });
+        let has_persisted_note = snapshot_note_path(snapshot_root)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|text| !text.trim().is_empty());
+        let review_max_region_number = review_value
+            .as_ref()
+            .and_then(|value| value.get("max_region_number"))
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as u32;
+        Ok(SnapshotMeta {
+            snapshot_root: snapshot_root.to_path_buf(),
+            snapshot_dir,
+            number,
+            kind,
+            saved_text,
+            review_regions,
+            review_max_region_number,
+            unified_flags,
+            has_persisted_note,
+        })
+    }
+
+    fn approval(&self, candidate_dims: Option<(usize, usize)>) -> Result<ApprovalInfo, String> {
+        if self.kind == SnapshotKind::SelfSnapshot {
+            return Ok(ApprovalInfo::default());
+        }
+        match candidate_dims {
+            Some(dims) => load_approval_info(&self.snapshot_dir, &self.saved_text, Some(dims)),
+            None => load_approval_metadata(&self.snapshot_dir, &self.saved_text),
+        }
+    }
+
+    fn finish(
+        self,
+        approval: ApprovalInfo,
+        candidate: Vec<Vec<Glyph>>,
+        after: Vec<Vec<Glyph>>,
+        game_state_text: Option<String>,
+        input_history_text: Option<String>,
+        hydrated: bool,
+    ) -> SnapshotView {
+        let mut golden_regions = if let Some(review_regions) = self.review_regions {
+            // review.json is the live annotation state (draft or updated official
+            // regions). approval.json keeps the older approved reference separate.
+            review_regions
+        } else if !approval.regions.is_empty() {
+            approval.regions.clone()
+        } else {
+            self.unified_flags
+        };
+        normalize_regions(&mut golden_regions);
+        let mut next_golden_region_number = approval
+            .max_region_number
+            .max(self.review_max_region_number)
+            .max(
+                golden_regions
+                    .iter()
+                    .map(|region| region.number)
+                    .max()
+                    .unwrap_or(0),
+            )
+            .saturating_add(1);
+        assign_missing_region_numbers(&mut golden_regions, &mut next_golden_region_number);
+        let golden_regions_baseline = golden_regions.clone();
+        let mut view = SnapshotView {
+            number: self.number,
+            snapshot_root: self.snapshot_root,
+            kind: self.kind,
+            in_memory: false,
+            game_state_text,
+            input_history_text,
+            candidate,
+            after,
+            has_persisted_note: self.has_persisted_note,
+            golden_regions,
+            golden_regions_baseline,
+            next_golden_region_number,
+            undo_stack: Vec::new(),
+            approval,
+            analysis: String::new(),
+            state_revision: 0,
+            hydrated,
+            hydration_error: None,
+        };
+        if hydrated {
+            refresh_view_document(&mut view);
+        }
+        view
+    }
+}
+
 /// Load one capture: read its flags, parse the saved screen, and render the
 /// current tree as "after". Cropping happens at draw time.
 pub(crate) fn load_view(snapshot_root: &Path) -> Result<SnapshotView, String> {
-    load_view_with_mode(snapshot_root, true)
+    let meta = SnapshotMeta::read(snapshot_root)?;
+    let before_rows = debug::parse_screen_text(&meta.saved_text)?;
+    let candidate = cells_to_buffer(&before_rows);
+    let after = if meta.kind == SnapshotKind::SelfSnapshot {
+        candidate.clone()
+    } else {
+        debug::render_snapshot_headless_buffer(&meta.snapshot_dir)?
+    };
+    let candidate_dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
+    let after_dims = (after.len(), after.first().map_or(0, Vec::len));
+    if candidate_dims != after_dims || candidate_dims.0 == 0 || candidate_dims.1 == 0 {
+        return Err(format!(
+            "{}: capture size {}x{} does not match the render {}x{}",
+            snapshot_root.display(),
+            candidate_dims.0,
+            candidate_dims.1,
+            after_dims.0,
+            after_dims.1,
+        ));
+    }
+    let approval = meta.approval(Some(candidate_dims))?;
+    let game_state_text = std::fs::read_to_string(meta.snapshot_dir.join("game_state.json")).ok();
+    let input_history_text =
+        std::fs::read_to_string(meta.snapshot_dir.join("input_history.json")).ok();
+    Ok(meta.finish(
+        approval,
+        candidate,
+        after,
+        game_state_text,
+        input_history_text,
+        true,
+    ))
 }
 
 /// Metadata-only view for queue/filter setup: skips screen parse, headless
 /// render, archive buffer parse, and analysis text.
 pub(crate) fn load_view_metadata(snapshot_root: &Path) -> Result<SnapshotView, String> {
-    load_view_with_mode(snapshot_root, false)
-}
-
-fn load_view_with_mode(snapshot_root: &Path, full: bool) -> Result<SnapshotView, String> {
-    let snapshot_dir = snapshot_root.join("snapshot");
-    let number = snapshot_root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_owned)
-        .unwrap_or_default();
-
-    let review_value = std::fs::read_to_string(snapshot_root.join("snapshot/review.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    let kind = if review_value
-        .as_ref()
-        .and_then(|v| v.get("kind"))
-        .and_then(|v| v.as_str())
-        == Some("self_snapshot")
-    {
-        SnapshotKind::SelfSnapshot
-    } else {
-        SnapshotKind::Game
-    };
-    let flag_regions = load_flags(&snapshot_root.join("flags.json"))?;
-    let unified_flags: Vec<debug::GoldenRegion> = flag_regions
-        .into_iter()
-        .map(|region| debug::GoldenRegion {
-            number: region.number,
-            bounds: [
-                region.screen_min.x,
-                region.screen_min.y,
-                region.screen_max.x,
-                region.screen_max.y,
-            ],
-            status: "bad".to_string(),
-            note: None,
-            linked_snapshot: None,
-            reason: None,
-        })
-        .collect();
-
-    let saved_text = std::fs::read_to_string(snapshot_dir.join("screen.txt"))
-        .map_err(|error| format!("could not read {}: {error}", snapshot_dir.join("screen.txt").display()))?;
-    let (candidate, after, approval) = if full {
-        let before_rows = debug::parse_screen_text(&saved_text)?;
-        let candidate = cells_to_buffer(&before_rows);
-        let after = if kind == SnapshotKind::SelfSnapshot {
-            candidate.clone()
-        } else {
-            debug::render_snapshot_headless_buffer(&snapshot_dir)?
-        };
-        let candidate_dims = (candidate.len(), candidate.first().map_or(0, Vec::len));
-        let after_dims = (after.len(), after.first().map_or(0, Vec::len));
-        if candidate_dims != after_dims || candidate_dims.0 == 0 || candidate_dims.1 == 0 {
-            return Err(format!(
-                "{}: capture size {}x{} does not match the render {}x{}",
-                snapshot_root.display(),
-                candidate_dims.0,
-                candidate_dims.1,
-                after_dims.0,
-                after_dims.1,
-            ));
-        }
-        let approval = if kind == SnapshotKind::SelfSnapshot {
-            ApprovalInfo::default()
-        } else {
-            load_approval_info(&snapshot_dir, &saved_text, Some(candidate_dims))?
-        };
-        (candidate, after, approval)
-    } else {
-        let approval = if kind == SnapshotKind::SelfSnapshot {
-            ApprovalInfo::default()
-        } else {
-            load_approval_metadata(&snapshot_dir, &saved_text)?
-        };
-        (Vec::new(), Vec::new(), approval)
-    };
-    let review_regions_value = review_value
-        .as_ref()
-        .and_then(|v| v.get("regions"))
-        .and_then(|v| v.as_array());
-    let review_regions = review_regions_value
-        .map(|items| {
-            debug::approval_regions(&serde_json::json!({ "regions": items.clone() }))
-        })
-        .unwrap_or_default();
-    let mut golden_regions = if review_regions_value.is_some() {
-        // review.json is the live annotation state (draft or updated official
-        // regions). approval.json keeps the older approved reference separate.
-        review_regions
-    } else if !approval.regions.is_empty() {
-        approval.regions.clone()
-    } else {
-        unified_flags
-    };
-    normalize_regions(&mut golden_regions);
-    // (baseline is captured after legacy region numbers are assigned below)
-    let note_empty = snapshot_note_path(snapshot_root)
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|text| text.trim().is_empty())
-        .unwrap_or(true);
-    let has_persisted_note = !note_empty;
-    let (game_state_text, input_history_text) = if full {
-        (
-            std::fs::read_to_string(snapshot_dir.join("game_state.json")).ok(),
-            std::fs::read_to_string(snapshot_dir.join("input_history.json")).ok(),
-        )
-    } else {
-        (None, None)
-    };
-    let review_max_region_number = review_value
-        .as_ref()
-        .and_then(|value| value.get("max_region_number"))
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0) as u32;
-    let mut next_golden_region_number = approval
-        .max_region_number
-        .max(review_max_region_number)
-        .max(
-            golden_regions
-                .iter()
-                .map(|region| region.number)
-                .max()
-                .unwrap_or(0),
-        )
-        .saturating_add(1);
-    assign_missing_region_numbers(&mut golden_regions, &mut next_golden_region_number);
-    let golden_regions_baseline = golden_regions.clone();
-    let mut view = SnapshotView {
-        number,
-        snapshot_root: snapshot_root.to_path_buf(),
-        kind,
-        in_memory: false,
-        game_state_text,
-        input_history_text,
-        candidate,
-        after,
-        has_persisted_note,
-        golden_regions,
-        golden_regions_baseline,
-        next_golden_region_number,
-        undo_stack: Vec::new(),
-        approval,
-        analysis: String::new(),
-        state_revision: 0,
-        hydrated: full,
-        hydration_error: None,
-    };
-    if full {
-        refresh_view_document(&mut view);
-    }
-    Ok(view)
+    let meta = SnapshotMeta::read(snapshot_root)?;
+    let approval = meta.approval(None)?;
+    Ok(meta.finish(approval, Vec::new(), Vec::new(), None, None, false))
 }
 
 pub(crate) fn sync_dir(path: &Path) -> Result<(), String> {
@@ -763,105 +767,176 @@ pub(crate) struct SaveCommit {
 pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, String> {
     let _lock = SnapshotLock::acquire(request.base)?;
     let max_region_number = request.next_region_number.saturating_sub(1);
-    let regions = request.regions;
-
     if request.in_memory {
-        let target = request.base.join(request.number);
-        if target.exists() {
-            return Err(format!("snapshot destination already exists: {}", target.display()));
+        save_new_snapshot(request, max_region_number)
+    } else {
+        save_existing_snapshot(request, max_region_number)
+    }
+}
+
+fn write_new_snapshot_dir(
+    temp: &Path,
+    request: &SaveRequest<'_>,
+    max_region_number: u32,
+) -> Result<(), String> {
+    std::fs::create_dir_all(temp.join("snapshot"))
+        .map_err(|e| format!("could not create staging dir: {e}"))?;
+    atomic_write(&temp.join("snapshot/screen.txt"), request.rendered)?;
+    if request.kind == SnapshotKind::Game {
+        let game_state = request
+            .game_state_text
+            .ok_or_else(|| "game snapshot missing game_state.json data".to_string())?;
+        atomic_write(&temp.join("snapshot/game_state.json"), game_state)?;
+        if let Some(history) = request.input_history_text {
+            atomic_write(&temp.join("snapshot/input_history.json"), history)?;
         }
-        let temp = request.base.join(format!(
-            ".tmp-{}-{}-{}",
-            request.number,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let write_result = (|| -> Result<(), String> {
-            std::fs::create_dir_all(temp.join("snapshot"))
-                .map_err(|e| format!("could not create staging dir: {e}"))?;
-            atomic_write(&temp.join("snapshot/screen.txt"), request.rendered)?;
-            if request.kind == SnapshotKind::Game {
-                let game_state = request
-                    .game_state_text
-                    .ok_or_else(|| "game snapshot missing game_state.json data".to_string())?;
-                atomic_write(&temp.join("snapshot/game_state.json"), game_state)?;
-                if let Some(history) = request.input_history_text {
-                    atomic_write(&temp.join("snapshot/input_history.json"), history)?;
-                }
-            }
-            write_review_json(&temp, request.kind, regions, max_region_number)?;
-            atomic_write(
-                &temp.join("notes.md"),
-                if request.trimmed_note.trim().is_empty() {
-                    ""
-                } else {
-                    request.trimmed_note
-                },
-            )?;
-            if request.kind == SnapshotKind::Game {
-                // A brand-new snapshot has no prior approval, so its initial
-                // render is automatically the official one.
-                debug::approve_current_screen_with_regions(
-                    &temp.join("snapshot"),
-                    request.reviewer,
-                    "",
-                    regions,
-                    request.rendered,
-                )?;
-            }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-            }
-            std::fs::rename(&temp, &target)
-                .map_err(|e| format!("could not commit snapshot dir: {e}"))?;
-            if let Some(parent) = target.parent() {
-                let _ = sync_dir(parent);
-            }
-            Ok(())
-        })();
-        if let Err(error) = write_result {
-            let _ = std::fs::remove_dir_all(&temp);
-            return Err(error);
-        }
-        let chars = request.trimmed_note.chars().count();
-        let outcome = if request.trimmed_note.trim().is_empty() {
-            NoteOutcome::Skipped {
-                number: request.number.to_owned(),
-            }
+    }
+    write_review_json(&temp, request.kind, request.regions, max_region_number)?;
+    atomic_write(
+        &temp.join("notes.md"),
+        if request.trimmed_note.trim().is_empty() {
+            ""
         } else {
-            NoteOutcome::Saved {
-                number: request.number.to_owned(),
-                path: target.join("notes.md"),
-                chars,
-            }
-        };
-        return Ok(SaveCommit {
-            outcome,
-            final_root: target,
-            approval_committed: request.kind == SnapshotKind::Game,
-        });
+            request.trimmed_note
+        },
+    )?;
+    if request.kind == SnapshotKind::Game {
+        // A brand-new snapshot has no prior approval, so its initial
+        // render is automatically the official one.
+        debug::approve_current_screen_with_regions(
+            &temp.join("snapshot"),
+            request.reviewer,
+            "",
+            request.regions,
+            request.rendered,
+        )?;
+    }
+    Ok(())
+}
+
+fn save_new_snapshot(
+    request: &SaveRequest<'_>,
+    max_region_number: u32,
+) -> Result<SaveCommit, String> {
+    let target = request.base.join(request.number);
+    if target.exists() {
+        return Err(format!("snapshot destination already exists: {}", target.display()));
+    }
+    let temp = request.base.join(format!(
+        ".tmp-{}-{}-{}",
+        request.number,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let write_result = (|| -> Result<(), String> {
+        write_new_snapshot_dir(&temp, request, max_region_number)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+        }
+        std::fs::rename(&temp, &target)
+            .map_err(|e| format!("could not commit snapshot dir: {e}"))?;
+        if let Some(parent) = target.parent() {
+            let _ = sync_dir(parent);
+        }
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_dir_all(&temp);
+        return Err(error);
+    }
+    let chars = request.trimmed_note.chars().count();
+    let outcome = if request.trimmed_note.trim().is_empty() {
+        NoteOutcome::Skipped {
+            number: request.number.to_owned(),
+        }
+    } else {
+        NoteOutcome::Saved {
+            number: request.number.to_owned(),
+            path: target.join("notes.md"),
+            chars,
+        }
+    };
+    Ok(SaveCommit {
+        outcome,
+        final_root: target,
+        approval_committed: request.kind == SnapshotKind::Game,
+    })
+}
+
+struct ExistingSnapshotBackup {
+    note_path: PathBuf,
+    old_note: Option<String>,
+    review_path: PathBuf,
+    old_review: Option<String>,
+    screen_path: PathBuf,
+    old_screen: Option<String>,
+}
+
+impl ExistingSnapshotBackup {
+    fn capture(old_root: &Path) -> Self {
+        let note_path = snapshot_note_path(old_root).unwrap_or_else(|| old_root.join("notes.md"));
+        let review_path = old_root.join("snapshot/review.json");
+        let screen_path = old_root.join("snapshot/screen.txt");
+        ExistingSnapshotBackup {
+            old_note: std::fs::read_to_string(&note_path).ok(),
+            old_review: std::fs::read_to_string(&review_path).ok(),
+            old_screen: std::fs::read_to_string(&screen_path).ok(),
+            note_path,
+            review_path,
+            screen_path,
+        }
     }
 
+    fn restore(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if let Some(contents) = &self.old_note {
+            if let Err(rollback) = atomic_write(&self.note_path, contents) {
+                errors.push(format!("could not restore notes: {rollback}"));
+            }
+        } else if self.note_path.exists() {
+            if let Err(rollback) = std::fs::remove_file(&self.note_path) {
+                errors.push(format!("could not remove new notes file: {rollback}"));
+            }
+        }
+        match &self.old_review {
+            Some(contents) => {
+                if let Err(rollback) = atomic_write(&self.review_path, contents) {
+                    errors.push(format!("could not restore review.json: {rollback}"));
+                }
+            }
+            None => {
+                if let Err(rollback) = std::fs::remove_file(&self.review_path) {
+                    if rollback.kind() != std::io::ErrorKind::NotFound {
+                        errors.push(format!("could not remove review.json: {rollback}"));
+                    }
+                }
+            }
+        }
+        if let Some(contents) = &self.old_screen {
+            let _ = atomic_write(&self.screen_path, contents);
+        }
+        errors
+    }
+}
+
+fn save_existing_snapshot(
+    request: &SaveRequest<'_>,
+    max_region_number: u32,
+) -> Result<SaveCommit, String> {
     // Existing on-disk snapshot: roll back note/review writes if the approval
     // step fails.
     let old_root = request.old_root;
-    let note_path = snapshot_note_path(old_root).unwrap_or_else(|| old_root.join("notes.md"));
-    let old_note = std::fs::read_to_string(&note_path).ok();
-    let review_path = old_root.join("snapshot/review.json");
-    let old_review = std::fs::read_to_string(&review_path).ok();
-    let screen_path = old_root.join("snapshot/screen.txt");
-    let old_screen = std::fs::read_to_string(&screen_path).ok();
-    let existing_hash = debug::latest_approval(&old_root.join("snapshot"))
-        .and_then(|entry| {
-            entry
-                .get("screen_hash")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned)
-        });
+    let backup = ExistingSnapshotBackup::capture(old_root);
+    let existing_hash = debug::latest_approval(&old_root.join("snapshot")).and_then(|entry| {
+        entry
+            .get("screen_hash")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    });
     let rendered_hash = debug::golden_screen_hash(request.rendered);
     let approval_committed = request.kind == SnapshotKind::Game
         && (request.force_approve
@@ -876,50 +951,24 @@ pub(crate) fn save_snapshot(request: &SaveRequest<'_>) -> Result<SaveCommit, Str
         save_note(old_root, request.number, request.trimmed_note)?
     };
     let commit = (|| -> Result<(), String> {
-        write_review_json(old_root, request.kind, regions, max_region_number)?;
+        write_review_json(old_root, request.kind, request.regions, max_region_number)?;
         if approval_committed {
             debug::approve_current_screen_with_regions(
                 &old_root.join("snapshot"),
                 request.reviewer,
                 "",
-                regions,
+                request.regions,
                 request.rendered,
             )?;
         } else {
             // Saving annotations on a changed candidate still preserves the
             // annotated render as the candidate screen without promoting it.
-            atomic_write(&screen_path, request.rendered)?;
+            atomic_write(&backup.screen_path, request.rendered)?;
         }
         Ok(())
     })();
     if let Err(error) = commit {
-        let mut rollback_errors = Vec::new();
-        if let Some(contents) = &old_note {
-            if let Err(rollback) = atomic_write(&note_path, contents) {
-                rollback_errors.push(format!("could not restore notes: {rollback}"));
-            }
-        } else if note_path.exists() {
-            if let Err(rollback) = std::fs::remove_file(&note_path) {
-                rollback_errors.push(format!("could not remove new notes file: {rollback}"));
-            }
-        }
-        match &old_review {
-            Some(contents) => {
-                if let Err(rollback) = atomic_write(&review_path, contents) {
-                    rollback_errors.push(format!("could not restore review.json: {rollback}"));
-                }
-            }
-            None => {
-                if let Err(rollback) = std::fs::remove_file(&review_path) {
-                    if rollback.kind() != std::io::ErrorKind::NotFound {
-                        rollback_errors.push(format!("could not remove review.json: {rollback}"));
-                    }
-                }
-            }
-        }
-        if let Some(contents) = &old_screen {
-            let _ = atomic_write(&screen_path, contents);
-        }
+        let rollback_errors = backup.restore();
         if rollback_errors.is_empty() {
             return Err(error);
         }
